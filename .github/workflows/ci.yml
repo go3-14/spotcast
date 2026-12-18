@@ -36,6 +36,9 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all --check
 
+      - name: Test the photo fetcher
+        run: python3 -m unittest discover -s eval -p "test_*.py"
+
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
