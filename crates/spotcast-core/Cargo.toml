@@ -1,0 +1,11 @@
+[package]
+name = "spotcast-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Storage, scanning, extraction, search and ranking."
+
+[lints]
+workspace = true
