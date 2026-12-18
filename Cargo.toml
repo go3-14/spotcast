@@ -16,14 +16,18 @@ unsafe_code = "deny"
 all = { level = "warn", priority = -1 }
 
 [workspace.dependencies]
+anyhow = "1"
 clap = { version = "4.6.10", features = ["derive"] }
 directories = "6"
 fast_image_resize = "6"
+ignore = "0.4"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp"] }
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "tls-rustls", "copy-dylibs", "api-31"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 serde_json = "1"
 sha2 = "0.11"
 thiserror = "2"
+tempfile = "3"
 tokenizers = { version = "1", default-features = false, features = ["bpe", "normalizers", "convert", "regex"] }
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 

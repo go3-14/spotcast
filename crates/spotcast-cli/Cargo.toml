@@ -12,7 +12,16 @@ name = "spotcast"
 path = "src/main.rs"
 
 [dependencies]
+anyhow.workspace = true
 clap.workspace = true
+directories.workspace = true
+ignore.workspace = true
+rusqlite.workspace = true
+serde_json.workspace = true
+spotcast-models = { path = "../spotcast-models" }
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

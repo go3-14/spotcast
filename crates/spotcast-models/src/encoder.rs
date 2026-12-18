@@ -166,11 +166,34 @@ impl ImageEncoder {
     pub fn embed(&mut self, images: &[RgbImage]) -> Result<Vec<Embedding>> {
         let mut out = Vec::with_capacity(images.len());
         for chunk in images.chunks(MAX_BATCH) {
+            let inputs = chunk
+                .iter()
+                .map(|img| preprocess_image(self.model, img))
+                .collect::<Result<Vec<_>>>()?;
+            out.extend(self.embed_preprocessed(&inputs)?);
+        }
+        Ok(out)
+    }
+
+    /// Like `embed`, but takes pictures already preprocessed by `preprocess_image`,
+    /// each `3 * INPUT_SIZE * INPUT_SIZE` numbers long. Returns one vector per input, in order.
+    pub fn embed_preprocessed(&mut self, inputs: &[Vec<f32>]) -> Result<Vec<Embedding>> {
+        let picture_len = 3 * (INPUT_SIZE * INPUT_SIZE) as usize;
+        if let Some(bad) = inputs.iter().find(|input| input.len() != picture_len) {
+            return Err(Error::Inference {
+                path: self.path.clone(),
+                message: format!(
+                    "a preprocessed picture has {} numbers, expected {picture_len}",
+                    bad.len()
+                ),
+            });
+        }
+        let mut out = Vec::with_capacity(inputs.len());
+        for chunk in inputs.chunks(MAX_BATCH) {
             let side = INPUT_SIZE as i64;
-            let mut pixels =
-                Vec::with_capacity(chunk.len() * 3 * (INPUT_SIZE * INPUT_SIZE) as usize);
-            for img in chunk {
-                pixels.extend(preprocess_image(self.model, img)?);
+            let mut pixels = Vec::with_capacity(chunk.len() * picture_len);
+            for input in chunk {
+                pixels.extend_from_slice(input);
             }
             let infer = |e: ort::Error| Error::Inference {
                 path: self.path.clone(),
