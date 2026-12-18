@@ -1,1 +1,14 @@
 //! Storage, scanning, extraction, search and ranking.
+
+pub mod db;
+pub mod error;
+pub mod files;
+pub mod folders;
+pub mod jobs;
+pub mod settings;
+
+pub use db::Database;
+pub use error::{Error, Result};
+pub use files::{ChangeSink, FileChange, FileEntry, FileKind};
+pub use folders::{Folder, FolderState};
+pub use jobs::JobKind;

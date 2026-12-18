@@ -1,0 +1,107 @@
+use rusqlite::{Connection, TransactionBehavior};
+
+use crate::error::{Error, Result};
+
+/// The SQL of each schema version. Entry `n` brings the database to version `n + 1`.
+pub(crate) const MIGRATIONS: &[&str] = &[include_str!("migrations/0001_initial.sql")];
+
+/// Applies every migration after the one the database is at. Each runs in its own
+/// IMMEDIATE transaction, which also sets `user_version`. The version is read again
+/// inside the transaction, so two processes starting together apply each step once.
+pub(crate) fn migrate(conn: &mut Connection, migrations: &[&str]) -> Result<()> {
+    let latest = migrations.len() as i64;
+    for (index, sql) in migrations.iter().enumerate() {
+        let target = index as i64 + 1;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let current: i64 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if current > latest {
+            return Err(Error::NewerDatabase {
+                found: current,
+                supported: latest,
+            });
+        }
+        if current < target {
+            tx.execute_batch(sql)?;
+            tx.pragma_update(None, "user_version", target)?;
+        }
+        tx.commit()?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn version(conn: &Connection) -> i64 {
+        conn.query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap()
+    }
+
+    fn table_exists(conn: &Connection, name: &str) -> bool {
+        conn.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            [name],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap()
+            == 1
+    }
+
+    const THREE: &[&str] = &[
+        "CREATE TABLE step1 (x INTEGER); INSERT INTO step1 VALUES (1);",
+        "CREATE TABLE step2 (x INTEGER);",
+        "CREATE TABLE step3 (x INTEGER);",
+    ];
+
+    #[test]
+    fn migrates_from_empty() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        migrate(&mut conn, MIGRATIONS).unwrap();
+        assert_eq!(version(&conn), MIGRATIONS.len() as i64);
+        assert!(table_exists(&conn, "files"));
+    }
+
+    #[test]
+    fn synthetic_steps_apply_from_each_starting_version() {
+        for start in 0..=2 {
+            let mut conn = Connection::open_in_memory().unwrap();
+            migrate(&mut conn, &THREE[..start]).unwrap();
+            assert_eq!(version(&conn), start as i64);
+            // Re-running the earlier steps would fail, since they create tables.
+            migrate(&mut conn, THREE).unwrap();
+            assert_eq!(version(&conn), 3);
+            assert!(table_exists(&conn, "step3"));
+        }
+    }
+
+    #[test]
+    fn failing_step_rolls_back_only_itself() {
+        let bad: &[&str] = &[
+            "CREATE TABLE a (x INTEGER); INSERT INTO a VALUES (1);",
+            "CREATE TABLE b (x INTEGER); INSERT INTO b VALUES (1); NOT SQL AT ALL;",
+        ];
+        let mut conn = Connection::open_in_memory().unwrap();
+        assert!(migrate(&mut conn, bad).is_err());
+        assert_eq!(version(&conn), 1);
+        assert!(table_exists(&conn, "a"));
+        assert!(!table_exists(&conn, "b"));
+        let rows: i64 = conn
+            .query_row("SELECT count(*) FROM a", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(rows, 1);
+    }
+
+    #[test]
+    fn newer_version_is_refused() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "user_version", 9).unwrap();
+        match migrate(&mut conn, THREE) {
+            Err(Error::NewerDatabase { found, supported }) => {
+                assert_eq!((found, supported), (9, 3));
+            }
+            other => panic!("expected NewerDatabase, got {other:?}"),
+        }
+        assert_eq!(version(&conn), 9);
+    }
+}

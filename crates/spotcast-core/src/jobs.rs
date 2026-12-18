@@ -1,0 +1,123 @@
+use std::str::FromStr;
+
+use rusqlite::Transaction;
+
+use crate::error::{Error, Result};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JobKind {
+    Text,
+    Image,
+}
+
+impl JobKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            JobKind::Text => "text",
+            JobKind::Image => "image",
+        }
+    }
+}
+
+impl FromStr for JobKind {
+    type Err = Error;
+
+    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+        Ok(match s {
+            "text" => JobKind::Text,
+            "image" => JobKind::Image,
+            _ => return Err(Error::invalid("unknown job kind")),
+        })
+    }
+}
+
+/// Queues a job for a file, or queues it again if one already exists. A repeat
+/// raises the generation so that work already running is dropped when it finishes.
+pub fn enqueue(tx: &Transaction<'_>, file_id: i64, kind: JobKind, priority: i64) -> Result<()> {
+    tx.execute(
+        "INSERT INTO jobs (file_id, kind, priority) VALUES (?1, ?2, ?3) \
+         ON CONFLICT(file_id, kind) DO UPDATE SET \
+           state = 'queued', attempts = 0, not_before = 0, last_error = NULL, \
+           priority = excluded.priority, generation = generation + 1",
+        (file_id, kind.as_str(), priority),
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::test_support::temp_db;
+
+    #[test]
+    fn enqueue_twice_leaves_one_row_and_resets_it() {
+        let (dir, db) = temp_db();
+        db.write(|tx| {
+            tx.execute("INSERT INTO folders (path, added_at) VALUES ('/f', 0)", [])?;
+            let folder_id = tx.last_insert_rowid();
+            tx.execute(
+                "INSERT INTO files (folder_id, path, name, kind, size, mtime_ns) \
+                 VALUES (?1, '/f/a.txt', 'a.txt', 'text', 1, 1)",
+                [folder_id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        db.write(|tx| enqueue(tx, 1, JobKind::Text, 0)).unwrap();
+        db.write(|tx| {
+            tx.execute(
+                "UPDATE jobs SET state = 'failed', attempts = 3, last_error = 'boom', not_before = 99",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        db.write(|tx| enqueue(tx, 1, JobKind::Text, 5)).unwrap();
+
+        let conn = db.reader().unwrap();
+        let (count, state, attempts, generation, priority, last_error, not_before): (
+            i64,
+            String,
+            i64,
+            i64,
+            i64,
+            Option<String>,
+            i64,
+        ) = conn
+            .query_row(
+                "SELECT count(*), state, attempts, generation, priority, last_error, not_before \
+                 FROM jobs",
+                [],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(state, "queued");
+        assert_eq!(attempts, 0);
+        assert_eq!(generation, 2);
+        assert_eq!(priority, 5);
+        assert_eq!(last_error, None);
+        assert_eq!(not_before, 0);
+        drop(conn);
+        drop(db);
+        drop(dir);
+    }
+
+    #[test]
+    fn kind_names_round_trip() {
+        for kind in [JobKind::Text, JobKind::Image] {
+            assert_eq!(kind.as_str().parse::<JobKind>().unwrap(), kind);
+        }
+        assert!("video".parse::<JobKind>().is_err());
+    }
+}

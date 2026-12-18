@@ -7,5 +7,12 @@ repository.workspace = true
 rust-version.workspace = true
 description = "Storage, scanning, extraction, search and ranking."
 
+[dependencies]
+rusqlite.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
 [lints]
 workspace = true
