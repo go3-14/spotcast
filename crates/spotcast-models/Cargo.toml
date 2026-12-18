@@ -9,3 +9,16 @@ description = "ONNX models for images, text and OCR."
 
 [lints]
 workspace = true
+
+[dependencies]
+directories.workspace = true
+fast_image_resize.workspace = true
+image.workspace = true
+ort.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokenizers.workspace = true
+ureq.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

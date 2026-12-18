@@ -1,0 +1,25 @@
+# Pinned for the reference check. No torch is needed: the slow (Pillow-based)
+# image processors and the Rust-backed tokenizers work without it.
+numpy==2.5.5
+onnxruntime==1.32.0
+pillow==13.0.0
+tokenizers==0.22.2
+transformers==4.57.6
+# transitive, pinned so the environment is repeatable
+certifi==2026.11.20
+charset-normalizer==3.5.3
+filelock==4.6.2
+flatbuffers==26.12.11
+fsspec==2026.9.0
+hf-xet==1.8.2
+huggingface-hub==0.36.2
+idna==3.22
+packaging==26.4
+protobuf==7.37.0
+pyyaml==6.0.5
+regex==2026.12.10
+requests==2.34.2
+safetensors==0.8.0
+tqdm==4.70.2
+typing-extensions==4.16.0
+urllib3==2.8.1
