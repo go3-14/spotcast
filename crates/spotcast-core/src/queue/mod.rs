@@ -1,0 +1,406 @@
+//! The background job queue. Work is kept in the `jobs` table, so a crash loses nothing.
+//! See "Jobs" in `docs/ENGINE.md`.
+
+mod store;
+mod worker;
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use rusqlite::Transaction;
+
+use crate::db::Database;
+use crate::error::{Error, Result};
+use crate::files::FileEntry;
+use crate::jobs::JobKind;
+use crate::settings;
+pub use worker::Worker;
+
+const PAUSED_KEY: &str = "indexing_paused";
+const POWER_CHECK_EVERY: Duration = Duration::from_secs(10);
+
+/// A job that a handler is asked to do.
+#[derive(Debug, Clone)]
+pub struct ClaimedJob {
+    pub id: i64,
+    pub kind: JobKind,
+    pub file: FileEntry,
+    /// How many times this job has been started, including this run. 1 on the first try.
+    pub attempts: u32,
+    generation: i64,
+}
+
+/// Writes the results of one job. It runs inside the transaction that deletes the job.
+pub type SaveFn = Box<dyn FnOnce(&Transaction<'_>) -> Result<()> + Send>;
+
+/// Why a job failed. Messages must not contain file contents.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JobError {
+    /// Worth trying again later.
+    Temporary(String),
+    /// Trying again would not help.
+    Permanent(String),
+}
+
+pub trait JobHandler: Send + Sync {
+    fn kind(&self) -> JobKind;
+
+    /// The most jobs of untried files that `run` is given at once.
+    fn max_batch(&self) -> usize {
+        1
+    }
+
+    /// One result per job, in the same order. Runs outside any transaction, so slow work
+    /// does not block the database. The `SaveFn` writes the results.
+    fn run(&self, jobs: &[ClaimedJob]) -> Vec<std::result::Result<SaveFn, JobError>>;
+}
+
+pub trait PowerSource: Send + Sync {
+    fn on_battery(&self) -> bool;
+}
+
+/// Unix time in seconds. A trait so that tests control time.
+pub trait Clock: Send + Sync {
+    fn now(&self) -> i64;
+}
+
+pub struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now(&self) -> i64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct QueueStatus {
+    /// Queued and never tried.
+    pub waiting: u64,
+    /// Queued after a failure.
+    pub retrying: u64,
+    pub running: u64,
+    pub failed: u64,
+    pub paused: bool,
+    pub on_battery: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailedJob {
+    pub file_id: i64,
+    pub path: String,
+    pub kind: JobKind,
+    pub attempts: u32,
+    pub error: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    /// A batch of `jobs` jobs was run and took `took`.
+    Ran {
+        jobs: usize,
+        took: Duration,
+    },
+    /// Nothing is due. `next_due` is when the next job becomes due, if any is waiting.
+    Idle {
+        next_due: Option<i64>,
+    },
+    Paused,
+}
+
+/// Remembers the answer of the power source for a few seconds.
+struct PowerCache {
+    source: Arc<dyn PowerSource>,
+    last: Mutex<Option<(Instant, bool)>>,
+}
+
+impl PowerCache {
+    fn on_battery(&self) -> bool {
+        let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((at, value)) = *last
+            && at.elapsed() < POWER_CHECK_EVERY
+        {
+            return value;
+        }
+        let value = self.source.on_battery();
+        *last = Some((Instant::now(), value));
+        value
+    }
+}
+
+pub struct Queue {
+    db: Arc<Database>,
+    handlers: Vec<Arc<dyn JobHandler>>,
+    power: PowerCache,
+    clock: Arc<dyn Clock>,
+    paused: AtomicBool,
+    /// Only one batch runs at a time.
+    run_lock: Mutex<()>,
+    /// Set when saving the outcome of a batch failed. Jobs may then be stuck as running.
+    needs_recovery: AtomicBool,
+    signal: worker::Signal,
+}
+
+impl Queue {
+    /// Puts jobs left running by an earlier engine back in the queue.
+    pub fn new(
+        db: Arc<Database>,
+        handlers: Vec<Arc<dyn JobHandler>>,
+        power: Arc<dyn PowerSource>,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Self> {
+        for (i, handler) in handlers.iter().enumerate() {
+            if handlers[..i].iter().any(|h| h.kind() == handler.kind()) {
+                return Err(Error::invalid("two handlers for the same job kind"));
+            }
+        }
+        let paused = parse_paused(settings::get(&db.reader()?, PAUSED_KEY)?.as_deref());
+        let queue = Self {
+            db,
+            handlers,
+            power: PowerCache {
+                source: power,
+                last: Mutex::new(None),
+            },
+            clock,
+            paused: AtomicBool::new(paused),
+            run_lock: Mutex::new(()),
+            needs_recovery: AtomicBool::new(false),
+            signal: worker::Signal::default(),
+        };
+        queue.recover()?;
+        Ok(queue)
+    }
+
+    fn recover(&self) -> Result<()> {
+        let now = self.clock.now();
+        self.db.write(|tx| store::recover(tx, now))?;
+        Ok(())
+    }
+
+    fn kinds(&self) -> Vec<JobKind> {
+        self.handlers.iter().map(|h| h.kind()).collect()
+    }
+
+    fn handler(&self, kind: JobKind) -> Option<&Arc<dyn JobHandler>> {
+        self.handlers.iter().find(|h| h.kind() == kind)
+    }
+
+    /// Claims one batch, runs it and saves the outcome of each job.
+    pub fn run_once(&self) -> Result<Step> {
+        let _running = self.run_lock.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.needs_recovery.load(Ordering::Acquire) {
+            self.recover()?;
+            self.needs_recovery.store(false, Ordering::Release);
+        }
+        if self.is_paused() {
+            return Ok(Step::Paused);
+        }
+        let kinds = self.kinds();
+        let now = self.clock.now();
+        let batch = self.db.write(|tx| {
+            store::claim(tx, now, &kinds, |kind| {
+                self.handler(kind).map_or(1, |h| h.max_batch())
+            })
+        })?;
+        if batch.is_empty() {
+            let next_due = store::next_due(&self.db.reader()?, &kinds)?;
+            return Ok(Step::Idle { next_due });
+        }
+        let started = Instant::now();
+        let results = self.run_handler(&batch);
+        for (job, result) in batch.iter().zip(results) {
+            if let Err(e) = self.finish(job, result) {
+                self.needs_recovery.store(true, Ordering::Release);
+                return Err(e);
+            }
+        }
+        Ok(Step::Ran {
+            jobs: batch.len(),
+            took: started.elapsed(),
+        })
+    }
+
+    /// Runs the handler. A panic, or the wrong number of results, makes every job in the
+    /// batch a temporary failure, so each is then tried alone.
+    fn run_handler(&self, batch: &[ClaimedJob]) -> Vec<std::result::Result<SaveFn, JobError>> {
+        let failure = |why: &str| -> Vec<std::result::Result<SaveFn, JobError>> {
+            batch
+                .iter()
+                .map(|_| Err(JobError::Temporary(why.to_string())))
+                .collect()
+        };
+        let Some(handler) = self.handler(batch[0].kind) else {
+            return failure("no handler for this kind of job");
+        };
+        match catch_unwind(AssertUnwindSafe(|| handler.run(batch))) {
+            Ok(results) if results.len() == batch.len() => results,
+            Ok(_) => failure("the handler returned the wrong number of results"),
+            Err(_) => failure("the handler panicked"),
+        }
+    }
+
+    fn finish(
+        &self,
+        job: &ClaimedJob,
+        result: std::result::Result<SaveFn, JobError>,
+    ) -> Result<()> {
+        match result {
+            Ok(save) => self.save(job, save),
+            Err(JobError::Temporary(message)) => self.fail(job, false, &message),
+            Err(JobError::Permanent(message)) => self.fail(job, true, &message),
+        }
+    }
+
+    /// Saves the results and deletes the job in one transaction, if the job is still
+    /// the one that was claimed. Otherwise the results are dropped.
+    fn save(&self, job: &ClaimedJob, save: SaveFn) -> Result<()> {
+        let mut save_error = None;
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            self.db.write(|tx| {
+                if !store::is_current(tx, job)? {
+                    return Ok(());
+                }
+                if let Err(e) = save(tx) {
+                    save_error = Some(e.to_string());
+                    return Err(e);
+                }
+                store::delete(tx, job.id)
+            })
+        }));
+        match outcome {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(e)) => match save_error {
+                // The transaction was rolled back, so none of the partial writes remain.
+                Some(why) => self.fail(job, false, &format!("could not save the result: {why}")),
+                None => Err(e),
+            },
+            Err(_) => self.fail(job, false, "saving the result panicked"),
+        }
+    }
+
+    fn fail(&self, job: &ClaimedJob, permanent: bool, message: &str) -> Result<()> {
+        let now = self.clock.now();
+        self.db
+            .write(|tx| store::mark_failed(tx, job, permanent, now, message))
+    }
+
+    /// Starts the worker thread. Call `wake` after queuing work.
+    pub fn start(self: &Arc<Self>) -> Result<Worker> {
+        Worker::start(self)
+    }
+
+    /// Tells the worker that there may be new work.
+    pub fn wake(&self) {
+        self.signal.wake();
+    }
+
+    /// Stops claiming new batches. The batch that is running finishes first.
+    pub fn pause(&self) -> Result<()> {
+        self.set_paused(true)
+    }
+
+    pub fn resume(&self) -> Result<()> {
+        self.set_paused(false)
+    }
+
+    fn set_paused(&self, paused: bool) -> Result<()> {
+        let value = if paused { "1" } else { "0" };
+        self.db.write(|tx| settings::set(tx, PAUSED_KEY, value))?;
+        self.paused.store(paused, Ordering::Release);
+        self.wake();
+        Ok(())
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::Acquire)
+    }
+
+    pub fn status(&self) -> Result<QueueStatus> {
+        let mut status = store::counts(&self.db.reader()?)?;
+        status.paused = self.is_paused();
+        status.on_battery = self.power.on_battery();
+        Ok(status)
+    }
+
+    pub fn failures(&self, limit: usize) -> Result<Vec<FailedJob>> {
+        store::failures(&self.db.reader()?, limit)
+    }
+
+    /// Queues every failed job again with a fresh count of attempts.
+    pub fn retry_failed(&self) -> Result<u64> {
+        let n = self.db.write(store::retry_failed)?;
+        self.wake();
+        Ok(n)
+    }
+}
+
+fn parse_paused(value: Option<&str>) -> bool {
+    matches!(value, Some("1" | "true"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicU32;
+
+    use super::store::{retry_delay, trim_error};
+    use super::worker::rest_time;
+
+    #[test]
+    fn retry_delays_follow_the_design() {
+        assert_eq!(retry_delay(1), Some(10));
+        assert_eq!(retry_delay(2), Some(60));
+        assert_eq!(retry_delay(3), Some(600));
+        assert_eq!(retry_delay(4), None);
+        assert_eq!(retry_delay(9), None);
+    }
+
+    #[test]
+    fn errors_are_trimmed_on_a_character_boundary() {
+        let long = "é".repeat(1000);
+        let trimmed = trim_error(&long);
+        assert_eq!(trimmed.chars().count(), 300);
+        assert_eq!(trim_error("short"), "short");
+    }
+
+    #[test]
+    fn rest_is_three_times_the_work_up_to_thirty_seconds() {
+        assert_eq!(rest_time(Duration::from_secs(2)), Duration::from_secs(6));
+        assert_eq!(rest_time(Duration::ZERO), Duration::ZERO);
+        assert_eq!(rest_time(Duration::from_secs(11)), Duration::from_secs(30));
+    }
+
+    #[test]
+    fn power_is_checked_at_most_every_ten_seconds() {
+        struct Counting(AtomicU32);
+        impl PowerSource for Counting {
+            fn on_battery(&self) -> bool {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                true
+            }
+        }
+        let source = Arc::new(Counting(AtomicU32::new(0)));
+        let cache = PowerCache {
+            source: source.clone(),
+            last: Mutex::new(None),
+        };
+        assert!(cache.on_battery());
+        assert!(cache.on_battery());
+        assert_eq!(source.0.load(Ordering::SeqCst), 1);
+        // An answer older than the limit is asked for again.
+        *cache.last.lock().unwrap() = Some((Instant::now() - POWER_CHECK_EVERY, true));
+        assert!(cache.on_battery());
+        assert_eq!(source.0.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn paused_setting_values() {
+        assert!(!parse_paused(None));
+        assert!(!parse_paused(Some("0")));
+        assert!(parse_paused(Some("1")));
+    }
+}

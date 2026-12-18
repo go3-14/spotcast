@@ -5,6 +5,7 @@ pub mod error;
 pub mod files;
 pub mod folders;
 pub mod jobs;
+pub mod queue;
 pub mod settings;
 
 pub use db::Database;
@@ -12,3 +13,7 @@ pub use error::{Error, Result};
 pub use files::{ChangeSink, FileChange, FileEntry, FileKind};
 pub use folders::{Folder, FolderState};
 pub use jobs::JobKind;
+pub use queue::{
+    Clock, FailedJob, JobError, JobHandler, PowerSource, Queue, QueueStatus, SaveFn, Step,
+    SystemClock, Worker,
+};
