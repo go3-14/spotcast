@@ -1,0 +1,84 @@
+# Engine design
+
+How the background engine stores, finds and searches files. `ARCHITECTURE.md` has the overview; this file has the rules the code must follow.
+
+## Rules that hold everywhere
+
+1. **SQLite is the only source of truth.** Anything held in memory can be rebuilt from it.
+2. **Spotcast never changes a user's files.** They are opened read-only.
+3. **A missing file is not always a deleted file.** Entries are removed only when the folder that held them was read successfully.
+4. **Results and job completion are saved in one transaction.** Being killed at any point loses no work that was reported as done.
+5. **File events are only hints.** The watcher says where to look; the scanner decides what is true.
+6. **Errors and logs never contain file contents or search text.**
+
+## Database
+
+One file, `spotcast.db`, in the Spotcast data folder.
+
+- Write-ahead logging, `synchronous = NORMAL`, foreign keys on, 5 second busy timeout.
+- One writer connection behind a lock. Any number of read-only connections, so searching never waits for indexing.
+- The version is kept in `user_version`. Each migration runs in one transaction that also sets the version. A database from a newer Spotcast is refused and left untouched.
+- `application_id` marks the file as ours, so another program's database is refused.
+
+### Tables
+
+| Table | Holds |
+|---|---|
+| `settings` | Key and value pairs, such as whether indexing is paused |
+| `folders` | Folders the user chose, with their state |
+| `files` | Every file and folder found inside them |
+| `sections` | Text taken from a file: a block of lines, a page or a slide |
+| `sections_fts` | Keyword index over `sections`, kept in step by triggers |
+| `passages` | Parts of a section sized for the text model, as byte ranges |
+| `images` | Width, height and orientation of a photo |
+| `image_vectors`, `passage_vectors` | One vector per item and model |
+| `jobs` | Work that is waiting, running or has failed |
+| `usage` | What the user opened, how often and when |
+
+Notes:
+
+- File ids are never reused, so an old id can never open a different file.
+- `files.parent_id` points to the containing folder, and is empty for items directly inside a chosen folder. Deleting a folder row deletes everything below it.
+- Paths are stored as text. File names that are not valid Unicode are skipped and counted.
+- Never use `INSERT OR REPLACE` on `sections`. It skips the delete trigger and corrupts the keyword index.
+- Folder states: `new`, `ready`, `unavailable` (cannot be read, perhaps unplugged) and `emptied` (reads as empty although it held files before).
+
+## Scanning
+
+- Chosen folders are stored as absolute real paths. A folder inside, or containing, one already chosen is refused with a clear message.
+- `.gitignore` files are respected inside git repositories, but files above the chosen folder are never consulted.
+- Symlinks are not followed. Other mounted drives are not entered; they can be added as their own folder.
+- Hidden files and folders are skipped. So are dependency, cache and SDK folders, recognised by name or by a marker such as `CACHEDIR.TAG` or `pyvenv.cfg`.
+- Key files, password databases and similar can be found by name, but their contents are never read.
+- A file has changed if its size or modified time differs. The text job then hashes the contents, and leaves the index alone if they are the same.
+- A missing file and a new file are treated as one move when the match is unique, size and modified time are equal, and either the name is the same or the modified time has a fractional second. Its index data is kept.
+- If a folder cannot be read, everything known below it is kept. If a whole chosen folder is missing or suddenly empty, its entries are kept and its state says so.
+- A second scan of an unchanged folder writes nothing.
+
+A partial scan uses the same walk, limited to the folders that changed, so both apply the same rules.
+
+## Watching
+
+- Linux watches each indexed folder separately, so skipped folders cost nothing. Other systems watch each chosen folder as a whole.
+- Events are collected until it has been quiet for 300 ms, or for 1 second at most, and then the affected folders are scanned.
+- If the system drops events, the whole chosen folder is scanned again. A full scan also runs periodically.
+- If the system's watch limit is reached, the engine keeps working, reports how many folders are unwatched, and relies on the periodic scan for those.
+
+## Jobs
+
+- One row per file and job kind. Queuing it again raises its `generation`.
+- Claiming a job saves `running` and adds one to `attempts` before any work starts. After a crash, running jobs return to the queue. A file that keeps crashing the engine therefore runs out of attempts instead of looping.
+- A job that has been tried before is claimed alone, so it cannot take others down with it.
+- Finishing saves the results and deletes the job in one transaction, only if the generation is unchanged. Otherwise the file changed during the work, so the results are dropped and the newer job runs.
+- A temporary error is retried after 10 seconds, 1 minute, then 10 minutes. A permanent error, or a fourth failure, marks the job failed. It is tried again when the file changes.
+- Pausing survives a restart. On battery, the worker rests for three times as long as it works.
+
+## Searching
+
+- **Names** are kept in memory. The order is: exact name, name starts with the query, a word in the name starts with it, name contains it, fuzzy match, then spelling mistakes. Spelling is checked only for queries of 4 letters or more.
+- **Keywords** use SQLite FTS5. Every word must appear in the same section, and the last word also matches as a prefix. `snake_case` and `AB-1234` are searched as neighbouring parts. Text in quotes must match exactly, ignoring only case and the amount of white space.
+- A newer query from the same client cancels the older one.
+
+## Messages
+
+One JSON object per line over a local socket that only the current user can open. A lock file ensures one engine at a time. Whoever holds the lock may safely replace a leftover socket. A malformed message gets an error reply and the connection stays open.

@@ -2,6 +2,8 @@
 
 > **Status:** this is the planned design. Only the workspace layout exists so far. Progress is tracked in the [milestones](https://github.com/go3-14/spotcast/milestones).
 
+The engine's storage, scanning and job rules are in [ENGINE.md](ENGINE.md).
+
 ## Overview
 
 Spotcast has a resident engine and thin clients. The engine owns all data and models. The launcher and the command line only send queries and show results.
