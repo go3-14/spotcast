@@ -492,3 +492,219 @@ fn sink_matches_a_simple_model_over_random_changes() {
         }
     }
 }
+
+const WORDS: [&str; 42] = [
+    "budget",
+    "report",
+    "notes",
+    "meeting",
+    "invoice",
+    "photo",
+    "holiday",
+    "resume",
+    "draft",
+    "final",
+    "project",
+    "summary",
+    "design",
+    "receipt",
+    "contract",
+    "plan",
+    "minutes",
+    "agenda",
+    "roadmap",
+    "backup",
+    "config",
+    "main",
+    "utils",
+    "test",
+    "data",
+    "export",
+    "archive",
+    "logo",
+    "slides",
+    "budgets",
+    "quarterly",
+    "vacation",
+    "invoices",
+    "scan",
+    "screenshot",
+    "todo",
+    "homework",
+    "recipe",
+    "travel",
+    "music",
+    "sketch",
+    "analysis",
+];
+const EXTS: [&str; 8] = ["txt", "pdf", "docx", "xlsx", "md", "rs", "jpg", "png"];
+
+/// Realistic names and deep paths, generated from a fixed seed.
+fn realistic_paths(count: usize, seed: u64) -> Vec<String> {
+    let mut rng = Lcg(seed);
+    let mut paths = Vec::with_capacity(count);
+    for i in 0..count {
+        let a = rng.pick(&WORDS);
+        let b = rng.pick(&WORDS);
+        let ext = rng.pick(&EXTS);
+        let name = match rng.below(5) {
+            0 => format!(
+                "{a}_{b}_{}-{:02}-{:02}.{ext}",
+                2015 + rng.below(12),
+                1 + rng.below(12),
+                1 + rng.below(28)
+            ),
+            1 => format!("{}{}{}.{ext}", capitalise(a), capitalise(b), rng.below(999)),
+            2 => format!("{a}_{b}_v{}.{ext}", rng.below(20)),
+            3 => format!("IMG_{:08}.jpg", 20_000_000 + rng.below(9_000_000)),
+            _ => format!("{}-{}-{i}.{ext}", a, b),
+        };
+        let depth = 2 + rng.below(6);
+        let mut path = String::from("/home/user/Work");
+        for _ in 0..depth {
+            path.push('/');
+            path.push_str(rng.pick(&WORDS));
+        }
+        path.push('/');
+        path.push_str(&name);
+        paths.push(path);
+    }
+    paths
+}
+
+fn capitalise(word: &str) -> String {
+    let mut chars = word.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+fn bulk_index(paths: &[String]) -> NameIndex {
+    let index = NameIndex::new();
+    let changes: Vec<FileChange> = paths
+        .iter()
+        .enumerate()
+        .map(|(i, p)| FileChange::Upserted(entry_file(i as i64, p, i as i64)))
+        .collect();
+    index.apply(&changes);
+    index
+}
+
+/// Rough heap and struct bytes per entry, without the id map.
+fn bytes_per_entry(index: &NameIndex) -> f64 {
+    let inner = index.read();
+    let total: usize = inner
+        .entries
+        .iter()
+        .map(|e| {
+            std::mem::size_of_val(e)
+                + e.path.capacity()
+                + e.name.capacity()
+                + e.folded.capacity()
+                + e.dirs.capacity()
+                + e.word_starts.len() * std::mem::size_of::<usize>()
+        })
+        .sum();
+    total as f64 / inner.entries.len().max(1) as f64
+}
+
+#[test]
+#[ignore = "timing run; use --release --ignored --nocapture"]
+fn bench_100k_names() {
+    let paths = realistic_paths(100_000, 11);
+    let index = bulk_index(&paths);
+    println!(
+        "entries {} bytes per entry (estimate) {:.0}",
+        index.len(),
+        bytes_per_entry(&index)
+    );
+    let common = [
+        "budget",
+        "report 2024",
+        "notes",
+        "IMG_2024",
+        "photo jpg",
+        "resume",
+        "main rs",
+        "budget 2021",
+        "final plan",
+        "invoice",
+    ];
+    let fuzzy = [
+        "rprt",
+        "bdgt",
+        "prjct main",
+        "vacatn",
+        "nots",
+        "qrtrly",
+        "rcpt 2022",
+        "archve",
+        "slds",
+        "dsgn",
+    ];
+    let misspelled = [
+        "recieve",
+        "budegt",
+        "accomodation",
+        "seperate",
+        "definately",
+        "wierd",
+        "quarterlu",
+        "invocie",
+        "holday",
+        "meetng",
+    ];
+    let nomatch = [
+        "zqxjkvwpq",
+        "qqqxxzzjj",
+        "xkcdwvq",
+        "pjjqzzv",
+        "zzzzqqqq",
+        "wqxvkjb",
+        "qwrtpsdfgh",
+        "xyzzyq",
+        "bbbkkkqqq",
+        "jjjqqqxxx",
+    ];
+    for (label, set) in [
+        ("common", &common[..]),
+        ("fuzzy", &fuzzy[..]),
+        ("misspelled", &misspelled[..]),
+        ("nomatch", &nomatch[..]),
+    ] {
+        let mut times = Vec::new();
+        for i in 0..60 {
+            let query = set[i % set.len()];
+            let start = std::time::Instant::now();
+            let hits = index.search(query, 50, &|| false);
+            times.push(start.elapsed());
+            std::hint::black_box(hits);
+        }
+        times.sort();
+        let median = times[times.len() / 2];
+        let worst = times[times.len() - 1];
+        println!(
+            "{label}: queries {} median {:?} worst {:?}",
+            times.len(),
+            median,
+            worst
+        );
+    }
+    let batch: Vec<FileChange> = (0..500)
+        .map(|i| FileChange::Upserted(entry_file(200_000 + i, &format!("/new/{i}.txt"), 0)))
+        .collect();
+    let start = std::time::Instant::now();
+    index.apply(&batch);
+    println!("apply 500 upserts {:?}", start.elapsed());
+    let removals: Vec<FileChange> = (0..50_000).map(FileChange::Removed).collect();
+    let start = std::time::Instant::now();
+    for chunk in removals.chunks(500) {
+        index.apply(chunk);
+    }
+    println!(
+        "remove 50000 entries in batches of 500 {:?}, left {}",
+        start.elapsed(),
+        index.len()
+    );
+}
