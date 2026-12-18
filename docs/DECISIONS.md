@@ -57,3 +57,15 @@ One short entry per major decision. Newer entries replace older ones rather than
 **Decision:** release Spotcast under the MIT licence.
 
 **Why:** it is simple and compatible with the candidate photo models.
+
+## 10. Photo model: SigLIP2 with full-precision photos and int8 text
+
+**Decision:** use SigLIP2 B/16 by default, with full-precision photo weights and int8 text weights. CLIP stays available as an option. This settles decision 7. The measurements are in [the photo model report](../eval/reports/2026-12-18-photo-models.md).
+
+**Why:** on 1,000 captioned COCO photos, SigLIP2 with full photos and int8 text finds the captioned photo in the top 10 for 94.9% of queries (95% interval 93.5% to 96.2%). The best CLIP setting reaches 87.3%. The gain of 7.6 points is above the 5 points set in advance. Int8 photos cost SigLIP2 about 22 points, so photos stay at full precision. Int8 text costs it almost nothing, so text uses int8.
+
+**Costs:**
+
+- Speed: indexing takes about 5 times as long per photo as CLIP at each model's fastest batch size (68 ms against 14 ms). Batch size is 2 for SigLIP2 and 16 for CLIP. A 1,000-photo index took 68 s.
+- Memory: the text model takes about 433 MiB once loaded. The idle-memory target of 300 MB is missed until the model is unloaded when idle (issue #16).
+- Model files: 371.8 MB for the full photo model and 283.4 MB for the int8 text model, which is 655 MB. The tokenizer adds 34.4 MB, so the total is about 690 MB. Sizes come from `crates/spotcast-models/src/catalog.rs`.
