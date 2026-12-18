@@ -6,6 +6,7 @@ use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ValueRef};
 use rusqlite::{Connection, Transaction};
 
 use crate::error::{Error, Result};
+use crate::policy;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FolderState {
@@ -74,6 +75,11 @@ pub fn add(tx: &Transaction<'_>, path: &Path) -> Result<Folder> {
         .ok_or_else(|| Error::invalid("the folder path is not valid Unicode"))?;
     let stored = plain_path(text).to_string();
     let new = Path::new(&stored);
+    if policy::is_sensitive_path(new) {
+        return Err(Error::invalid(
+            "this folder holds keys or browser data, so Spotcast will not index it",
+        ));
+    }
 
     let mut stmt = tx.prepare_cached("SELECT path FROM folders")?;
     let existing: Vec<String> = stmt

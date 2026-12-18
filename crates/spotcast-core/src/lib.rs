@@ -6,6 +6,7 @@ pub mod files;
 pub mod folders;
 pub mod jobs;
 pub mod names;
+pub mod policy;
 pub mod queue;
 pub mod settings;
 
