@@ -21,6 +21,7 @@ clap = { version = "4.6.10", features = ["derive"] }
 directories = "6"
 fast_image_resize = "6"
 ignore = "0.4"
+nucleo-matcher = { version = "0.3", default-features = false, features = ["unicode-casefold", "unicode-normalization"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp"] }
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "tls-rustls", "copy-dylibs", "api-31"] }
 rusqlite = { version = "0.44", features = ["bundled"] }

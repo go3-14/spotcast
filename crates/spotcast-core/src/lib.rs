@@ -5,6 +5,7 @@ pub mod error;
 pub mod files;
 pub mod folders;
 pub mod jobs;
+pub mod names;
 pub mod queue;
 pub mod settings;
 

@@ -8,6 +8,7 @@ rust-version.workspace = true
 description = "Storage, scanning, extraction, search and ranking."
 
 [dependencies]
+nucleo-matcher.workspace = true
 rusqlite.workspace = true
 thiserror.workspace = true
 
