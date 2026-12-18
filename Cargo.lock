@@ -1627,6 +1627,7 @@ dependencies = [
 name = "spotcast-core"
 version = "0.1.0"
 dependencies = [
+ "ignore",
  "nucleo-matcher",
  "rusqlite",
  "tempfile",

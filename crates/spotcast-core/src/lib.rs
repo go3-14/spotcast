@@ -8,6 +8,7 @@ pub mod jobs;
 pub mod names;
 pub mod policy;
 pub mod queue;
+pub mod scan;
 pub mod settings;
 
 pub use db::Database;
