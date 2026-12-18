@@ -30,6 +30,9 @@ pub(super) const WORD_SCORE: u32 = 800;
 pub(super) const CONTAINS_SCORE: u32 = 700;
 pub(super) const PATH_SCORE: u32 = 600;
 const SPELLING_SCORE: u32 = 1000;
+/// Added when a spelling match covers the whole word, so that "recieve"
+/// ranks receive.txt above receivership.txt.
+const WHOLE_WORD_BONUS: u32 = 10;
 
 pub(super) fn fold_char(c: char) -> char {
     chars::to_lower_case(chars::normalize(c))
@@ -139,12 +142,22 @@ pub(super) struct Entry {
 }
 
 /// A spelling match: the word's edit distance, and the matched part of
-/// `folded` as a byte offset and a character count.
+/// `folded` as a byte offset and a character count. `whole` is set when the
+/// match covers the whole word.
 #[derive(Clone, Copy)]
 pub(super) struct Spelled {
     pub distance: usize,
     pub start: usize,
     pub chars: usize,
+    pub whole: bool,
+}
+
+/// The query matched against a prefix of a word.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Prefix {
+    pub distance: usize,
+    pub len: usize,
+    pub whole: bool,
 }
 
 impl Entry {
@@ -231,8 +244,8 @@ impl Entry {
         (raw >= min).then_some(raw)
     }
 
-    /// The best match among the spelling candidates: each word of the name,
-    /// cut to the query's length.
+    /// The best match among the spelling candidates: the start of each word,
+    /// of any length up to the query's length plus its typo allowance.
     pub(super) fn spelling(&self, q: &Query, s: &mut Scratch) -> Option<Spelled> {
         let target = q.spelled.as_deref()?;
         let max = max_typos(target.len());
@@ -241,26 +254,33 @@ impl Entry {
         if missing > max {
             return None;
         }
-        let mut best: Option<Spelled> = None;
+        let limit = target.len() + max;
+        let mut best: Option<((usize, bool, usize), Spelled)> = None;
         for &start in self.word_starts.iter() {
             s.chars.clear();
             s.chars.extend(
                 self.folded[start..]
                     .chars()
                     .take_while(|c| c.is_alphanumeric())
-                    .take(target.len()),
+                    .take(limit + 1),
             );
-            if let Some(distance) = damerau_within(target, &s.chars, max, &mut s.rows)
-                && best.is_none_or(|b| distance < b.distance)
-            {
-                best = Some(Spelled {
-                    distance,
+            let word_complete = s.chars.len() <= limit;
+            s.chars.truncate(limit);
+            let Some(p) = best_prefix(target, &s.chars, word_complete, max, &mut s.rows) else {
+                continue;
+            };
+            let key = (p.distance, !p.whole, target.len().abs_diff(p.len));
+            if best.is_none_or(|(k, _)| key < k) {
+                let found = Spelled {
+                    distance: p.distance,
                     start,
-                    chars: s.chars.len(),
-                });
+                    chars: p.len,
+                    whole: p.whole,
+                };
+                best = Some((key, found));
             }
         }
-        best
+        best.map(|(_, found)| found)
     }
 
     /// The character ranges of `folded` that a match at `tier` covers.
@@ -346,9 +366,10 @@ pub(super) fn primary(entry: &Entry, q: &Query, s: &mut Scratch) -> Option<(Name
 /// The spelling tier. Only called on entries that matched no better tier.
 pub(super) fn spelling_match(entry: &Entry, q: &Query, s: &mut Scratch) -> Option<(NameTier, u32)> {
     let found = entry.spelling(q, s)?;
+    let whole_word_bonus = if found.whole { WHOLE_WORD_BONUS } else { 0 };
     Some((
         NameTier::Spelling,
-        SPELLING_SCORE - 100 * found.distance as u32,
+        SPELLING_SCORE - 100 * found.distance as u32 + whole_word_bonus,
     ))
 }
 
@@ -357,13 +378,19 @@ fn max_typos(len: usize) -> usize {
     if len >= 8 { 2 } else { 1 }
 }
 
-/// Optimal string alignment distance, where a swap of two neighbours costs 1.
-/// Returns None as soon as the distance must exceed `max`.
-fn damerau_within(a: &[char], b: &[char], max: usize, rows: &mut Vec<usize>) -> Option<usize> {
+/// Optimal string alignment distance (a swap of two neighbours costs 1)
+/// between `a` and each prefix of `b`. Returns the prefix with the smallest
+/// distance, if that distance is at most `max`. Ties prefer the whole word
+/// (when `word_complete`), then the prefix closest in length to `a`.
+/// Stops as soon as every value in a row exceeds `max`.
+pub(super) fn best_prefix(
+    a: &[char],
+    b: &[char],
+    word_complete: bool,
+    max: usize,
+    rows: &mut Vec<usize>,
+) -> Option<Prefix> {
     let (n, m) = (a.len(), b.len());
-    if n.abs_diff(m) > max {
-        return None;
-    }
     // Three rows in one buffer, row i at offset (i % 3) * width.
     let width = m + 1;
     let row = |i: usize| (i % 3) * width;
@@ -392,8 +419,27 @@ fn damerau_within(a: &[char], b: &[char], max: usize, rows: &mut Vec<usize>) -> 
             return None;
         }
     }
-    let d = rows[row(n) + m];
-    (d <= max).then_some(d)
+    let last = row(n);
+    let mut best: Option<((usize, bool, usize), Prefix)> = None;
+    for j in 1..=m {
+        let distance = rows[last + j];
+        if distance > max {
+            continue;
+        }
+        let whole = word_complete && j == m;
+        let key = (distance, !whole, n.abs_diff(j));
+        if best.is_none_or(|(k, _)| key < k) {
+            best = Some((
+                key,
+                Prefix {
+                    distance,
+                    len: j,
+                    whole,
+                },
+            ));
+        }
+    }
+    best.map(|(_, p)| p)
 }
 
 fn fold_name(name: &str) -> (String, Box<[usize]>, usize, u64) {

@@ -708,3 +708,134 @@ fn bench_100k_names() {
         index.len()
     );
 }
+
+#[test]
+fn spelling_handles_missing_extra_wrong_and_swapped_letters() {
+    let index = index_of(&["/d/receive.txt"]);
+    for query in ["recive", "receeive", "recieve", "reveive", "eceive"] {
+        let found = search(&index, query);
+        let hit = found.iter().find(|h| h.name == "receive.txt");
+        let hit = hit.unwrap_or_else(|| panic!("{query} not found"));
+        if hit.tier == NameTier::Spelling {
+            assert_eq!(matched_text(hit), ["receive"], "{query}");
+        }
+        assert_ranges_valid(hit);
+    }
+}
+
+#[test]
+fn spelling_match_length_is_exact_for_missing_and_extra_letters() {
+    use super::matching::{Entry, Query, Scratch};
+    let entry = Entry::new(&entry_file(1, "/d/receive.txt", 0));
+    let mut scratch = Scratch::new();
+    for (query, distance) in [
+        ("recive", 1),
+        ("receeive", 1),
+        ("recieve", 1),
+        ("reveive", 1),
+        ("eceive", 1),
+    ] {
+        let q = Query::parse(query).unwrap();
+        let found = entry.spelling(&q, &mut scratch).expect(query);
+        assert_eq!(found.distance, distance, "{query}");
+        // The whole word "receive" is seven characters.
+        assert_eq!(found.chars, 7, "{query}");
+        assert!(found.whole, "{query}");
+    }
+}
+
+#[test]
+fn spelling_finds_partly_typed_words() {
+    let index = index_of(&["/d/budget_report.xlsx"]);
+    for query in ["buget", "bugdet"] {
+        let found = search(&index, query);
+        assert!(
+            found.iter().any(|h| h.name == "budget_report.xlsx"),
+            "{query}"
+        );
+    }
+}
+
+#[test]
+fn spelling_does_not_match_unrelated_short_words() {
+    let index = index_of(&["/d/rent.txt", "/d/voice.txt"]);
+    assert!(search(&index, "test").iter().all(|h| h.name != "rent.txt"));
+    assert!(
+        search(&index, "invoice")
+            .iter()
+            .all(|h| h.name != "voice.txt")
+    );
+    // A three letter query never gets a spelling match.
+    let index = index_of(&["/d/budget.xlsx"]);
+    assert!(
+        search(&index, "bgt")
+            .iter()
+            .all(|h| h.tier != NameTier::Spelling)
+    );
+}
+
+#[test]
+fn whole_word_bonus_ranks_the_full_word_first() {
+    let index = index_of(&["/d/receivership.txt", "/d/receive.txt"]);
+    let found = search(&index, "recieve");
+    assert_eq!(names(&found), ["receive.txt", "receivership.txt"]);
+    assert!(found[0].score > found[1].score);
+}
+
+/// Optimal string alignment distance between `a` and every prefix of `b`,
+/// computed with the full table. Returns the last row.
+fn full_table_last_row(a: &[char], b: &[char]) -> Vec<usize> {
+    let (n, m) = (a.len(), b.len());
+    let mut d = vec![vec![0usize; m + 1]; n + 1];
+    for (i, row) in d.iter_mut().enumerate() {
+        row[0] = i;
+    }
+    for (j, cell) in d[0].iter_mut().enumerate() {
+        *cell = j;
+    }
+    for i in 1..=n {
+        for j in 1..=m {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            d[i][j] = (d[i - 1][j] + 1)
+                .min(d[i][j - 1] + 1)
+                .min(d[i - 1][j - 1] + cost);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                d[i][j] = d[i][j].min(d[i - 2][j - 2] + 1);
+            }
+        }
+    }
+    d[n].clone()
+}
+
+#[test]
+fn rolling_prefix_distance_matches_the_full_table() {
+    use super::matching::best_prefix;
+    let alphabet: Vec<char> = "abcd".chars().collect();
+    let mut rng = Lcg(99);
+    let mut rows = Vec::new();
+    for case in 0..20_000 {
+        let n = 4 + rng.below(7);
+        let m = rng.below(13);
+        let a: Vec<char> = (0..n).map(|_| alphabet[rng.below(4)]).collect();
+        let b: Vec<char> = (0..m).map(|_| alphabet[rng.below(4)]).collect();
+        let word_complete = rng.below(2) == 0;
+        for max in [1, 2] {
+            let last = full_table_last_row(&a, &b);
+            let best = (1..=m).filter(|&j| last[j] <= max).map(|j| last[j]).min();
+            let got = best_prefix(&a, &b, word_complete, max, &mut rows);
+            match (best, got) {
+                (None, None) => {}
+                (Some(d), Some(p)) => {
+                    assert_eq!(p.distance, d, "case {case} max {max}");
+                    assert_eq!(
+                        last[p.len], d,
+                        "case {case}: length {} is not at distance {d}",
+                        p.len
+                    );
+                    assert_eq!(p.whole, word_complete && p.len == m, "case {case}");
+                }
+                other => panic!("case {case} max {max}: {other:?}"),
+            }
+        }
+    }
+}
