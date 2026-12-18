@@ -109,12 +109,13 @@ fn version_flag_still_prints_the_version() {
     );
 }
 
-/// Needs the CLIP model files, which are downloaded on first use, and the
-/// `SPOTCAST_MODELS_DIR` folder or the default models folder. Run with
+/// Uses the defaults: siglip2 photos at full precision and int8 text. Needs those
+/// model files, which are downloaded on first use, and the `SPOTCAST_MODELS_DIR`
+/// folder or the default models folder. Run with
 /// `cargo test -p spotcast-cli -- --ignored`.
 #[test]
 #[ignore]
-fn clip_ranks_the_matching_picture_first() {
+fn siglip2_ranks_the_matching_picture_first() {
     let tmp = tempfile::tempdir().unwrap();
     let folder = tmp.path().join("photos");
     std::fs::create_dir(&folder).unwrap();
@@ -156,4 +157,50 @@ fn clip_ranks_the_matching_picture_first() {
         let top = hits[0]["path"].as_str().unwrap();
         assert!(top.ends_with(expected), "{query}: top hit was {top}");
     }
+}
+
+#[test]
+fn the_old_precision_flag_is_gone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let index = tmp.path().join("index.db");
+    let out = spotcast(&[
+        "photos",
+        "search",
+        "red",
+        "--precision",
+        "int8",
+        "--index",
+        index.to_str().unwrap(),
+    ]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--precision"));
+}
+
+#[test]
+fn int8_siglip2_photos_print_one_warning_line() {
+    let tmp = tempfile::tempdir().unwrap();
+    let folder = tmp.path().join("photos");
+    std::fs::create_dir(&folder).unwrap();
+    let index = tmp.path().join("index.db");
+    let out = spotcast(&[
+        "photos",
+        "index",
+        folder.to_str().unwrap(),
+        "--photo-precision",
+        "int8",
+        "--index",
+        index.to_str().unwrap(),
+    ]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let warnings: Vec<&str> = stderr
+        .lines()
+        .filter(|l| l.starts_with("warning: siglip2 with int8 photos"))
+        .collect();
+    assert_eq!(warnings.len(), 1, "{stderr}");
+    assert!(warnings[0].contains("finds far fewer correct photos"));
 }

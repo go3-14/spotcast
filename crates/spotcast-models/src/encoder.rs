@@ -17,6 +17,17 @@ use crate::store::{ImageFiles, TextFiles};
 /// Pictures sent through the network at once; bigger slices are split.
 const MAX_BATCH: usize = 16;
 
+/// Pictures per inference call that were fastest for each photo model, measured on
+/// an AMD Ryzen 7 7435HS with 8 threads at full precision over 100 photos (see
+/// eval/reports/2026-12-18-photo-models.md). CLIP is fastest at 16. SigLIP2 is
+/// fastest at 2, but 1 was within about 1% of it. Int8 was not swept.
+pub fn preferred_batch_size(model: PhotoModel) -> usize {
+    match model {
+        PhotoModel::ClipVitB32 => 16,
+        PhotoModel::Siglip2B16 => 2,
+    }
+}
+
 /// Turns pictures into vectors in the shared image-text space.
 pub struct ImageEncoder {
     model: PhotoModel,

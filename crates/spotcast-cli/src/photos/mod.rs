@@ -28,16 +28,17 @@ pub enum PhotosCommand {
 /// Options shared by `index` and `search`.
 #[derive(Args)]
 pub struct ModelArgs {
-    /// Photo model: clip or siglip2.
-    #[arg(long, value_parser = parse_model, default_value = "clip")]
+    /// Photo model: siglip2 or clip.
+    #[arg(long, value_parser = parse_model, default_value = "siglip2")]
     pub model: PhotoModel,
-    /// Weights: full, or int8 (smaller download, less accurate).
+    /// Weights for the photos: full, or int8. With siglip2, int8 finds far fewer
+    /// correct photos.
     #[arg(long, value_parser = parse_precision, default_value = "full")]
-    pub precision: Precision,
+    pub photo_precision: Precision,
     /// CPU threads for the model. Default: available cores, at most 8.
     #[arg(long)]
     pub threads: Option<usize>,
-    /// Index file. Default: one file per model and precision in the spotcast data folder.
+    /// Index file. Default: one file per model and photo precision in the spotcast data folder.
     #[arg(long)]
     pub index: Option<PathBuf>,
 }
@@ -76,7 +77,36 @@ fn index_path(args: &ModelArgs) -> Result<PathBuf> {
     Ok(dirs
         .data_dir()
         .join("spotcast")
-        .join(format!("photos-{}-{}.db", args.model, args.precision)))
+        .join(index_file_name(args.model, args.photo_precision)))
+}
+
+/// The default index file name for a photo model and photo precision.
+pub fn index_file_name(model: PhotoModel, photo_precision: Precision) -> String {
+    format!("photos-{model}-{photo_precision}.db")
+}
+
+/// Text weights used when `--text-precision` is not given. For siglip2 the int8 text
+/// model is 283 MB against 1.1 GB for full, and int8 costs little accuracy. For clip
+/// the int8 text model loses about 7 points of recall@10, so it keeps full.
+pub fn default_text_precision(model: PhotoModel) -> Precision {
+    match model {
+        PhotoModel::Siglip2B16 => Precision::Int8,
+        PhotoModel::ClipVitB32 => Precision::Full,
+    }
+}
+
+/// The one-line warning for a photo precision that finds far fewer correct photos.
+pub fn int8_photo_warning(model: PhotoModel, photo_precision: Precision) -> Option<&'static str> {
+    (model == PhotoModel::Siglip2B16 && photo_precision == Precision::Int8).then_some(
+        "warning: siglip2 with int8 photos finds far fewer correct photos than full photos (about 22 points lower recall@10 on our test set); use --photo-precision full",
+    )
+}
+
+/// Prints the int8 warning, if it applies.
+pub fn warn_about_photo_precision(model: PhotoModel, photo_precision: Precision) {
+    if let Some(line) = int8_photo_warning(model, photo_precision) {
+        eprintln!("{line}");
+    }
 }
 
 fn model_store() -> Result<ModelStore> {
@@ -116,4 +146,47 @@ pub fn escape_control(text: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_index_names_include_model_and_photo_precision() {
+        assert_eq!(
+            index_file_name(PhotoModel::Siglip2B16, Precision::Full),
+            "photos-siglip2-full.db"
+        );
+        assert_eq!(
+            index_file_name(PhotoModel::ClipVitB32, Precision::Int8),
+            "photos-clip-int8.db"
+        );
+    }
+
+    #[test]
+    fn text_precision_defaults_follow_the_model() {
+        assert_eq!(
+            default_text_precision(PhotoModel::Siglip2B16),
+            Precision::Int8
+        );
+        assert_eq!(
+            default_text_precision(PhotoModel::ClipVitB32),
+            Precision::Full
+        );
+    }
+
+    #[test]
+    fn only_siglip2_with_int8_photos_warns() {
+        assert!(int8_photo_warning(PhotoModel::Siglip2B16, Precision::Int8).is_some());
+        assert!(int8_photo_warning(PhotoModel::Siglip2B16, Precision::Full).is_none());
+        assert!(int8_photo_warning(PhotoModel::ClipVitB32, Precision::Int8).is_none());
+    }
+
+    #[test]
+    fn the_warning_is_one_line() {
+        let line = int8_photo_warning(PhotoModel::Siglip2B16, Precision::Int8).unwrap();
+        assert!(!line.contains('\n'));
+        assert!(line.contains("finds far fewer correct photos"));
+    }
 }

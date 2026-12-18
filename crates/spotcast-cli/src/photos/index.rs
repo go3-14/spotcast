@@ -13,14 +13,18 @@ use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
-use spotcast_models::{Embedding, ImageEncoder, PhotoModel, Precision, RgbImage, decode_photo};
+use spotcast_models::{
+    Embedding, ImageEncoder, PhotoModel, Precision, RgbImage, decode_photo, preferred_batch_size,
+};
 
 use super::store::{FileState, Store, Upsert};
 use super::{
     ModelArgs, download_progress, escape_control, index_path, model_store, resolve_threads,
+    warn_about_photo_precision,
 };
 
-/// Pictures embedded at once. A batch is saved in one transaction.
+/// Photos saved in one transaction. Inference batches are sized per model, see
+/// `preferred_batch_size`.
 pub const BATCH_SIZE: usize = 16;
 /// Most threads that decode pictures, whatever `--threads` says.
 const MAX_WORKERS: usize = 4;
@@ -71,7 +75,7 @@ pub struct Summary {
 pub struct Options {
     pub threads: usize,
     pub model: PhotoModel,
-    pub precision: Precision,
+    pub photo_precision: Precision,
     /// Remove entries even when the folder looks empty.
     pub prune: bool,
 }
@@ -363,7 +367,7 @@ where
             let encoder = load()?;
             self.store.write_settings(
                 &self.opts.model.to_string(),
-                &self.opts.precision.to_string(),
+                &self.opts.photo_precision.to_string(),
                 encoder.dim(),
             )?;
             self.encoder = Some(encoder);
@@ -390,18 +394,27 @@ where
         let mut rows: Vec<(Job, Embedding)> = Vec::with_capacity(jobs.len());
         let mut failed: Vec<(Job, String)> = Vec::new();
         if !jobs.is_empty() {
+            let batch = preferred_batch_size(self.opts.model);
             let encoder = self.encoder()?;
-            match encoder.embed(&inputs) {
-                Ok(vectors) if vectors.len() == jobs.len() => {
-                    rows = jobs.into_iter().zip(vectors).collect();
+            let mut vectors = Vec::with_capacity(inputs.len());
+            let mut batched = true;
+            for chunk in inputs.chunks(batch) {
+                match encoder.embed(chunk) {
+                    Ok(v) if v.len() == chunk.len() => vectors.extend(v),
+                    _ => {
+                        batched = false;
+                        break;
+                    }
                 }
-                _ => {
-                    for (job, input) in jobs.into_iter().zip(&inputs) {
-                        match encoder.embed(std::slice::from_ref(input)) {
-                            Ok(mut v) if v.len() == 1 => rows.push((job, v.remove(0))),
-                            Ok(_) => failed.push((job, "the model returned no vector".to_string())),
-                            Err(e) => failed.push((job, format!("{e:#}"))),
-                        }
+            }
+            if batched {
+                rows = jobs.into_iter().zip(vectors).collect();
+            } else {
+                for (job, input) in jobs.into_iter().zip(&inputs) {
+                    match encoder.embed(std::slice::from_ref(input)) {
+                        Ok(mut v) if v.len() == 1 => rows.push((job, v.remove(0))),
+                        Ok(_) => failed.push((job, "the model returned no vector".to_string())),
+                        Err(e) => failed.push((job, format!("{e:#}"))),
                     }
                 }
             }
@@ -496,7 +509,8 @@ pub struct IndexArgs {
 pub fn run(args: IndexArgs) -> Result<()> {
     let common = args.common;
     let threads = resolve_threads(common.threads)?;
-    let (model, precision) = (common.model, common.precision);
+    let (model, photo_precision) = (common.model, common.photo_precision);
+    warn_about_photo_precision(model, photo_precision);
     let root = fs::canonicalize(&args.dir)
         .with_context(|| format!("cannot open folder {}", args.dir.display()))?;
     if !root.is_dir() {
@@ -504,21 +518,21 @@ pub fn run(args: IndexArgs) -> Result<()> {
     }
     let path = index_path(&common)?;
     let mut store = Store::create_or_open(&path)?;
-    store.check_model(&model.to_string(), &precision.to_string())?;
+    store.check_model(&model.to_string(), &photo_precision.to_string())?;
 
     let opts = Options {
         threads,
         model,
-        precision,
+        photo_precision,
         prune: args.prune,
     };
     let load = || -> Result<ImageEncoder> {
         let models = model_store()?;
         eprintln!(
-            "Checking the {model} ({precision}) image model in {}. Any file that is missing is downloaded first and checked against its SHA-256 hash.",
+            "Checking the {model} ({photo_precision}) image model in {}. Any file that is missing is downloaded first and checked against its SHA-256 hash.",
             models.root().display()
         );
-        let files = models.ensure_image(model, precision, &mut download_progress())?;
+        let files = models.ensure_image(model, photo_precision, &mut download_progress())?;
         eprintln!("Loading the image model with {threads} threads");
         Ok(ImageEncoder::load(&files, threads)?)
     };
@@ -582,7 +596,7 @@ mod tests {
         Options {
             threads: 2,
             model: PhotoModel::ClipVitB32,
-            precision: Precision::Full,
+            photo_precision: Precision::Full,
             prune: false,
         }
     }
@@ -907,7 +921,7 @@ mod tests {
             store.settings().unwrap(),
             Some(Settings {
                 model: "clip".into(),
-                precision: "full".into(),
+                photo_precision: "full".into(),
                 dim: 512,
             })
         );

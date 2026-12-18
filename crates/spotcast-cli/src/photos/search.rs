@@ -8,11 +8,12 @@ use std::time::Instant;
 use anyhow::{Context, Result, bail};
 use clap::Args;
 use serde_json::json;
-use spotcast_models::TextEncoder;
+use spotcast_models::{Precision, TextEncoder};
 
 use super::store::Store;
 use super::{
-    ModelArgs, download_progress, escape_control, index_path, model_store, resolve_threads,
+    ModelArgs, default_text_precision, download_progress, escape_control, index_path, model_store,
+    resolve_threads, warn_about_photo_precision,
 };
 
 #[derive(Args)]
@@ -25,6 +26,9 @@ pub struct SearchArgs {
     /// Print a JSON array of {"rank", "score", "path"} instead of text.
     #[arg(long)]
     pub json: bool,
+    /// Weights for the text model: full or int8. Default: int8 for siglip2, full for clip.
+    #[arg(long, value_parser = parse_text_precision)]
+    pub text_precision: Option<Precision>,
     #[command(flatten)]
     pub common: ModelArgs,
 }
@@ -34,6 +38,10 @@ pub struct SearchArgs {
 pub struct Hit {
     pub score: f32,
     pub path: String,
+}
+
+fn parse_text_precision(s: &str) -> std::result::Result<Precision, String> {
+    s.parse().map_err(|e: spotcast_models::Error| e.to_string())
 }
 
 /// Keeps the best `limit` hits. Higher scores come first; equal scores are ordered by
@@ -109,7 +117,11 @@ pub fn run(args: SearchArgs) -> Result<()> {
     }
     let common = &args.common;
     let threads = resolve_threads(common.threads)?;
-    let (model, precision) = (common.model, common.precision);
+    let (model, photo_precision) = (common.model, common.photo_precision);
+    let text_precision = args
+        .text_precision
+        .unwrap_or_else(|| default_text_precision(model));
+    warn_about_photo_precision(model, photo_precision);
     let path = index_path(common)?;
 
     let Some(store) = Store::open_read_only(&path)? else {
@@ -118,7 +130,7 @@ pub fn run(args: SearchArgs) -> Result<()> {
             path.display()
         );
     };
-    store.check_model(&model.to_string(), &precision.to_string())?;
+    store.check_model(&model.to_string(), &photo_precision.to_string())?;
     let count = store.photo_count()?;
     if count == 0 {
         bail!(
@@ -133,10 +145,10 @@ pub fn run(args: SearchArgs) -> Result<()> {
     let started = Instant::now();
     let models = model_store()?;
     eprintln!(
-        "Checking the {model} ({precision}) text model in {}. Any file that is missing is downloaded first and checked against its SHA-256 hash.",
+        "Checking the {model} ({text_precision}) text model in {}. Any file that is missing is downloaded first and checked against its SHA-256 hash.",
         models.root().display()
     );
-    let files = models.ensure_text(model, precision, &mut download_progress())?;
+    let files = models.ensure_text(model, text_precision, &mut download_progress())?;
     let mut encoder = TextEncoder::load(&files, threads)?;
     eprintln!("model load: {} ms", started.elapsed().as_millis());
     if encoder.dim() != settings.dim {

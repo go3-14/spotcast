@@ -38,11 +38,11 @@ pub struct Upsert<'a> {
     pub vector: &'a [f32],
 }
 
-/// The model, precision and vector length an index was made with.
+/// The model, photo precision and vector length an index was made with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
     pub model: String,
-    pub precision: String,
+    pub photo_precision: String,
     pub dim: usize,
 }
 
@@ -94,8 +94,8 @@ impl Store {
                 })
                 .optional()
         };
-        let (Some(model), Some(precision), Some(dim)) =
-            (get("model")?, get("precision")?, get("dim")?)
+        let (Some(model), Some(photo_precision), Some(dim)) =
+            (get("model")?, get("photo_precision")?, get("dim")?)
         else {
             return Ok(None);
         };
@@ -104,32 +104,33 @@ impl Store {
             .with_context(|| format!("the settings in {} are corrupt", self.path.display()))?;
         Ok(Some(Settings {
             model,
-            precision,
+            photo_precision,
             dim,
         }))
     }
 
-    /// Refuses to continue if the index was made with another model or precision.
-    pub fn check_model(&self, model: &str, precision: &str) -> Result<()> {
+    /// Refuses to continue if the index was made with another model or photo precision.
+    /// Text precision does not matter: the text and photo halves only have to share a model.
+    pub fn check_model(&self, model: &str, photo_precision: &str) -> Result<()> {
         if let Some(s) = self.settings()?
-            && (s.model != model || s.precision != precision)
+            && (s.model != model || s.photo_precision != photo_precision)
         {
             bail!(
-                "the index {} was made with {} ({}), but this run uses {} ({}). \
-                 Vectors from different models cannot be compared; use another --index file",
+                "the index {} was made with {} (photo precision {}), but this run uses {} (photo precision {}). \
+                 Vectors from different models or photo precisions cannot be compared; use another --index file",
                 self.path.display(),
                 s.model,
-                s.precision,
+                s.photo_precision,
                 model,
-                precision
+                photo_precision
             );
         }
         Ok(())
     }
 
     /// Stores the settings if the index has none yet. Refuses if they differ.
-    pub fn write_settings(&mut self, model: &str, precision: &str, dim: usize) -> Result<()> {
-        self.check_model(model, precision)?;
+    pub fn write_settings(&mut self, model: &str, photo_precision: &str, dim: usize) -> Result<()> {
+        self.check_model(model, photo_precision)?;
         if let Some(s) = self.settings()? {
             if s.dim != dim {
                 bail!(
@@ -144,7 +145,7 @@ impl Store {
         let tx = self.conn.transaction()?;
         for (key, value) in [
             ("model", model.to_string()),
-            ("precision", precision.to_string()),
+            ("photo_precision", photo_precision.to_string()),
             ("dim", dim.to_string()),
         ] {
             tx.execute(

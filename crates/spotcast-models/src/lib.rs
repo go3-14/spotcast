@@ -17,7 +17,7 @@ use std::str::FromStr;
 
 pub use decode::{MAX_ALLOC, MAX_DIMENSION, MAX_FILE_BYTES, decode_photo};
 pub use embedding::Embedding;
-pub use encoder::{ImageEncoder, TextEncoder};
+pub use encoder::{ImageEncoder, TextEncoder, preferred_batch_size};
 pub use error::{Error, Result};
 pub use image::RgbImage;
 pub use preprocess::{INPUT_SIZE, preprocess_image};
