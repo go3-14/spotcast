@@ -89,7 +89,7 @@ fn run_with(
 ) -> Result<Outcome> {
     // Quotes mean "this exact text" for keywords. Names are matched without them.
     let name_query = query.replace('"', "");
-    let name_hits = names.search(&name_query, limit, cancelled);
+    let name_hits = names.search(&name_query, limit, None, cancelled);
     if cancelled() {
         return Ok(Outcome::Cancelled);
     }
