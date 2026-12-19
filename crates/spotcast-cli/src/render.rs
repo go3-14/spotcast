@@ -1,0 +1,339 @@
+//! Turning engine answers into text for people. Nothing here prints, so it is easy to test.
+
+use std::path::{MAIN_SEPARATOR, Path};
+
+use spotcast_proto::{FailureInfo, FolderInfo, Part, ResultItem, StatusInfo};
+
+use crate::photos::escape_control;
+
+const BOLD: &str = "\x1b[1m";
+const RESET: &str = "\x1b[0m";
+
+/// Shows the home folder as `~`.
+pub fn shorten_home(path: &str, home: Option<&Path>) -> String {
+    let Some(home) = home else {
+        return path.to_string();
+    };
+    match Path::new(path).strip_prefix(home) {
+        Ok(rest) if rest.as_os_str().is_empty() => "~".to_string(),
+        Ok(rest) => format!("~{MAIN_SEPARATOR}{}", rest.display()),
+        Err(_) => path.to_string(),
+    }
+}
+
+/// The text of the parts. Control characters are made visible, and, if `bold`, the
+/// matched parts are written in bold.
+pub fn parts_text(parts: &[Part], bold: bool) -> String {
+    let mut out = String::new();
+    for part in parts {
+        let text = escape_control(&part.text);
+        if bold && part.hit {
+            out.push_str(BOLD);
+            out.push_str(&text);
+            out.push_str(RESET);
+        } else {
+            out.push_str(&text);
+        }
+    }
+    out
+}
+
+pub fn result_lines(item: &ResultItem, home: Option<&Path>, bold: bool) -> Vec<String> {
+    let folder = Path::new(&item.path)
+        .parent()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut lines = vec![
+        parts_text(&item.name_parts, bold),
+        format!("  {}", escape_control(&shorten_home(&folder, home))),
+    ];
+    if !item.snippet_parts.is_empty() {
+        let place = match (item.line, item.page) {
+            (Some(line), _) => format!("{line}: "),
+            (None, Some(page)) => format!("page {page}: "),
+            (None, None) => String::new(),
+        };
+        lines.push(format!(
+            "  {place}{}",
+            parts_text(&item.snippet_parts, bold)
+        ));
+    }
+    lines
+}
+
+pub fn folder_line(folder: &FolderInfo, home: Option<&Path>) -> String {
+    let path = escape_control(&shorten_home(&folder.path, home));
+    match folder.state.as_str() {
+        "ready" => path,
+        other => format!("{path}  ({})", escape_control(other)),
+    }
+}
+
+/// A folder path that is not from the engine's list, such as one just removed.
+pub fn folder_line_for(path: &str, home: Option<&Path>) -> String {
+    escape_control(&shorten_home(path, home))
+}
+
+pub fn failure_line(failure: &FailureInfo, home: Option<&Path>) -> String {
+    format!(
+        "{}: {} ({}, tried {} times)",
+        escape_control(&shorten_home(&failure.path, home)),
+        escape_control(&failure.error),
+        escape_control(&failure.job),
+        failure.attempts
+    )
+}
+
+/// 1204 becomes "1,204".
+pub fn number(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn count(n: u64, one: &str, many: &str) -> String {
+    format!("{} {}", number(n), if n == 1 { one } else { many })
+}
+
+/// What the engine is doing, in plain words.
+pub fn status_lines(status: &StatusInfo) -> Vec<String> {
+    let left = status.waiting + status.retrying + status.running;
+    let mut lines = Vec::new();
+    lines.push(if status.folders == 0 {
+        "No folders yet. Add one with `spotcast folders add <path>`.".to_string()
+    } else if status.paused {
+        format!("Paused: {} left to read", count(left, "file", "files"))
+    } else if left > 0 {
+        format!("Indexing: {} left", count(left, "file", "files"))
+    } else if status.scanning {
+        format!(
+            "Scanning: {} found so far",
+            count(status.files, "file", "files")
+        )
+    } else {
+        format!(
+            "Up to date: {} in {}",
+            count(status.files, "file", "files"),
+            count(status.folders, "folder", "folders")
+        )
+    });
+    if status.on_battery && left > 0 && !status.paused {
+        lines.push("On battery, so indexing goes slowly.".to_string());
+    }
+    if status.unwatched > 0 {
+        lines.push(format!(
+            "{} not watched for changes. They are checked again now and then.",
+            count(status.unwatched, "folder is", "folders are")
+        ));
+    }
+    for problem in &status.problems {
+        lines.push(format!("Problem: {}", escape_control(problem)));
+    }
+    lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use spotcast_proto::Reason;
+
+    fn item() -> ResultItem {
+        ResultItem {
+            id: 1,
+            path: "/home/u/docs/quarterly.txt".into(),
+            name: "quarterly.txt".into(),
+            kind: "text".into(),
+            modified: 0,
+            name_parts: vec![Part::hit("quar"), Part::plain("terly.txt")],
+            snippet_parts: vec![
+                Part::plain("the "),
+                Part::hit("quarter"),
+                Part::plain("ly plan"),
+            ],
+            line: Some(12),
+            page: None,
+            reason: Reason::Contents,
+        }
+    }
+
+    fn status() -> StatusInfo {
+        StatusInfo {
+            version: "0.1.0".into(),
+            files: 98112,
+            folders: 2,
+            waiting: 0,
+            retrying: 0,
+            running: 0,
+            failed: 0,
+            paused: false,
+            on_battery: false,
+            scanning: false,
+            watched: 10,
+            unwatched: 0,
+            problems: vec![],
+        }
+    }
+
+    #[test]
+    fn the_home_folder_is_shown_as_a_tilde() {
+        let home = Path::new("/home/u");
+        assert_eq!(shorten_home("/home/u", Some(home)), "~");
+        assert_eq!(
+            shorten_home("/home/u/docs", Some(home)),
+            format!("~{MAIN_SEPARATOR}docs")
+        );
+        // Not "/home/u2".
+        assert_eq!(shorten_home("/home/u2/docs", Some(home)), "/home/u2/docs");
+        assert_eq!(shorten_home("/srv/x", Some(home)), "/srv/x");
+        assert_eq!(shorten_home("/home/u/x", None), "/home/u/x");
+    }
+
+    #[test]
+    fn a_result_shows_name_folder_and_snippet_with_its_line() {
+        let lines = result_lines(&item(), Some(Path::new("/home/u")), false);
+        assert_eq!(
+            lines,
+            [
+                "quarterly.txt".to_string(),
+                format!("  ~{MAIN_SEPARATOR}docs"),
+                "  12: the quarterly plan".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn matches_are_bold_only_when_asked() {
+        let bold = result_lines(&item(), None, true);
+        assert_eq!(bold[0], "\x1b[1mquar\x1b[0mterly.txt");
+        assert!(bold[2].contains("\x1b[1mquarter\x1b[0m"));
+        assert!(!result_lines(&item(), None, false)[0].contains('\x1b'));
+    }
+
+    #[test]
+    fn a_name_only_result_has_two_lines_and_a_page_is_named() {
+        let mut only_name = item();
+        only_name.snippet_parts.clear();
+        assert_eq!(result_lines(&only_name, None, false).len(), 2);
+        let mut paged = item();
+        paged.line = None;
+        paged.page = Some(3);
+        assert!(result_lines(&paged, None, false)[2].starts_with("  page 3: "));
+    }
+
+    #[test]
+    fn control_characters_never_reach_the_terminal() {
+        let mut bad = item();
+        bad.name_parts = vec![Part::plain("evil\x1b[31m.txt"), Part::hit("\u{7}x")];
+        bad.snippet_parts = vec![Part::plain("a\x1b]0;title\u{7}b\nc")];
+        bad.path = "/tmp/dir\x1b[2J/evil.txt".into();
+        for bold in [false, true] {
+            for line in result_lines(&bad, None, bold) {
+                let without_bold = line.replace(BOLD, "").replace(RESET, "");
+                assert!(!without_bold.chars().any(char::is_control), "{line:?}");
+            }
+        }
+        let folder = FolderInfo {
+            id: 1,
+            path: "/x\x1b[0m".into(),
+            state: "ready".into(),
+            added_at: 0,
+        };
+        assert!(!folder_line(&folder, None).contains('\x1b'));
+    }
+
+    #[test]
+    fn numbers_get_separators() {
+        assert_eq!(number(0), "0");
+        assert_eq!(number(999), "999");
+        assert_eq!(number(1000), "1,000");
+        assert_eq!(number(1204), "1,204");
+        assert_eq!(number(98112), "98,112");
+        assert_eq!(number(1_234_567), "1,234,567");
+    }
+
+    #[test]
+    fn status_speaks_plainly() {
+        assert_eq!(
+            status_lines(&status()),
+            ["Up to date: 98,112 files in 2 folders"]
+        );
+
+        let mut busy = status();
+        busy.waiting = 1000;
+        busy.running = 204;
+        assert_eq!(status_lines(&busy), ["Indexing: 1,204 files left"]);
+        busy.on_battery = true;
+        assert_eq!(
+            status_lines(&busy)[1],
+            "On battery, so indexing goes slowly."
+        );
+        busy.paused = true;
+        assert_eq!(status_lines(&busy), ["Paused: 1,204 files left to read"]);
+
+        let mut scanning = status();
+        scanning.scanning = true;
+        assert_eq!(
+            status_lines(&scanning),
+            ["Scanning: 98,112 files found so far"]
+        );
+
+        let mut none = status();
+        none.folders = 0;
+        assert!(status_lines(&none)[0].starts_with("No folders yet."));
+
+        let mut one = status();
+        one.files = 1;
+        one.folders = 1;
+        assert_eq!(status_lines(&one), ["Up to date: 1 file in 1 folder"]);
+    }
+
+    #[test]
+    fn status_lists_problems_and_unwatched_folders() {
+        let mut s = status();
+        s.unwatched = 3;
+        s.problems = vec!["The folder /mnt/usb cannot be read right now.".into()];
+        let lines = status_lines(&s);
+        assert_eq!(lines.len(), 3);
+        assert!(lines[1].starts_with("3 folders are not watched"));
+        assert_eq!(
+            lines[2],
+            "Problem: The folder /mnt/usb cannot be read right now."
+        );
+    }
+
+    #[test]
+    fn folders_and_failures_read_well() {
+        let ready = FolderInfo {
+            id: 1,
+            path: "/home/u/docs".into(),
+            state: "ready".into(),
+            added_at: 0,
+        };
+        assert_eq!(
+            folder_line(&ready, Some(Path::new("/home/u"))),
+            format!("~{MAIN_SEPARATOR}docs")
+        );
+        let gone = FolderInfo {
+            state: "unavailable".into(),
+            ..ready
+        };
+        assert!(folder_line(&gone, None).ends_with("(unavailable)"));
+        let failure = FailureInfo {
+            file_id: 1,
+            path: "/x/a.txt".into(),
+            job: "text".into(),
+            attempts: 4,
+            error: "could not read".into(),
+        };
+        assert_eq!(
+            failure_line(&failure, None),
+            "/x/a.txt: could not read (text, tried 4 times)"
+        );
+    }
+}

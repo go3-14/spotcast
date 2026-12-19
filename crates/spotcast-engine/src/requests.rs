@@ -32,7 +32,7 @@ impl From<Error> for ApiError {
         match e {
             Error::FolderOverlap { .. } => ApiError::new(error_code::FOLDER_OVERLAP, e.to_string()),
             Error::NotFound(_) => ApiError::new(error_code::NOT_FOUND, e.to_string()),
-            Error::Invalid(_) => ApiError::new(error_code::INVALID, e.to_string()),
+            Error::Invalid(message) => ApiError::new(error_code::INVALID, message),
             _ => {
                 eprintln!("spotcastd: a request failed");
                 ApiError::new(

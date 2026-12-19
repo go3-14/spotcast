@@ -134,7 +134,12 @@ impl Client {
             writer: stream,
             next_id: 1,
         };
-        client.send(Body::Hello { protocol: 1 });
+        // The engine may already have refused and closed this connection.
+        let hello = encode_line(&Request {
+            id: 1,
+            body: Body::Hello { protocol: 1 },
+        });
+        client.writer.write_all(&hello).ok()?;
         let mut line = Vec::new();
         client.reader.read_until(b'\n', &mut line).ok()?;
         match parse_reply(&line).ok()?.body {

@@ -1,6 +1,6 @@
 # Architecture
 
-> **Status:** this is the planned design. Only the workspace layout exists so far. Progress is tracked in the [milestones](https://github.com/go3-14/spotcast/milestones).
+> **Status:** this is the planned design. The engine runs as `spotcastd` and `spotcast` can search names and text through it; models, the launcher and Windows sockets are not done. Progress is tracked in the [milestones](https://github.com/go3-14/spotcast/milestones).
 
 The engine's storage, scanning and job rules are in [ENGINE.md](ENGINE.md).
 

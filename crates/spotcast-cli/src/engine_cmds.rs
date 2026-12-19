@@ -1,0 +1,285 @@
+//! Commands that talk to the engine.
+
+use std::io::{IsTerminal, Write};
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+use clap::{Args, Subcommand};
+use spotcast_platform::service;
+use spotcast_proto::{Body, DEFAULT_LIMIT, MAX_SEARCH_LIMIT, ReplyBody};
+
+use crate::client::Client;
+use crate::render;
+
+#[derive(Args)]
+pub struct SearchArgs {
+    /// What to look for. Words are joined, so quotes are not needed.
+    #[arg(required = true)]
+    pub text: Vec<String>,
+    /// Most results to show.
+    #[arg(long, default_value_t = DEFAULT_LIMIT, value_parser = clap::value_parser!(u32).range(1..=i64::from(MAX_SEARCH_LIMIT)))]
+    pub limit: u32,
+    /// Print the results as JSON.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Args)]
+pub struct StatusArgs {
+    /// Print the status as JSON.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Subcommand)]
+pub enum FoldersCommand {
+    /// Show the folders that are searched.
+    List,
+    /// Search a folder too.
+    Add { path: PathBuf },
+    /// Stop searching a folder, and forget its files.
+    Remove { path: PathBuf },
+}
+
+#[derive(Args)]
+pub struct RescanArgs {
+    /// Accept that this folder is now empty, and forget its files.
+    #[arg(long, value_name = "PATH")]
+    pub accept_empty: Option<PathBuf>,
+}
+
+#[derive(Subcommand)]
+pub enum ServiceCommand {
+    /// Start the engine at login, and now.
+    Install,
+    /// Stop the engine and do not start it at login.
+    Uninstall,
+    /// Say whether the engine starts at login and is running.
+    Status,
+    /// Show the service file, without installing it.
+    Print,
+}
+
+fn home() -> Option<PathBuf> {
+    directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf())
+}
+
+/// A path as the engine needs it: absolute.
+fn absolute(path: &Path) -> Result<String> {
+    let path = std::path::absolute(path).context("cannot make the path absolute")?;
+    path.to_str()
+        .map(str::to_string)
+        .context("the path is not valid Unicode")
+}
+
+fn say(lines: impl IntoIterator<Item = String>) -> Result<()> {
+    let mut out = std::io::stdout().lock();
+    for line in lines {
+        writeln!(out, "{line}")?;
+    }
+    Ok(())
+}
+
+pub fn search(args: SearchArgs) -> Result<()> {
+    let query = args.text.join(" ");
+    if query.trim().is_empty() {
+        bail!("type something to search for");
+    }
+    let body = Client::connect()?.call(Body::Search {
+        query,
+        limit: args.limit,
+    })?;
+    let ReplyBody::Results { items, .. } = body else {
+        bail!("the engine gave an unexpected answer");
+    };
+    if args.json {
+        return say([serde_json::to_string(&items)?]);
+    }
+    if items.is_empty() {
+        return say(["No matches.".to_string()]);
+    }
+    let bold = std::io::stdout().is_terminal();
+    let home = home();
+    for (n, item) in items.iter().enumerate() {
+        let mut lines = render::result_lines(item, home.as_deref(), bold);
+        if n > 0 {
+            lines.insert(0, String::new());
+        }
+        say(lines)?;
+    }
+    Ok(())
+}
+
+pub fn status(args: StatusArgs) -> Result<()> {
+    let ReplyBody::Status(status) = Client::connect()?.call(Body::Status)? else {
+        bail!("the engine gave an unexpected answer");
+    };
+    if args.json {
+        return say([serde_json::to_string(&status)?]);
+    }
+    say(render::status_lines(&status))
+}
+
+pub fn folders(command: FoldersCommand) -> Result<()> {
+    let mut client = Client::connect()?;
+    let home = home();
+    match command {
+        FoldersCommand::List => {
+            let ReplyBody::Folders { folders } = client.call(Body::Folders)? else {
+                bail!("the engine gave an unexpected answer");
+            };
+            if folders.is_empty() {
+                return say(["No folders yet. Add one with `spotcast folders add <path>`.".into()]);
+            }
+            say(folders
+                .iter()
+                .map(|f| render::folder_line(f, home.as_deref())))
+        }
+        FoldersCommand::Add { path } => {
+            let ReplyBody::Folder { folder } = client.call(Body::AddFolder {
+                path: absolute(&path)?,
+            })?
+            else {
+                bail!("the engine gave an unexpected answer");
+            };
+            say([format!(
+                "Added {}. Indexing has started.",
+                render::folder_line_for(&folder.path, home.as_deref())
+            )])
+        }
+        FoldersCommand::Remove { path } => {
+            let path = absolute(&path)?;
+            client.call(Body::RemoveFolder { path: path.clone() })?;
+            say([format!(
+                "Removed {}.",
+                render::folder_line_for(&path, home.as_deref())
+            )])
+        }
+    }
+}
+
+pub fn rescan(args: RescanArgs) -> Result<()> {
+    let accept_empty = args.accept_empty.as_deref().map(absolute).transpose()?;
+    Client::connect()?.call(Body::Rescan { accept_empty })?;
+    say(["Scanning the folders again.".to_string()])
+}
+
+pub fn pause() -> Result<()> {
+    Client::connect()?.call(Body::Pause)?;
+    say(["Indexing is paused. Run `spotcast resume` to go on.".to_string()])
+}
+
+pub fn resume() -> Result<()> {
+    Client::connect()?.call(Body::Resume)?;
+    say(["Indexing has resumed.".to_string()])
+}
+
+pub fn failures() -> Result<()> {
+    let ReplyBody::Failures { failures } =
+        Client::connect()?.call(Body::Failures { limit: 200 })?
+    else {
+        bail!("the engine gave an unexpected answer");
+    };
+    if failures.is_empty() {
+        return say(["No files failed.".to_string()]);
+    }
+    let home = home();
+    say(failures
+        .iter()
+        .map(|f| render::failure_line(f, home.as_deref())))
+}
+
+pub fn retry() -> Result<()> {
+    let ReplyBody::Done { count } = Client::connect()?.call(Body::RetryFailed)? else {
+        bail!("the engine gave an unexpected answer");
+    };
+    let n = count.unwrap_or(0);
+    say([format!(
+        "Queued {} again.",
+        if n == 1 {
+            "1 file".to_string()
+        } else {
+            format!("{n} files")
+        }
+    )])
+}
+
+fn engine_program() -> Result<PathBuf> {
+    let me = std::env::current_exe().context("cannot find the spotcast program")?;
+    let name = if cfg!(windows) {
+        "spotcastd.exe"
+    } else {
+        "spotcastd"
+    };
+    let path = me
+        .parent()
+        .map(|dir| dir.join(name))
+        .filter(|path| path.is_file())
+        .context("cannot find `spotcastd` next to `spotcast`")?;
+    Ok(path)
+}
+
+fn unit_dir() -> Result<PathBuf> {
+    service::default_unit_dir().context("cannot find the user's config folder")
+}
+
+pub fn service(command: ServiceCommand) -> Result<()> {
+    match command {
+        ServiceCommand::Print => say([service::unit_text(&engine_program()?)?]),
+        ServiceCommand::Install => {
+            service::install(&service::SystemRunner, &unit_dir()?, &engine_program()?)?;
+            say(["The engine is installed, and will start at login. It is running now.".into()])
+        }
+        ServiceCommand::Uninstall => {
+            service::uninstall(&service::SystemRunner, &unit_dir()?)?;
+            say(["The engine will no longer start at login.".to_string()])
+        }
+        ServiceCommand::Status => {
+            let status = service::status(&service::SystemRunner, &unit_dir()?)?;
+            say(service_lines(&status))
+        }
+    }
+}
+
+fn service_lines(status: &service::ServiceStatus) -> Vec<String> {
+    if !status.installed {
+        return vec![
+            "Not installed. Run `spotcast service install` to start the engine at login.".into(),
+        ];
+    }
+    vec![
+        format!("Starts at login: {}", status.enabled),
+        format!("Running: {}", status.active),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn service_status_in_words() {
+        let missing = service::ServiceStatus {
+            installed: false,
+            enabled: "disabled".into(),
+            active: "inactive".into(),
+        };
+        assert!(service_lines(&missing)[0].starts_with("Not installed."));
+        let on = service::ServiceStatus {
+            installed: true,
+            enabled: "enabled".into(),
+            active: "active".into(),
+        };
+        assert_eq!(
+            service_lines(&on),
+            ["Starts at login: enabled", "Running: active"]
+        );
+    }
+
+    #[test]
+    fn relative_paths_become_absolute() {
+        let abs = absolute(Path::new("some/dir")).unwrap();
+        assert!(Path::new(&abs).is_absolute());
+        assert!(abs.ends_with("dir"));
+    }
+}

@@ -19,8 +19,11 @@ ignore.workspace = true
 rusqlite.workspace = true
 serde_json.workspace = true
 spotcast-models = { path = "../spotcast-models" }
+spotcast-platform = { path = "../spotcast-platform" }
+spotcast-proto = { path = "../spotcast-proto" }
 
 [dev-dependencies]
+spotcast-engine = { path = "../spotcast-engine" }
 tempfile.workspace = true
 
 [lints]

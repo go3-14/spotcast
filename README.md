@@ -30,6 +30,22 @@ cargo build --workspace
 cargo test --workspace
 ```
 
+## Try it
+
+Linux only for now. Build, start the engine, add a folder and search it:
+
+```sh
+cargo build --release
+target/release/spotcastd &                       # or: target/release/spotcast service install
+target/release/spotcast folders add ~/Documents
+target/release/spotcast status                   # says when indexing is done
+target/release/spotcast search quarterly report
+```
+
+`spotcast service install` starts the engine at login as a systemd user service.
+Data is kept in `~/.local/share/spotcast`, and the engine listens on a socket that only
+you can open.
+
 ## Design
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)

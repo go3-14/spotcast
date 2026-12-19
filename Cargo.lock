@@ -1717,7 +1717,10 @@ dependencies = [
  "ignore",
  "rusqlite",
  "serde_json",
+ "spotcast-engine",
  "spotcast-models",
+ "spotcast-platform",
+ "spotcast-proto",
  "tempfile",
 ]
 
