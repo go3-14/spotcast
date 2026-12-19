@@ -16,7 +16,7 @@
   justify-content: space-between;
 }
 
-/* The keys on the left give way first; the status (at most half the line) and the button keep their width. */
+/* The keys on the left give way first; the status (at most 240 px, so the line still fits) and the button keep their width. */
 .footer-right {
   display: flex;
   flex: none;
@@ -25,8 +25,8 @@
 }
 
 .footer-status {
-  min-width: 0;
-  max-width: 50%;
+  flex: none;
+  max-width: 240px;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
