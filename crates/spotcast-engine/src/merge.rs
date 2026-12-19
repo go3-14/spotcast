@@ -151,6 +151,7 @@ pub fn to_item(merged: &Merged) -> Option<ResultItem> {
         line,
         page,
         reason: merged.reason,
+        score: None,
     })
 }
 

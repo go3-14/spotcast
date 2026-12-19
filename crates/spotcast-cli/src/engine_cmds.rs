@@ -88,6 +88,7 @@ pub fn search(args: SearchArgs) -> Result<()> {
     let body = Client::connect()?.call(Body::Search {
         query,
         limit: args.limit,
+        photos: true,
     })?;
     let ReplyBody::Results { items, .. } = body else {
         bail!("the engine gave an unexpected answer");

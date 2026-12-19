@@ -244,6 +244,7 @@ fn a_hundred_searches_without_waiting_get_a_hundred_final_replies() {
             client.send(Body::Search {
                 query: q.clone(),
                 limit: 10,
+                photos: true,
             })
         })
         .collect();
@@ -271,6 +272,7 @@ fn a_hundred_searches_without_waiting_get_a_hundred_final_replies() {
     let ReplyBody::Results {
         complete: true,
         items,
+        ..
     } = &finals[&last]
     else {
         panic!("the last search was {:?}", finals[&last]);
@@ -384,6 +386,7 @@ fn clients_that_disconnect_in_the_middle_of_a_search_leave_no_thread() {
             client.send(Body::Search {
                 query: format!("file words {i}"),
                 limit: 50,
+                photos: true,
             });
         }
         // Dropped here, with searches still running.

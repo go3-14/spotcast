@@ -71,6 +71,7 @@ fn timed_search(client: &mut Client, query: &str) -> (Duration, Duration) {
     let id = client.send(Body::Search {
         query: query.to_string(),
         limit: 50,
+        photos: true,
     });
     let first = client.read();
     let first_at = started.elapsed();

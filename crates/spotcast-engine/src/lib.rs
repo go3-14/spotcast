@@ -6,6 +6,7 @@ mod engine;
 mod instance;
 mod merge;
 pub mod photo_index;
+mod photo_query;
 pub mod photos;
 pub mod query_model;
 mod requests;

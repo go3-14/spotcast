@@ -13,6 +13,7 @@ use spotcast_platform::ipc::Stream;
 
 use crate::photo_index::PhotoIndex;
 use crate::photos::ImageModelSource;
+use crate::query_model::QueryModel;
 
 /// The most connections at once.
 pub(crate) const MAX_CONNECTIONS: usize = 32;
@@ -121,13 +122,15 @@ impl Drop for Admission {
 pub(crate) struct Shared {
     pub db: Arc<Database>,
     pub names: Arc<NameIndex>,
-    #[allow(dead_code)] // search uses it in the next commit
     pub photo_index: Arc<PhotoIndex>,
     /// Tells every in-memory copy about removed files.
     pub sink: Arc<dyn ChangeSink>,
     pub scanner: Arc<Scanner>,
     pub queue: Arc<Queue>,
     pub photo_models: Arc<dyn ImageModelSource>,
+    pub query_model: Arc<QueryModel>,
+    /// Set when the last photo search could not use the text model.
+    pub photo_search_failed: AtomicBool,
     pub watcher: Mutex<Option<FolderWatcher>>,
     /// Set when the system's watching could not start.
     pub watch_problem: Option<String>,

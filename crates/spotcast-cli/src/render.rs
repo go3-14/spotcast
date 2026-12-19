@@ -180,6 +180,7 @@ mod tests {
             line: Some(12),
             page: None,
             reason: Reason::Contents,
+            score: None,
         }
     }
 

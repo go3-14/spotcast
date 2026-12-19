@@ -223,6 +223,11 @@ impl QueryModel {
         self.shared.wake.notify_all();
     }
 
+    /// True if the model's files are there. A few file checks.
+    pub fn installed(&self) -> bool {
+        self.shared.source.installed()
+    }
+
     pub fn is_loaded(&self) -> bool {
         self.shared.loaded.load(Ordering::Relaxed)
     }

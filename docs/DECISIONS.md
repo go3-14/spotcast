@@ -84,3 +84,22 @@ One short entry per major decision. Newer entries replace older ones rather than
 The real-model test asserts under 150 MB after unloading on Linux with glibc.
 
 **Costs:** one `unsafe` call, the only one in the workspace, with a safety note. It needs the `libc` crate on that target only. Failure is ignored, which costs memory but no correctness.
+
+## 12. Photos need a score of 0.09
+
+**Decision:** a photo is shown only if its cosine score for the query is at least 0.09 (`MIN_PHOTO_SCORE` in the engine's `search.rs`), and at most 24 photos are shown. Text that is clearly not a description (a file name, a path, an option, an identifier, no letters, under 3 characters) does not search photos at all.
+
+**Why:** SigLIP2 gives a score for any text, so without a cut-off every search would show 24 photos. The scores were measured with the real models (full photos, int8 text) on the 1,000 public COCO photos with their captions, 62 short descriptions that occur in COCO, 150 texts that are not about pictures, and 40 descriptions of things that are not in COCO.
+
+| Cut-off | Correct caption photos kept (of 1,000) | Short descriptions with a photo (of 62) | Non-picture texts with a photo (of 150) | Photos shown for a non-picture text | Photos shown for a not-in-COCO text |
+|---|---|---|---|---|---|
+| 0.00 | 1000 | 62 | 150 | 24.00 | 24.00 |
+| 0.08 | 991 | 62 | 118 | 6.45 | 1.40 |
+| 0.09 | 980 | 62 | 56 | 1.75 | 0.47 |
+| 0.10 | 960 | 60 | 26 | 0.42 | 0.10 |
+| 0.12 | 866 | 51 | 2 | 0.05 | 0.00 |
+
+At 0.09, 98% of the correct photos and every short description are kept, and the photos shown for non-picture text fall from 24 to fewer than 2 on average. The text rule above removes most of the remaining ones, because file names and identifiers were the highest-scoring non-picture texts.
+
+**Costs:** about 2% of the correct photos for long captions score under 0.09 and are not shown. 56 of 150 non-picture texts, mostly plain words and phrases, can still show a photo. The scores were measured with unrounded vectors. Stored 8-bit vectors move a score by at most 0.005.
+

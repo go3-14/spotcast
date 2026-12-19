@@ -21,10 +21,13 @@ use spotcast_proto::{Reply, ReplyBody, encode_line, error_code};
 
 use crate::photo_index::{PhotoIndex, Sinks};
 use crate::photos::{self, ImageModelSource, PhotoHandler, SiglipSource};
+use crate::query_model::{QueryModel, SiglipTextSource};
 use crate::shared::{Admission, Registry, Shared, ShutdownHandle, lock};
 use crate::{Config, StartError, conn, instance};
 
 const STOP_WAIT: Duration = Duration::from_secs(3);
+/// The text model is freed this long after the last search.
+pub const QUERY_MODEL_UNLOAD_AFTER: Duration = Duration::from_secs(10 * 60);
 
 /// A running engine. Dropping it stops it.
 pub struct Engine {
@@ -64,11 +67,25 @@ impl Engine {
     }
 
     /// Like `start_with_backend`, with another photo model source. Tests use a fake.
+    /// The text model is the real one, from `config.models_dir`.
     pub fn start_with_models(
         config: Config,
         shutdown: ShutdownHandle,
         backend: BackendFactory,
         models: Arc<dyn ImageModelSource>,
+    ) -> Result<Self, StartError> {
+        let text = Arc::new(SiglipTextSource::new(config.models_dir.clone()));
+        let query_model = Arc::new(QueryModel::new(text, QUERY_MODEL_UNLOAD_AFTER));
+        Self::start_with_sources(config, shutdown, backend, models, query_model)
+    }
+
+    /// Like `start_with_models`, with the text model for queries too.
+    pub fn start_with_sources(
+        config: Config,
+        shutdown: ShutdownHandle,
+        backend: BackendFactory,
+        models: Arc<dyn ImageModelSource>,
+        query_model: Arc<QueryModel>,
     ) -> Result<Self, StartError> {
         private_dir(&config.data_dir)?;
         let lock_file = instance::take_lock(&config.data_dir.join("engine.lock"))?;
@@ -103,6 +120,8 @@ impl Engine {
             scanner,
             queue,
             photo_models: models,
+            query_model,
+            photo_search_failed: false.into(),
             watcher: Mutex::new(watcher),
             watch_problem,
             on_scan,
@@ -177,6 +196,7 @@ impl Engine {
         }
         self.shared.registry.close_all();
         self.shared.registry.wait_idle(STOP_WAIT);
+        self.shared.query_model.stop();
         // The watcher cancels a running scan when it is dropped.
         drop(lock(&self.shared.watcher).take());
         if let Some(worker) = self.worker.take() {
@@ -398,6 +418,7 @@ mod tests {
         let search = Body::Search {
             query: "x".into(),
             limit: 5,
+            photos: true,
         };
         assert!(matches!(
             call(&mut stream, &mut reader, 3, search),

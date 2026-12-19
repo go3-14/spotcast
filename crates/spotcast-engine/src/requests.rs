@@ -89,6 +89,10 @@ pub(crate) fn handle(shared: &Shared, body: Body) -> Reply {
             shared.queue.wake();
             Ok(done())
         }
+        Body::WarmUp => {
+            shared.query_model.warm_up();
+            Ok(done())
+        }
         // The connection sends the reply, then asks the engine to stop.
         Body::Shutdown => Ok(done()),
         // Handled by the connection, which owns the searches.
@@ -251,6 +255,11 @@ fn status(shared: &Shared) -> Reply {
     if queue.failed > 0 {
         problems.push(failed_problem(queue.failed));
     }
+    if shared.photo_search_failed.load(Ordering::Relaxed) {
+        problems.push(PHOTO_SEARCH_PROBLEM.to_string());
+    } else if photos.indexed > 0 && !shared.query_model.installed() {
+        problems.push(NO_TEXT_MODEL_PROBLEM.to_string());
+    }
     Ok(ReplyBody::Status(StatusInfo {
         version: env!("CARGO_PKG_VERSION").to_string(),
         files: u64::try_from(files).unwrap_or(0),
@@ -268,6 +277,13 @@ fn status(shared: &Shared) -> Reply {
         problems,
     }))
 }
+
+const PHOTO_SEARCH_PROBLEM: &str = "Photo search is not working: its text model could not be \
+     loaded or run. Names and contents are still searched. Run `spotcast photos setup` to \
+     download the model again.";
+
+const NO_TEXT_MODEL_PROBLEM: &str = "Photo search is off, because its text model is not \
+     downloaded. Run `spotcast photos setup`.";
 
 fn failed_problem(failed: u64) -> String {
     let what = if failed == 1 {
