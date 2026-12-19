@@ -695,3 +695,21 @@ fn excluding_a_folder_removes_what_was_indexed_below_it() {
     h.full();
     assert!(h.id_of("d/e/f.txt").is_some());
 }
+
+#[test]
+fn an_exclusion_in_another_folder_does_not_turn_off_the_empty_folder_protection() {
+    let mut h = Harness::new();
+    h.write("photos/a.txt", "a");
+    h.full();
+    // It exists, but belongs to another chosen folder.
+    let elsewhere = h.root.parent().unwrap().join("other").join("build");
+    fs::create_dir_all(&elsewhere).unwrap();
+    h.scanner.set_excluded(vec![elsewhere]);
+    // An unplugged drive reads as an empty folder.
+    fs::remove_dir_all(h.path("photos")).unwrap();
+    let report = h.full();
+    assert_eq!(report.outcome, ScanOutcome::Emptied);
+    assert!(h.id_of("photos/a.txt").is_some());
+    assert_eq!(h.partial(&["photos"]).outcome, ScanOutcome::Emptied);
+    assert!(h.id_of("photos/a.txt").is_some());
+}

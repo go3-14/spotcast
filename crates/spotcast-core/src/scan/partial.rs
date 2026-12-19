@@ -93,7 +93,7 @@ impl Scanner {
             && root_empty
             && has_children(&folder.path)
             && !options.accept_empty
-            && !excluded_exists(&excluded)
+            && !excluded_exists(root, &excluded)
         {
             report.outcome = ScanOutcome::Emptied;
             return self.finish_early(folder.id, FolderState::Ready, FolderState::Emptied, report);

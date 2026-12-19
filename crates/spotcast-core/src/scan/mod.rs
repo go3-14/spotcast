@@ -161,7 +161,7 @@ impl Scanner {
         if walk.found.is_empty()
             && !known.is_empty()
             && !options.accept_empty
-            && !excluded_exists(&excluded)
+            && !excluded_exists(root, &excluded)
         {
             report.outcome = ScanOutcome::Emptied;
             return self.finish_early(folder.id, state, FolderState::Emptied, report);
@@ -559,10 +559,12 @@ pub(crate) fn is_under(path: &Path, excluded: &[PathBuf]) -> bool {
     excluded.iter().any(|e| path.starts_with(e))
 }
 
-/// True if an excluded folder exists on disk. Such a folder has contents, even when the
-/// scan does not list them, so the chosen folder does not read as empty.
-pub(crate) fn excluded_exists(excluded: &[PathBuf]) -> bool {
-    excluded.iter().any(|e| e.is_dir())
+/// True if an excluded folder inside `root` exists on disk. Then the chosen folder `root`
+/// has contents, even when the scan does not list them, so it does not read as empty.
+/// Exclusions in other chosen folders say nothing about this one, which may be a drive
+/// that was unplugged.
+pub(crate) fn excluded_exists(root: &Path, excluded: &[PathBuf]) -> bool {
+    excluded.iter().any(|e| e.starts_with(root) && e.is_dir())
 }
 
 /// Lists the folder. Skipped and excluded folders are never opened.
