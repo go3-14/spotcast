@@ -101,7 +101,6 @@ fn count(n: u64, one: &str, many: &str) -> String {
     format!("{} {}", number(n), if n == 1 { one } else { many })
 }
 
-/// What the engine is doing, in plain words.
 /// One line about photos, while some are waiting.
 fn photo_line(photos: &PhotoStatus) -> Option<String> {
     if photos.waiting == 0 {
@@ -120,6 +119,7 @@ fn photo_line(photos: &PhotoStatus) -> Option<String> {
     }
 }
 
+/// What the engine is doing, in plain words.
 pub fn status_lines(status: &StatusInfo) -> Vec<String> {
     let left = status.waiting + status.retrying + status.running;
     let mut lines = Vec::new();
