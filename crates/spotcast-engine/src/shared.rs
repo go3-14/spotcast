@@ -8,9 +8,10 @@ use std::time::{Duration, Instant};
 use spotcast_core::names::NameIndex;
 use spotcast_core::scan::{ScanReport, Scanner};
 use spotcast_core::watch::{FolderWatcher, WatchStatus};
-use spotcast_core::{Database, Queue};
+use spotcast_core::{ChangeSink, Database, Queue};
 use spotcast_platform::ipc::Stream;
 
+use crate::photo_index::PhotoIndex;
 use crate::photos::ImageModelSource;
 
 /// The most connections at once.
@@ -120,6 +121,10 @@ impl Drop for Admission {
 pub(crate) struct Shared {
     pub db: Arc<Database>,
     pub names: Arc<NameIndex>,
+    #[allow(dead_code)] // search uses it in the next commit
+    pub photo_index: Arc<PhotoIndex>,
+    /// Tells every in-memory copy about removed files.
+    pub sink: Arc<dyn ChangeSink>,
     pub scanner: Arc<Scanner>,
     pub queue: Arc<Queue>,
     pub photo_models: Arc<dyn ImageModelSource>,

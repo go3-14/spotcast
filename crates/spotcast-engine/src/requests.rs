@@ -4,7 +4,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
 use spotcast_core::folders::{self, Folder, FolderState};
-use spotcast_core::names::NameIndex;
 use spotcast_core::scan::{ScanOptions, ScanOutcome};
 use spotcast_core::{ChangeSink, Database, Error, FileChange};
 use spotcast_proto::{
@@ -158,19 +157,19 @@ fn find_folder(shared: &Shared, path: &str) -> Result<Folder, ApiError> {
 
 fn remove_folder(shared: &Shared, path: &str) -> Reply {
     let folder = find_folder(shared, path)?;
-    remove_folder_row(&shared.db, &shared.names, folder.id)?;
+    remove_folder_row(&shared.db, shared.sink.as_ref(), folder.id)?;
     shared.folders_changed();
     Ok(done())
 }
 
-/// Removes the folder and tells the name index in the same locked step, so a scan that
+/// Removes the folder and tells the in-memory copies in the same locked step, so a scan that
 /// is still running cannot add entries between the two.
-fn remove_folder_row(db: &Database, names: &NameIndex, id: i64) -> Result<(), Error> {
+fn remove_folder_row(db: &Database, sink: &dyn ChangeSink, id: i64) -> Result<(), Error> {
     db.write_then(
         |tx| folders::remove(tx, id),
         |ids| {
             let changes: Vec<FileChange> = ids.iter().map(|&id| FileChange::Removed(id)).collect();
-            names.apply(&changes);
+            sink.apply(&changes);
         },
     )?;
     Ok(())
@@ -325,6 +324,7 @@ mod tests {
     use std::sync::atomic::AtomicBool;
     use std::sync::{Arc, Mutex};
 
+    use spotcast_core::names::NameIndex;
     use spotcast_core::scan::{ScanOutcome, Scanner};
 
     /// Removes the folder, the way `remove_folder_row` does, right after the first batch

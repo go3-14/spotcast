@@ -146,10 +146,10 @@ impl ChangeSink for () {
     fn apply(&self, _changes: &[FileChange]) {}
 }
 
-const SELECT_ENTRY: &str =
+pub(crate) const SELECT_ENTRY: &str =
     "SELECT id, folder_id, parent_id, path, name, kind, size, mtime_ns FROM files";
 
-fn row_to_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<FileEntry> {
+pub(crate) fn row_to_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<FileEntry> {
     let size: i64 = row.get(6)?;
     Ok(FileEntry {
         id: row.get(0)?,

@@ -19,6 +19,7 @@ use spotcast_platform::ipc::{Listener, ListenerCloser, Stream};
 use spotcast_platform::private::{private_dir, private_file};
 use spotcast_proto::{Reply, ReplyBody, encode_line, error_code};
 
+use crate::photo_index::{PhotoIndex, Sinks};
 use crate::photos::{self, ImageModelSource, PhotoHandler, SiglipSource};
 use crate::shared::{Admission, Registry, Shared, ShutdownHandle, lock};
 use crate::{Config, StartError, conn, instance};
@@ -78,10 +79,12 @@ impl Engine {
         db.write(|tx| core_photos::enqueue_missing(tx, photos::MODEL_KEY))?;
         // The name index is loaded before the first scan, so that the scan misses nothing.
         let names = Arc::new(NameIndex::load(&db.reader()?)?);
-        let scanner = Arc::new(Scanner::new(
-            db.clone(),
+        let photo_index = Arc::new(PhotoIndex::new(photos::MODEL_KEY));
+        let sink: Arc<dyn ChangeSink> = Arc::new(Sinks(vec![
             names.clone() as Arc<dyn ChangeSink>,
-        ));
+            photo_index.clone() as Arc<dyn ChangeSink>,
+        ]));
+        let scanner = Arc::new(Scanner::new(db.clone(), sink.clone()));
         let photo_handler = PhotoHandler::new(db.clone(), models.clone(), photos::UNLOAD_AFTER);
         let queue = Arc::new(Queue::new(
             db.clone(),
@@ -95,6 +98,8 @@ impl Engine {
         let shared = Arc::new(Shared {
             db,
             names,
+            photo_index,
+            sink,
             scanner,
             queue,
             photo_models: models,
