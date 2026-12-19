@@ -146,8 +146,10 @@ pub(crate) struct Shared {
     pub home_dir: Option<PathBuf>,
     /// The applications, reloaded in the background.
     pub apps: Arc<Catalog>,
-    /// What the user has opened, for ranking.
+    /// What the user has opened, for ranking. Changes are made under this lock.
     pub usages: Usages,
+    /// The user's settings, as last saved.
+    pub settings: Mutex<spotcast_core::user_settings::UserSettings>,
 }
 
 impl Shared {
