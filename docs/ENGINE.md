@@ -113,6 +113,15 @@ Photos can be found by a description. The photo model turns a picture into a vec
 - **Keywords** use SQLite FTS5. Every word must appear in the same section, and the last word also matches as a prefix. `snake_case` and `AB-1234` are searched as neighbouring parts. Text in quotes must match exactly, ignoring only case and the amount of white space.
 - A newer query from the same client cancels the older one.
 
+**Filters** (`crates/spotcast-core/src/filters.rs`)
+
+- `type:`, `is:`, `in:` and `modified:` are taken out of the query before anything is searched. A word that is not a valid filter stays in the text exactly as typed.
+- Several `type:` filters mean any of them. Each `in:` and each `modified:` must match. A file is never inside itself.
+- Dates are turned into time ranges once per search, by SQLite and in local time. Matching then needs no database.
+- Filters are applied before the limit, in names, keywords and photos. The cap on ranked sections counts only the sections that pass.
+- A query with filters and no words gives the newest matching names, in one complete reply with the reason `filter`. No photos are looked for when no picture can pass.
+- A photo found through the filters is checked against them again, after the database check.
+
 ## Messages
 
 One JSON object per line over a local socket that only the current user can open. A lock file ensures one engine at a time. Whoever holds the lock may safely replace a leftover socket. A malformed message gets an error reply and the connection stays open.
