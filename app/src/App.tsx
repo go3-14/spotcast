@@ -46,10 +46,14 @@ export function App({ backend, onActivate, onSelect }: Props) {
   const items = useItemActions({
     backend,
     selected,
-    findItem: (key) => visibleItems(stateRef.current).find((item) => item.key === key) ?? null,
+    findItem: (key) =>
+      stateRef.current.pending
+        ? null
+        : (visibleItems(stateRef.current).find((item) => item.key === key) ?? null),
     inputRef: input,
+    view: state.view,
   });
-  const { activate, clearNotice, openMenuForKey } = items;
+  const { activate, clearNotice, openMenuForKey, resetForShow } = items;
   const [engineUp, setEngineUp] = useState(true);
   const [home, setHome] = useState<string | null>(null);
   const [announcement, setAnnouncement] = useState("");
@@ -77,6 +81,7 @@ export function App({ backend, onActivate, onSelect }: Props) {
       .onShown(() => {
         input.current?.focus();
         input.current?.select();
+        resetForShow();
         // Files may have changed while the launcher was hidden.
         search(input.current?.value ?? "");
         // The frame after the next one is the first that holds the window as shown.
@@ -99,7 +104,7 @@ export function App({ backend, onActivate, onSelect }: Props) {
       cancelled = true;
       stop?.();
     };
-  }, [backend, search]);
+  }, [backend, search, resetForShow]);
 
   // Replies and engine state from the program. The reducer drops replies of older queries.
   useEffect(() => {
