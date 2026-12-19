@@ -312,8 +312,9 @@ impl Shared {
                             self.touch();
                         }
                         Err(why) => {
+                            // Noted first, so a caller that tries again at once is refused.
+                            failure = Some((Instant::now(), why.clone()));
                             self.fail_all(&why);
-                            failure = Some((Instant::now(), why));
                         }
                     }
                 }
@@ -332,11 +333,12 @@ impl Shared {
                         }
                         Ok(Err(why)) => request.slot.give(Answer::Failed(why)),
                         Err(_) => {
+                            // The model is gone before the caller hears about it.
                             let why = "the model stopped working".to_string();
-                            request.slot.give(Answer::Failed(why.clone()));
                             model = None;
                             self.set_loaded(false);
-                            failure = Some((Instant::now(), why));
+                            failure = Some((Instant::now(), why.clone()));
+                            request.slot.give(Answer::Failed(why));
                         }
                     }
                 }
