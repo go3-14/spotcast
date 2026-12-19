@@ -501,13 +501,13 @@ impl Cache {
     }
 
     /// How many pictures are kept. For the tests.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
     /// The bytes the pictures take. For the tests.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn bytes(&self) -> usize {
         self.bytes
     }
