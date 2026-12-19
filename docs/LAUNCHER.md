@@ -4,8 +4,10 @@ The launcher is a small window (`spotcast-launcher`, a Tauri app in `app/`) that
 search box. It is started once and then kept alive and hidden, so showing it is only a map
 call. The window holds the input, a row of views, the results and a footer. Photos have
 thumbnails, and a preview pane on the right shows the selected file or photo (see
-"Photos and previews"). Opening a result and settings come in later issues; the page has the
-seams for them (`onActivate(item)` and `onSelect(item)` on `App`).
+"Photos and previews"). The footer shows the engine's progress; Ctrl+, opens the settings in
+the same window, and a first run shows a welcome (see "Status line, settings and first run").
+Opening a result is described under "Actions"; the page has the seams for it (`onActivate(item)`
+and `onSelect(item)` on `App`).
 
 ## How it works
 
@@ -50,7 +52,9 @@ that is held while the reply goes out, so no old reply can follow a newer search
 sends `warm_up` without waiting. `request(body)` (the `engine_request` command) uses a
 connection of its own with a 5 second limit, for later commands, so a slow one never delays a
 search. Commands: `search(query, generation)`, `engine_state`, `launcher_info` (the home folder),
-`engine_request`, `results_painted`. Events: `results` and `engine-state`.
+`engine_request`, `results_painted`. Events: `results` and `engine-state`. `engine_request` runs
+with a 5 second limit, except `change_settings` and `add_folder`, which scan before they answer and
+get 120 seconds. `common_folders` lists the usual folders that exist (`suggest.rs`).
 
 **The reducer** (`app/src/results.ts`) holds the query, generation, rows, selection, `complete`
 and `pending`, and is where the two rules live:
@@ -208,6 +212,69 @@ the main keys for the selected kind.
   reads the icon of that entry: an absolute png, svg or xpm file under 2 MB, or else a name in
   the icon theme, drawn at 32 px times the window's scale. The PNG is cached (256 at most).
   Other systems have no icons, and the letter is shown.
+
+## Status line, settings and first run
+
+The page's code for this is in `app/src/`: `engine.ts` (typed calls, and one queue for changes),
+`status.ts` and `folders.ts` (pure rules), `settingsStore.ts` (the settings as the page shows
+them), `useLive.ts` (the status poll), and `components/Footer.tsx`, `Settings.tsx`, `Welcome.tsx`.
+Their styles are in `settings.css`. Tests use `testing/fakeEngine.ts`, a fake backend with a fake
+engine that refuses what the real one refuses.
+
+**Status line** (footer, right side). Text from the engine's `status` and `settings`, in this
+order: "Looking through folders…" while scanning; "Paused"; "Paused on battery" when the battery
+setting is `pause` and work is left; "Indexing: 1,240 files left, about 4 minutes" (the time only
+when the engine knows it; seconds become "less than a minute", "about N minutes" or "about N
+hours"); "Photos need their model" when photos are on and the model is missing; "12 files could
+not be read" when nothing else is going on; otherwise nothing. The time is always the engine's
+measured estimate; the page never makes one up.
+
+**Polling.** `status` and `settings` are asked for only while the window is visible: at once on
+each show, then every 2 s while work goes on and every 10 s when nothing does. Nothing is asked
+while hidden. The page knows the window is shown by the show event, and hidden by Escape, by
+`visibilitychange`, or by losing focus.
+
+**Settings** (Ctrl+, or the footer's Settings button; Escape or "Back to search" returns to the
+search, and the window stays open). The heading takes the focus when it opens, and the search
+input takes it back when it closes. The view has these sections:
+
+- *Folders*: each folder with its state in words (Ready, Not reachable, Looks empty). Remove asks
+  once inline. Add takes `~/…` or an absolute path; suggestions are the folders that exist and are
+  not chosen yet.
+- *What to index*: two switches, "Text inside files" and "Photos by description" (role switch).
+  With the model missing, the page says it needs a one-time download of about 690 MB and offers to
+  copy `spotcast photos setup`.
+- *Excluded folders*: the list, add and remove. While the change is saved, "Saving…" shows; the
+  form stays usable.
+- *On battery*: Slow down, Pause, Carry on (a radio group).
+- *Progress*: text and photos done and left, time left when known, Pause or Resume, the number of
+  unreadable files with Show (up to 50, from `failures`) and Try again (`retry_failed`), and any
+  problems the engine reports.
+- A sentence that starts at login with `spotcast service install`. Nothing here installs it.
+
+Changes are optimistic: the control shows the new value at once. All changes go through one queue
+(`EngineApi.mutate`), one at a time, and each change sends the newest values for its fields, so two
+quick changes never overwrite each other and an excluded list is built from the newest list. When
+the engine refuses a change, the control goes back to the value the engine last gave, and the
+engine's sentence is shown under that control. An engine that is not running is shown the same way.
+
+**First run.** When the engine is connected, has no folders (`folders` is 0 in `status`) and the
+search box is empty, the welcome replaces the results: "Choose what to search", the suggested
+folders as checkboxes (Documents, Pictures, Downloads and Desktop ticked when they exist; Home not
+ticked), a path field, "Start", and "Everything stays on this computer. Files are only read, never
+changed." Nothing is indexed before Start, which adds each ticked folder in turn and tries all of
+them even after a refusal. If all succeed the welcome goes. If some are refused, it stays: each
+refused path is listed with the engine's words, the added folders are unticked and locked (a second
+Start sends only the refused ones), and "Continue to search" leaves the welcome. While Start runs
+the welcome is kept on screen, so a poll cannot remove it midway. Result keys (arrows, Enter, Ctrl+N
+and the like) act only when the search box or nothing focusable has the focus, and never while the
+welcome is shown; Enter in a settings or welcome field does what its Add button does. Typing in the
+search box shows normal results at once, and apps can be searched meanwhile. Ticking Home greys
+the other folders out with the reason, because the engine refuses folders inside a folder already
+chosen, and Start then adds only Home.
+
+**Focus.** Nothing here opens a native popup or a dialog, so the launcher does not hide from its
+own controls. Radio groups and lists are used instead of `<select>`.
 
 ## Build
 

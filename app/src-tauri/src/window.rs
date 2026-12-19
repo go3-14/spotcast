@@ -17,6 +17,7 @@ use crate::icons;
 use crate::machine::{Action, Input, Machine};
 use crate::media::{self, Media};
 use crate::start::{Options, timing_enabled};
+use crate::suggest;
 
 const WINDOW: &str = "launcher";
 /// The size of the window, in logical pixels. The same as in `tauri.conf.json`.
@@ -162,7 +163,8 @@ pub fn run(options: Options, listener: Listener) -> Result<()> {
             actions::reveal_file,
             actions::copy_path,
             actions::launch_app,
-            media::preview
+            media::preview,
+            suggest::common_folders
         ])
         .register_asynchronous_uri_scheme_protocol("appicon", icons::serve)
         .on_window_event(move |window, event| {

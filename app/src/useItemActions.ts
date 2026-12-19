@@ -19,6 +19,8 @@ import type { Item, View } from "./results";
 
 /** How long "Path copied" stays in the footer. */
 const COPIED_MS = 1500;
+/** Controls that keep their own keys when they have the focus. */
+export const CONTROLS = "button, input, select, textarea, a[href], [tabindex], [contenteditable]";
 
 export interface MenuState {
   item: Item;
@@ -201,6 +203,12 @@ export function useItemActions({
     const onKey = (event: KeyboardEvent) => {
       if (!enabledRef.current) return;
       if (event.isComposing || event.keyCode === 229) return;
+      // A focused button or field keeps its keys (Enter presses a button); the menu goes with them.
+      const target = event.target;
+      if (target instanceof Element && target !== inputRef.current && target.closest(CONTROLS) !== null) {
+        closeMenu(false);
+        return;
+      }
       const stop = () => {
         event.preventDefault();
         event.stopPropagation();
@@ -273,7 +281,7 @@ export function useItemActions({
       window.removeEventListener("keydown", onKey, true);
       clearTimeout(copiedTimer.current);
     };
-  }, [closeMenu, openMenu, run, runMenuItem, setMenu]);
+  }, [closeMenu, inputRef, openMenu, run, runMenuItem, setMenu]);
 
   const clearNotice = useCallback(() => setNotice(null), []);
   const activeAction = menu ? actionsFor(menu.item)[menu.active] : undefined;

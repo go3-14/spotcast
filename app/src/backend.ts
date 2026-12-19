@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { WireReply } from "./results";
 import type { ActionCommand } from "./actions";
+import type { CommonFolder } from "./engine";
 import type { WirePreview } from "./preview";
 
 // Every call to Tauri is here, so that the components can be tested without it.
@@ -40,6 +41,8 @@ export interface Backend {
   act(command: ActionCommand, args: Record<string, unknown>): Promise<void>;
   /** What the preview pane shows for a file. Rejects with a sentence the page can show. */
   preview(request: PreviewRequest): Promise<WirePreview>;
+  /** Folders suggested for searching (only those that exist). Optional: fakes may leave it out. */
+  commonFolders?(): Promise<CommonFolder[]>;
 }
 
 export interface PreviewRequest {
@@ -99,6 +102,9 @@ export function tauriBackend(): Backend {
     },
     async act(command, args) {
       await invoke(command, args);
+    },
+    async commonFolders() {
+      return invoke<CommonFolder[]>("common_folders");
     },
     async preview(request) {
       return invoke<WirePreview>("preview", {

@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import type { Backend, EngineState } from "./backend";
 import type { WireFile, WireReply } from "./results";
+import { makeSettings, makeStatus } from "./testing/fakeEngine";
 
 function fakeBackend() {
   let results: ((reply: WireReply) => void) | undefined;
@@ -37,7 +38,9 @@ function fakeBackend() {
     }),
     engineState: vi.fn(async () => ({ connected: true })),
     home: vi.fn(async () => "/home/u"),
-    request: vi.fn(async () => ({})),
+    request: vi.fn(async (body: { type: string }) =>
+      body.type === "settings" ? { type: "settings", settings: makeSettings() } : { type: "status", ...makeStatus({}) },
+    ),
     resultsPainted: vi.fn(async () => {}),
     act: vi.fn(async () => {}),
     preview: vi.fn(() => new Promise<never>(() => {})),

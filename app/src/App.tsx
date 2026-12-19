@@ -1,14 +1,18 @@
-import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import type { Backend } from "./backend";
 import { ActionMenu } from "./components/ActionMenu";
 import { Footer } from "./components/Footer";
 import { PreviewPane } from "./components/PreviewPane";
+import { Settings } from "./components/Settings";
+import { Welcome } from "./components/Welcome";
+import { EngineApi } from "./engine";
+import { useLive } from "./useLive";
 import { Results, optionId } from "./components/Results";
 import { SearchBox } from "./components/SearchBox";
-import { gridColumns, paneOpenByDefault } from "./preview";
 import { Tabs } from "./components/Tabs";
 import { actionsFor, footerHints } from "./actions";
-import { useItemActions } from "./useItemActions";
+import { CONTROLS, useItemActions } from "./useItemActions";
+import { gridColumns, paneOpenByDefault } from "./preview";
 import "./actions.css";
 import {
   VIEWS,
@@ -44,6 +48,28 @@ export function App({ backend, onActivate, onSelect }: Props) {
   const [state, dispatch] = useReducer(reduce, initialState);
   const stateRef = useRef(state);
   stateRef.current = state;
+  const [engineUp, setEngineUp] = useState(true);
+  const [home, setHome] = useState<string | null>(null);
+  const [announcement, setAnnouncement] = useState("");
+  // Whether the window is shown, as far as the page knows: it gets no event when the program hides it.
+  const [visible, setVisible] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  // The welcome: held from Start until it is left, and gone once the user has left it this show.
+  const [welcomeHeld, setWelcomeHeld] = useState(false);
+  const [welcomeGone, setWelcomeGone] = useState(false);
+  const settingsRef = useRef(false);
+  const welcomeRef = useRef(false);
+  settingsRef.current = settingsOpen;
+  const returnFocus = useRef(false);
+  const api = useMemo(() => new EngineApi(backend), [backend]);
+  const live = useLive(api, visible);
+  // First run: the engine is up, has no folders, and the search box is empty. The welcome
+  // stays mounted while it is held, but a typed query always shows results.
+  // The welcome stays mounted while it is wanted; a typed query only hides it.
+  const welcomeWanted =
+    welcomeHeld || (!welcomeGone && engineUp && live.status !== null && live.status.folders === 0);
+  const welcome = welcomeWanted && state.query.trim() === "";
+  welcomeRef.current = welcome;
   const selected = state.pending ? null : selectedItem(state);
   const items = useItemActions({
     backend,
@@ -54,11 +80,9 @@ export function App({ backend, onActivate, onSelect }: Props) {
         : (visibleItems(stateRef.current).find((item) => item.key === key) ?? null),
     inputRef: input,
     view: state.view,
+    enabled: !settingsOpen && !welcome,
   });
   const { activate, clearNotice, openMenuForKey, resetForShow } = items;
-  const [engineUp, setEngineUp] = useState(true);
-  const [home, setHome] = useState<string | null>(null);
-  const [announcement, setAnnouncement] = useState("");
   const generation = useRef(0);
   const composing = useRef(false);
   const started = useRef(new Map<number, number>());
@@ -85,10 +109,18 @@ export function App({ backend, onActivate, onSelect }: Props) {
     // show event. Otherwise the first show could be missed.
     void backend
       .onShown(() => {
-        input.current?.focus();
-        input.current?.select();
+        setVisible(true);
+        setWelcomeGone(false);
         resetForShow();
         setShownCount((n) => n + 1);
+        // Settings cannot keep the focus while hidden: close them, and the input takes it after.
+        if (settingsRef.current) {
+          returnFocus.current = true;
+          setSettingsOpen(false);
+        } else {
+          input.current?.focus();
+          input.current?.select();
+        }
         // Files may have changed while the launcher was hidden.
         search(input.current?.value ?? "");
         // The frame after the next one is the first that holds the window as shown.
@@ -112,6 +144,36 @@ export function App({ backend, onActivate, onSelect }: Props) {
       stop?.();
     };
   }, [backend, search, resetForShow]);
+
+  useEffect(() => {
+    const onVisibility = () => setVisible(!document.hidden);
+    const onBlur = () => setVisible(false);
+    const onFocus = () => setVisible(true);
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("blur", onBlur);
+    window.addEventListener("focus", onFocus);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("blur", onBlur);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, []);
+
+  const openSettings = useCallback(() => {
+    returnFocus.current = false;
+    setSettingsOpen(true);
+  }, []);
+  const closeSettings = useCallback(() => {
+    returnFocus.current = true;
+    setSettingsOpen(false);
+  }, []);
+  // The input is shown again after the settings close, so it can take the focus then.
+  useEffect(() => {
+    if (settingsOpen || !returnFocus.current) return;
+    returnFocus.current = false;
+    input.current?.focus();
+    input.current?.select();
+  }, [settingsOpen]);
 
   // Replies and engine state from the program. The reducer drops replies of older queries.
   useEffect(() => {
@@ -157,11 +219,14 @@ export function App({ backend, onActivate, onSelect }: Props) {
     });
   }, [backend, state.pending, state.generation]);
 
-  // The seam for what comes next: opening an item.
+  // The seam for what comes next: opening an item. Never while the welcome is on screen, and
+  // an app is never started from it either.
   useEffect(() => {
     if (!state.toActivate) return;
-    if (onActivate) onActivate(state.toActivate);
-    else activate(state.toActivate);
+    if (!welcomeRef.current) {
+      if (onActivate) onActivate(state.toActivate);
+      else activate(state.toActivate);
+    }
     dispatch({ type: "activated" });
   }, [state.toActivate, onActivate, activate]);
 
@@ -198,12 +263,27 @@ export function App({ backend, onActivate, onSelect }: Props) {
       const s = stateRef.current;
       if (event.key === "Escape") {
         event.preventDefault();
+        if (settingsRef.current) return closeSettings();
         dispatch({ type: "hide" });
+        setVisible(false);
         void backend.hide();
         return;
       }
+      if (event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey && event.key === ",") {
+        event.preventDefault();
+        return openSettings();
+      }
+      // With settings open, the results keys do nothing.
+      if (settingsRef.current) return;
       const plain = !event.ctrlKey && !event.altKey && !event.metaKey;
       const ctrl = event.ctrlKey && !event.altKey && !event.metaKey;
+      // Result keys act only where the search box has the focus (or nothing does). Other controls
+      // keep their own keys: Enter presses a button, arrows move in a list.
+      // A focused control keeps its own keys. The search box, and nothing focusable, get these.
+      const target = event.target;
+      const onControl =
+        target instanceof Element && target !== input.current && target.closest(CONTROLS) !== null;
+      const resultKeys = !onControl && !welcomeRef.current;
       const move = (motion: Motion) => {
         event.preventDefault();
         dispatch({ type: "move", motion, page: PAGE_ROWS, columns: columnsRef.current });
@@ -213,6 +293,14 @@ export function App({ backend, onActivate, onSelect }: Props) {
         dispatch({ type: "view", view });
       };
       const key = event.key;
+      // The view keys work wherever the focus is.
+      if (ctrl && key >= "1" && key <= "4") return show(VIEWS[Number(key) - 1] ?? "all");
+      if (ctrl && key === "Tab") {
+        const at = VIEWS.indexOf(s.view);
+        const step = event.shiftKey ? -1 : 1;
+        return show(VIEWS[(at + step + VIEWS.length) % VIEWS.length] ?? "all");
+      }
+      if (!resultKeys) return;
       if (plain && key === "ArrowDown") return move("down");
       if (plain && key === "ArrowUp") return move("up");
       if (plain && key === "PageDown") return move("pageDown");
@@ -237,16 +325,10 @@ export function App({ backend, onActivate, onSelect }: Props) {
         setPaneChoice(!paneRef.current);
         return;
       }
-      if (ctrl && key >= "1" && key <= "4") return show(VIEWS[Number(key) - 1] ?? "all");
-      if (ctrl && key === "Tab") {
-        const at = VIEWS.indexOf(s.view);
-        const step = event.shiftKey ? -1 : 1;
-        return show(VIEWS[(at + step + VIEWS.length) % VIEWS.length] ?? "all");
-      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [backend]);
+  }, [backend, openSettings, closeSettings]);
 
   const onSelectRow = useCallback(
     (key: string) => {
@@ -267,48 +349,67 @@ export function App({ backend, onActivate, onSelect }: Props) {
     dispatch({ type: "enter" });
   }, []);
   const onView = useCallback((view: View) => dispatch({ type: "view", view }), []);
+  const leaveWelcome = useCallback(() => {
+    setWelcomeHeld(false);
+    setWelcomeGone(true);
+    live.refresh();
+  }, [live.refresh]);
 
   const rows = visibleItems(state).length;
+  const resultsShown = !welcome && !settingsOpen;
   return (
     <main className="panel">
-      <SearchBox
-        inputRef={input}
-        onQuery={search}
-        onComposing={(c) => (composing.current = c)}
-        activeId={items.activeMenuId ?? (selectedKey ? optionId(selectedKey) : undefined)}
-        expanded={engineUp && rows > 0}
-      />
-      <Tabs view={state.view} counts={counts(state.sections)} onView={onView} />
-      <div className="split">
-        <Results
-          state={state}
-          home={home}
-          engineUp={engineUp}
-          columns={columns}
-          session={shownCount}
-          onSelect={onSelectRow}
-          onActivate={onActivateRow}
-          onMenu={onMenuRow}
-          onView={onView}
+      <div hidden={settingsOpen}>
+        <SearchBox
+          inputRef={input}
+          onQuery={search}
+          onComposing={(c) => (composing.current = c)}
+          activeId={items.activeMenuId ?? (selectedKey && !welcome ? optionId(selectedKey) : undefined)}
+          expanded={engineUp && rows > 0 && !welcome}
         />
-        {paneOpen && <PreviewPane backend={backend} item={selected} home={home} />}
+      </div>
+      {settingsOpen && <Settings api={api} home={home} live={live} onClose={closeSettings} />}
+      {welcomeWanted && (
+        <div hidden={!welcome || settingsOpen}>
+          <Welcome api={api} home={home} onStarting={() => setWelcomeHeld(true)} onLeave={leaveWelcome} />
+        </div>
+      )}
+      <div hidden={!resultsShown}>
+        <Tabs view={state.view} counts={counts(state.sections)} onView={onView} />
+        <div className="split">
+          <Results
+            state={state}
+            home={home}
+            engineUp={engineUp}
+            columns={columns}
+            session={shownCount}
+            onSelect={onSelectRow}
+            onActivate={onActivateRow}
+            onMenu={onMenuRow}
+            onView={onView}
+          />
+          {paneOpen && resultsShown && <PreviewPane backend={backend} item={selected} home={home} />}
+        </div>
       </div>
       <div className="visually-hidden" role="status" aria-live="polite">
         {announcement}
       </div>
       {items.menu && (
-        <ActionMenu
-          items={actionsFor(items.menu.item)}
-          active={items.menu.active}
-          onRun={items.runMenuItem}
-        />
+        <ActionMenu items={actionsFor(items.menu.item)} active={items.menu.active} onRun={items.runMenuItem} />
       )}
       {items.notice && (
         <p className="action-alert" role="alert">
           {items.notice}
         </p>
       )}
-      <Footer hints={footerHints(selected)} notice={items.copied ? "Path copied" : null} />
+      <Footer
+        hints={settingsOpen ? "Esc back" : footerHints(welcome ? null : selected)}
+        notice={items.copied ? "Path copied" : null}
+        status={live.status}
+        settings={live.settings}
+        settingsOpen={settingsOpen}
+        onSettings={settingsOpen ? closeSettings : openSettings}
+      />
     </main>
   );
 }
