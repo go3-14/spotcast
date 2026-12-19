@@ -21,8 +21,7 @@ use crate::folders::{self, Folder, FolderState};
 use crate::jobs::{self, JobKind};
 use crate::policy;
 
-/// Largest text file whose contents are read.
-pub const MAX_TEXT_BYTES: u64 = 2 * 1024 * 1024;
+pub use crate::text::MAX_TEXT_BYTES;
 /// Most items written in one transaction.
 const BATCH: usize = 500;
 const NANOS_PER_SECOND: i64 = 1_000_000_000;

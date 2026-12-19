@@ -10,6 +10,7 @@ pub mod policy;
 pub mod queue;
 pub mod scan;
 pub mod settings;
+pub mod text;
 
 pub use db::Database;
 pub use error::{Error, Result};
