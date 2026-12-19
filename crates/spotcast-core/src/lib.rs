@@ -3,6 +3,7 @@
 pub mod db;
 pub mod error;
 pub mod files;
+pub mod filters;
 pub mod folders;
 pub mod jobs;
 pub mod keywords;
