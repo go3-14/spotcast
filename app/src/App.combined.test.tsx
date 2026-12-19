@@ -161,6 +161,17 @@ describe("the action menu and settings", () => {
     expect(screen.queryByRole("menu")).toBeNull();
   });
 
+  it("showing the launcher starts again in the All view", async () => {
+    const engine = fakeEngine({ folders });
+    const user = userEvent.setup();
+    await mount(engine);
+    answerWithFile(engine);
+    await user.keyboard("{Control>}3{/Control}");
+    expect(screen.getByRole("tab", { name: /^Files/ }).getAttribute("aria-selected")).toBe("true");
+    act(() => engine.show());
+    expect(screen.getByRole("tab", { name: /^All/ }).getAttribute("aria-selected")).toBe("true");
+  });
+
   it("showing the launcher while settings are open closes them and selects the typed text", async () => {
     const engine = fakeEngine({ folders });
     const user = userEvent.setup();

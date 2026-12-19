@@ -112,6 +112,8 @@ export function App({ backend, onActivate, onSelect }: Props) {
         setVisible(true);
         setWelcomeGone(false);
         resetForShow();
+        // A view left from last time would hide results, such as apps, for no visible reason.
+        dispatch({ type: "view", view: "all" });
         setShownCount((n) => n + 1);
         // Settings cannot keep the focus while hidden: close them, and the input takes it after.
         if (settingsRef.current) {
