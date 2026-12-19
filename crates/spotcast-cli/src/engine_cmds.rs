@@ -27,6 +27,9 @@ pub struct SearchArgs {
     /// Do not look for photos that match the text.
     #[arg(long)]
     pub no_photos: bool,
+    /// Show the applications that match the text first. Not used with filters.
+    #[arg(long)]
+    pub apps: bool,
 }
 
 #[derive(Args)]
@@ -107,24 +110,36 @@ pub fn search(args: SearchArgs) -> Result<()> {
         query,
         limit: args.limit,
         photos: !args.no_photos,
+        apps: args.apps,
     })?;
-    let ReplyBody::Results { items, photos, .. } = body else {
+    let ReplyBody::Results {
+        items,
+        photos,
+        apps,
+        ..
+    } = body
+    else {
         bail!("the engine gave an unexpected answer");
     };
     if args.json {
         let all: Vec<_> = items.iter().chain(&photos).collect();
         return say([serde_json::to_string(&all)?]);
     }
-    if items.is_empty() && photos.is_empty() {
+    if items.is_empty() && photos.is_empty() && apps.is_empty() {
         return say(["No matches.".to_string()]);
     }
     let bold = std::io::stdout().is_terminal();
-    say(render::search_lines(
+    let mut lines = render::app_lines(&apps, bold);
+    if !lines.is_empty() && !(items.is_empty() && photos.is_empty()) {
+        lines.push(String::new());
+    }
+    lines.extend(render::search_lines(
         &items,
         &photos,
         home().as_deref(),
         bold,
-    ))
+    ));
+    say(lines)
 }
 
 pub fn similar(args: SimilarArgs) -> Result<()> {
