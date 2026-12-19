@@ -13,6 +13,7 @@ pub mod queue;
 pub mod scan;
 pub mod settings;
 pub mod text;
+pub mod vector_search;
 pub mod vectors;
 pub mod watch;
 

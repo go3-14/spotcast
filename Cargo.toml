@@ -42,3 +42,7 @@ codegen-units = 1
 
 [profile.dev.package."*"]
 opt-level = 2
+
+# The vector search tests multiply millions of numbers. Without this they take about ten seconds.
+[profile.dev.package.spotcast-core]
+opt-level = 1
