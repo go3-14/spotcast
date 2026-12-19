@@ -47,7 +47,7 @@ impl Index {
 
     fn find_limit(&self, query: &str, limit: usize) -> Vec<KeywordHit> {
         let conn = self.db.reader().unwrap();
-        search(&conn, query, limit).unwrap()
+        search(&conn, query, limit, None).unwrap()
     }
 
     fn names(&self, query: &str) -> Vec<String> {
@@ -178,7 +178,7 @@ fn operators_are_plain_text_and_never_errors() {
     ];
     for query in queries {
         let conn = ix.db.reader().unwrap();
-        search(&conn, query, 10).unwrap_or_else(|e| panic!("query {query:?}: {e}"));
+        search(&conn, query, 10, None).unwrap_or_else(|e| panic!("query {query:?}: {e}"));
     }
     assert_names(&ix, "NOT here", &["ops.txt"]);
 }
@@ -301,7 +301,7 @@ fn an_interrupted_search_is_cancelled() {
     let mut rows = stmt.query([]).unwrap();
     rows.next().unwrap();
     conn.get_interrupt_handle().interrupt();
-    let result = search(&conn, "words", 10);
+    let result = search(&conn, "words", 10, None);
     assert!(matches!(result, Err(Error::Cancelled)), "{result:?}");
 }
 
@@ -375,6 +375,46 @@ fn generated_queries_never_fail() {
     for _ in 0..3000 {
         let len = next(12);
         let query: String = (0..len).map(|_| pieces[next(pieces.len())]).collect();
-        search(&conn, &query, 10).unwrap_or_else(|e| panic!("query {query:?}: {e}"));
+        search(&conn, &query, 10, None).unwrap_or_else(|e| panic!("query {query:?}: {e}"));
     }
+}
+
+/// A filter is applied before the limit, and the cap on ranked sections counts only the
+/// sections that pass. 1,500 better matches fail the filter, 3 weaker ones pass it.
+#[test]
+fn a_filter_is_applied_before_the_limit_and_the_cap() {
+    let index = index();
+    for i in 0..1_500 {
+        index.add(&format!("log{i}.log"), &[(1, "budget budget notes")]);
+    }
+    let filler = "word ".repeat(200);
+    index
+        .db
+        .write(|tx| {
+            for j in 0..3 {
+                tx.execute(
+                    "INSERT INTO files (folder_id, path, name, kind, size, mtime_ns) \
+                     VALUES (1, ?1, ?2, 'pdf', 1, 1)",
+                    (format!("/f/plan{j}.pdf"), format!("plan{j}.pdf")),
+                )?;
+                let id = tx.last_insert_rowid();
+                let text = format!("budget {filler}");
+                tx.execute(
+                    "INSERT INTO sections (file_id, ord, start_line, text) VALUES (?1, 0, 1, ?2)",
+                    (id, text),
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    let conn = index.db.reader().unwrap();
+    let pdf = spotcast_core::filters::parse("type:pdf")
+        .filters
+        .prepare(&conn, None, 0)
+        .unwrap();
+    let found = search(&conn, "budget", 5, Some(&pdf)).unwrap();
+    let mut names: Vec<&str> = found.iter().map(|h| h.file.name.as_str()).collect();
+    names.sort();
+    assert_eq!(names, ["plan0.pdf", "plan1.pdf", "plan2.pdf"]);
+    assert_eq!(search(&conn, "budget", 5, None).unwrap().len(), 5);
 }

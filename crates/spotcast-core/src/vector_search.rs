@@ -5,7 +5,7 @@
 //! arithmetic that the compiler turns into SIMD instructions.
 
 use std::cmp::Ordering;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::{BinaryHeap, HashMap, HashSet};
 
 /// Above this many rows a search uses several threads.
 const PARALLEL_ROWS: usize = 20_000;
@@ -141,14 +141,16 @@ impl PhotoVectors {
     }
 
     /// The best `limit` rows with a score of at least `min_score`, best first.
-    /// Equal scores are ordered by lower file id. A query of the wrong length, or
-    /// with no usable numbers, finds nothing.
+    /// Equal scores are ordered by lower file id. Only the file ids in `only` are looked
+    /// at, if it is given. A query of the wrong length, or with no usable numbers, finds
+    /// nothing.
     pub fn search(
         &self,
         query: &[f32],
         limit: usize,
         min_score: f32,
         skip: Option<i64>,
+        only: Option<&HashSet<i64>>,
     ) -> Vec<Hit> {
         if limit == 0 || self.is_empty() {
             return Vec::new();
@@ -159,7 +161,7 @@ impl PhotoVectors {
         let rows = self.len();
         let threads = self.thread_count(rows);
         let mut best = if threads <= 1 {
-            self.scan(0..rows, &query, limit, min_score, skip)
+            self.scan(0..rows, &query, limit, min_score, skip, only)
         } else {
             let per = rows.div_ceil(threads);
             let parts: Vec<Vec<Hit>> = std::thread::scope(|scope| {
@@ -167,7 +169,7 @@ impl PhotoVectors {
                     .map(|i| {
                         let range = (i * per).min(rows)..((i + 1) * per).min(rows);
                         let query = &query;
-                        scope.spawn(move || self.scan(range, query, limit, min_score, skip))
+                        scope.spawn(move || self.scan(range, query, limit, min_score, skip, only))
                     })
                     .collect();
                 // A scan cannot panic, but if it did, its rows would simply be missing.
@@ -196,10 +198,15 @@ impl PhotoVectors {
         limit: usize,
         min_score: f32,
         skip: Option<i64>,
+        only: Option<&HashSet<i64>>,
     ) -> Vec<Hit> {
         let mut heap: BinaryHeap<Worst> = BinaryHeap::with_capacity(limit.min(range.len()) + 1);
         let dim = self.dim;
         for row in range {
+            let file_id = self.ids[row];
+            if skip == Some(file_id) || only.is_some_and(|ids| !ids.contains(&file_id)) {
+                continue;
+            }
             let values = &self.data[row * dim..(row + 1) * dim];
             let score = dot(values, &query.values) as f32 * self.scales[row] * query.scale;
             if score < min_score || !score.is_finite() {
@@ -207,10 +214,6 @@ impl PhotoVectors {
             }
             // A full heap only takes a row that beats its worst one.
             if heap.len() >= limit && heap.peek().is_some_and(|worst| score < worst.0.score) {
-                continue;
-            }
-            let file_id = self.ids[row];
-            if skip == Some(file_id) {
                 continue;
             }
             heap.push(Worst(Hit {
@@ -406,7 +409,7 @@ mod tests {
         let mut worst_error = 0.0f32;
         for query in &queries {
             let want = exact(&originals, query);
-            let got = store.search(query, 10, f32::MIN, None);
+            let got = store.search(query, 10, f32::MIN, None, None);
             assert_eq!(got.len(), 10);
             for hit in &got {
                 let truth = want.iter().find(|w| w.0 == hit.file_id).unwrap().1;
@@ -432,7 +435,7 @@ mod tests {
         for _ in 0..20 {
             let query = rng.unit_vector(768);
             let want = exact(&originals, &query);
-            for hit in store.search(&query, 10, f32::MIN, None) {
+            for hit in store.search(&query, 10, f32::MIN, None, None) {
                 let truth = want.iter().find(|w| w.0 == hit.file_id).unwrap().1;
                 assert!((truth - hit.score).abs() < 0.005);
             }
@@ -444,13 +447,14 @@ mod tests {
         let mut rng = Rng(7);
         let (store, _) = fill(&mut rng, PARALLEL_ROWS + 5000, 64);
         let query = rng.unit_vector(64);
-        let got = store.search(&query, 20, f32::MIN, Some(3));
+        let got = store.search(&query, 20, f32::MIN, Some(3), None);
         let all = store.scan(
             0..store.len(),
             &Query::new(&query, 64).unwrap(),
             20,
             f32::MIN,
             Some(3),
+            None,
         );
         let mut want = all;
         want.sort_by(compare_hits);
@@ -464,8 +468,8 @@ mod tests {
         let (store, _) = fill(&mut rng, 100, 32);
         let q = rng.unit_vector(32);
         let big: Vec<f32> = q.iter().map(|x| x * 50.0).collect();
-        let a = store.search(&q, 5, f32::MIN, None);
-        let b = store.search(&big, 5, f32::MIN, None);
+        let a = store.search(&q, 5, f32::MIN, None, None);
+        let b = store.search(&big, 5, f32::MIN, None, None);
         assert_eq!(
             a.iter().map(|h| h.file_id).collect::<Vec<_>>(),
             b.iter().map(|h| h.file_id).collect::<Vec<_>>()
@@ -484,13 +488,26 @@ mod tests {
         store.upsert(50, 50, 1.0 / 127.0, &[-127, 0]).unwrap();
         let q = [1.0, 0.0];
         let ids = |hits: Vec<Hit>| hits.into_iter().map(|h| h.file_id).collect::<Vec<_>>();
-        assert_eq!(ids(store.search(&q, 10, 0.5, None)), [10, 20, 30]);
-        assert_eq!(ids(store.search(&q, 2, 0.5, None)), [10, 20]);
-        assert_eq!(ids(store.search(&q, 10, 0.5, Some(10))), [20, 30]);
-        assert_eq!(ids(store.search(&q, 10, -2.0, None)), [10, 20, 30, 40, 50]);
-        assert!(store.search(&q, 10, 1.5, None).is_empty());
-        assert!(store.search(&q, 0, 0.0, None).is_empty());
-        let top = store.search(&q, 1, 0.0, None)[0];
+        assert_eq!(ids(store.search(&q, 10, 0.5, None, None)), [10, 20, 30]);
+        assert_eq!(ids(store.search(&q, 2, 0.5, None, None)), [10, 20]);
+        assert_eq!(ids(store.search(&q, 10, 0.5, Some(10), None)), [20, 30]);
+        assert_eq!(
+            ids(store.search(&q, 10, -2.0, None, None)),
+            [10, 20, 30, 40, 50]
+        );
+        assert!(store.search(&q, 10, 1.5, None, None).is_empty());
+        assert!(store.search(&q, 0, 0.0, None, None).is_empty());
+        let only: HashSet<i64> = [20, 40, 50].into_iter().collect();
+        assert_eq!(
+            ids(store.search(&q, 10, -2.0, None, Some(&only))),
+            [20, 40, 50]
+        );
+        assert_eq!(ids(store.search(&q, 1, -2.0, None, Some(&only))), [20]);
+        assert_eq!(
+            ids(store.search(&q, 10, -2.0, Some(20), Some(&only))),
+            [40, 50]
+        );
+        let top = store.search(&q, 1, 0.0, None, None)[0];
         assert_eq!((top.file_id, top.seq), (10, 10));
         assert!((top.score - 1.0).abs() < 1e-3);
     }
@@ -507,12 +524,16 @@ mod tests {
         );
         assert!(store.is_empty());
         store.upsert(1, 1, 1.0, &[1, 2, 3, 4]).unwrap();
-        assert!(store.search(&[1.0, 0.0], 5, f32::MIN, None).is_empty());
-        assert!(store.search(&[], 5, f32::MIN, None).is_empty());
-        assert!(store.search(&[0.0; 4], 5, f32::MIN, None).is_empty());
         assert!(
             store
-                .search(&[f32::NAN, 0.0, 0.0, 1.0], 5, f32::MIN, None)
+                .search(&[1.0, 0.0], 5, f32::MIN, None, None)
+                .is_empty()
+        );
+        assert!(store.search(&[], 5, f32::MIN, None, None).is_empty());
+        assert!(store.search(&[0.0; 4], 5, f32::MIN, None, None).is_empty());
+        assert!(
+            store
+                .search(&[f32::NAN, 0.0, 0.0, 1.0], 5, f32::MIN, None, None)
                 .is_empty()
         );
         assert_eq!(store.len(), 1);
@@ -523,7 +544,7 @@ mod tests {
         let dim = 4096;
         let mut store = PhotoVectors::new(dim);
         store.upsert(1, 1, 1.0 / 127.0, &vec![127; dim]).unwrap();
-        let hits = store.search(&vec![1.0; dim], 1, f32::MIN, None);
+        let hits = store.search(&vec![1.0; dim], 1, f32::MIN, None, None);
         // Every number is the same, so the score is the largest it can be.
         assert!(hits[0].score > 0.0);
     }
@@ -556,7 +577,7 @@ mod tests {
         }
         // Every row can still be found, and with its own data.
         let q = rng.unit_vector(dim);
-        let hits = store.search(&q, 1000, f32::MIN, None);
+        let hits = store.search(&q, 1000, f32::MIN, None, None);
         assert_eq!(hits.len(), model.len());
         for hit in hits {
             let (s, scale, values) = &model[&hit.file_id];
@@ -594,7 +615,7 @@ mod tests {
         let mut times = Vec::new();
         for _ in 0..30 {
             let start = std::time::Instant::now();
-            let hits = store.search(&query, 24, 0.0, None);
+            let hits = store.search(&query, 24, 0.0, None, None);
             times.push(start.elapsed());
             std::hint::black_box(hits);
         }

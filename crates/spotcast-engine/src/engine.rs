@@ -128,6 +128,7 @@ impl Engine {
             shutdown,
             stopping: false.into(),
             registry: Registry::default(),
+            home_dir: config.home_dir.clone(),
         });
         let listener = match Listener::bind(&config.socket_path) {
             Ok(listener) => listener,
@@ -397,6 +398,7 @@ mod tests {
                 socket_path: socket.clone(),
                 private_socket_dir: false,
                 models_dir: Some(dir.path().join("models")),
+                home_dir: None,
             },
             ShutdownHandle::new(),
         )

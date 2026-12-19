@@ -201,7 +201,7 @@ fn time_queries(conn: &Connection, queries: &[String]) -> (f64, f64, usize) {
     let mut hits = 0;
     for query in queries {
         let started = Instant::now();
-        let found = search(conn, query, LIMIT).unwrap();
+        let found = search(conn, query, LIMIT, None).unwrap();
         times.push(started.elapsed().as_secs_f64() * 1000.0);
         hits += found.len();
     }
@@ -234,7 +234,7 @@ fn profile(conn: &Connection, label: &str, query: &str, expr: &str) {
         let mut times = Vec::new();
         for _ in 0..5 {
             let started = Instant::now();
-            search(conn, query, LIMIT).unwrap();
+            search(conn, query, LIMIT, None).unwrap();
             times.push(started.elapsed().as_secs_f64() * 1000.0);
         }
         median_worst(times).0
@@ -273,7 +273,7 @@ fn run_corpus(root: &Path, name: &str, words: &[String]) {
     );
 
     let conn = db.reader().unwrap();
-    let _ = search(&conn, &words[0], LIMIT).unwrap();
+    let _ = search(&conn, &words[0], LIMIT, None).unwrap();
 
     let rare: Vec<String> = (0..QUERIES_PER_KIND)
         .map(|k| words[2000 + k * 150].clone())

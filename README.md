@@ -49,6 +49,20 @@ Photos are indexed in the background once their models are downloaded, which tak
 Data is kept in `~/.local/share/spotcast`, and the engine listens on a socket that only
 you can open.
 
+### Filters
+
+Filters go inside the search text and narrow every part of the results:
+
+| Filter | Matches | Example |
+| --- | --- | --- |
+| `type:` | a kind (`pdf`, `image`, `docs`, `md`, ...) or an extension (`png`, `rs`) | `budget type:pdf` |
+| `is:` | `image` or `folder` | `beach is:image` |
+| `in:` | a folder name, a path under `~/`, or an absolute path | `budget in:Documents`, `in:"My Documents"` |
+| `modified:` | `today`, `yesterday`, `week`, `month`, `year`, `3d`, `2w`, `6m`, `1y`, or a date `2026`, `2026-12`, `2026-12-19` | `notes modified:2026-12` |
+
+Several `type:` filters mean any of them. Every `in:` and `modified:` must match. Text that
+is not a valid filter, such as `type:banana`, is searched as ordinary text.
+
 ## Design
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)

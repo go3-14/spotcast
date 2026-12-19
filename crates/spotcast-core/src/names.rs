@@ -16,6 +16,7 @@ use rusqlite::Connection;
 
 use crate::error::Result;
 use crate::files::{self, ChangeSink, FileChange, FileKind};
+use crate::filters::Prepared;
 use matching::{Entry, Query, Scratch};
 
 /// How well a name matched. Earlier variants are better.
@@ -114,20 +115,75 @@ impl NameIndex {
         self.len() == 0
     }
 
-    /// Best matches first. Returns an empty list if `cancelled` becomes true.
+    /// Best matches first. Only files that pass `filter` are looked at, if there is one.
+    /// Returns an empty list if `cancelled` becomes true.
     pub fn search(
         &self,
         query: &str,
         limit: usize,
+        filter: Option<&Prepared>,
         cancelled: &(dyn Fn() -> bool + Sync),
     ) -> Vec<NameHit> {
-        self.search_with_threads(query, limit, cancelled, MAX_THREADS)
+        self.search_with_threads(query, limit, filter, cancelled, MAX_THREADS)
+    }
+
+    /// The files that pass `filter`, newest first. Used for a query of filters only, so
+    /// the hits have no name match: their tier is `Exact` and their score 0.
+    pub fn matching(&self, filter: &Prepared, limit: usize) -> Vec<NameHit> {
+        if limit == 0 {
+            return Vec::new();
+        }
+        let inner = self.read();
+        let entries = inner.entries.as_slice();
+        let mut slots: Vec<usize> = (0..entries.len())
+            .filter(|&slot| passes(Some(filter), &entries[slot]))
+            .collect();
+        let newest_first = |a: &usize, b: &usize| {
+            let (x, y) = (&entries[*a], &entries[*b]);
+            y.mtime_ns
+                .cmp(&x.mtime_ns)
+                .then_with(|| x.path.cmp(&y.path))
+                .then(x.id.cmp(&y.id))
+        };
+        if slots.len() > limit {
+            slots.select_nth_unstable_by(limit - 1, newest_first);
+            slots.truncate(limit);
+        }
+        slots.sort_unstable_by(newest_first);
+        slots
+            .into_iter()
+            .map(|slot| {
+                let e = &entries[slot];
+                NameHit {
+                    id: e.id,
+                    path: e.path.clone(),
+                    name: e.name.clone(),
+                    kind: e.kind,
+                    mtime_ns: e.mtime_ns,
+                    tier: NameTier::Exact,
+                    score: 0,
+                    matched: Vec::new(),
+                }
+            })
+            .collect()
+    }
+
+    /// The ids of all files that pass `filter`.
+    pub fn ids_matching(&self, filter: &Prepared) -> HashSet<i64> {
+        let inner = self.read();
+        inner
+            .entries
+            .iter()
+            .filter(|e| passes(Some(filter), e))
+            .map(|e| e.id)
+            .collect()
     }
 
     fn search_with_threads(
         &self,
         query: &str,
         limit: usize,
+        filter: Option<&Prepared>,
         cancelled: &(dyn Fn() -> bool + Sync),
         max_threads: usize,
     ) -> Vec<NameHit> {
@@ -139,7 +195,12 @@ impl NameIndex {
         }
         let inner = self.read();
         let entries = inner.entries.as_slice();
-        let primary = |_: usize, e: &Entry, s: &mut Scratch| matching::primary(e, &q, s);
+        let primary = |_: usize, e: &Entry, s: &mut Scratch| {
+            if !passes(filter, e) {
+                return None;
+            }
+            matching::primary(e, &q, s)
+        };
         let Some(mut found) = scan(entries, limit, cancelled, max_threads, &primary) else {
             return Vec::new();
         };
@@ -148,7 +209,7 @@ impl NameIndex {
         if q.spelled.is_some() && found.len() < limit {
             let seen: HashSet<usize> = found.iter().map(|c| c.slot).collect();
             let spelling = |slot: usize, e: &Entry, s: &mut Scratch| {
-                if seen.contains(&slot) {
+                if seen.contains(&slot) || !passes(filter, e) {
                     return None;
                 }
                 matching::spelling_match(e, &q, s)
@@ -174,6 +235,11 @@ impl NameIndex {
     fn write(&self) -> RwLockWriteGuard<'_, Inner> {
         self.inner.write().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// True if there is no filter, or the entry passes it.
+fn passes(filter: Option<&Prepared>, entry: &Entry) -> bool {
+    filter.is_none_or(|f| f.matches(&entry.path, entry.kind, entry.mtime_ns))
 }
 
 /// A change with its entry already built, so the lock is held only briefly.

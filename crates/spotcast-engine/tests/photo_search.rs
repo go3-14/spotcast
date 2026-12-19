@@ -103,6 +103,10 @@ impl TextModelSource for FakeText {
 }
 
 fn start(home: &Home, text: &Arc<TextControl>) -> Engine {
+    start_in(home, text, None)
+}
+
+fn start_in(home: &Home, text: &Arc<TextControl>, home_dir: Option<std::path::PathBuf>) -> Engine {
     let query_model = QueryModel::new(Arc::new(FakeText(text.clone())), Duration::from_secs(600));
     Engine::start_with_sources(
         Config {
@@ -110,6 +114,7 @@ fn start(home: &Home, text: &Arc<TextControl>) -> Engine {
             socket_path: home.socket(),
             private_socket_dir: true,
             models_dir: Some(home.models()),
+            home_dir,
         },
         ShutdownHandle::new(),
         Box::new(spotcast_core::watch::system_backend),
@@ -518,4 +523,77 @@ fn check(photo: &ResultItem, before: &[u8], by_id: &std::collections::HashMap<i6
         ),
         _ => {}
     }
+}
+
+#[test]
+fn filters_narrow_names_contents_and_photos() {
+    let home = Home::new();
+    let text = TextControl::new();
+    let engine = start(&home, &text);
+    let mut client = Client::connect(&home.socket());
+    fs::write(home.docs().join("bright.txt"), "a bright idea").unwrap();
+    fs::write(home.docs().join("bright.md"), "bright notes").unwrap();
+    add_photos(&mut client, &home, &[255, 200, 128, 0]);
+    wait_until("the text files to be searchable", WAIT, || {
+        client.search_names("bright").len() == 2
+    });
+
+    // Only the Markdown file passes, and no picture can pass, so no photos are looked for.
+    let replies = search(&mut client, "bright type:md", true);
+    assert_eq!(completes(&replies), [false, true], "{replies:?}");
+    assert_eq!(client.search_names("bright type:md"), ["bright.md"]);
+    assert!(final_photos(&replies).is_empty());
+    assert_eq!(client.search_names("bright type:txt"), ["bright.txt"]);
+
+    // An invalid filter is plain text: no file has the word "type:banana".
+    assert!(client.search_names("bright type:banana").is_empty());
+
+    // Filters alone: one complete reply, with the reason "filter" and no photos.
+    let replies = search(&mut client, "type:md", true);
+    assert_eq!(completes(&replies), [true], "{replies:?}");
+    let ReplyBody::Results { items, photos, .. } = &replies[0].body else {
+        panic!("{replies:?}")
+    };
+    assert_eq!(
+        items.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(),
+        ["bright.md"]
+    );
+    assert_eq!(items[0].reason, spotcast_proto::Reason::Filter);
+    assert!(photos.is_empty());
+
+    // A picture filter with a description finds photos and no text files.
+    let replies = search(&mut client, "bright is:image", true);
+    assert_eq!(
+        final_photos(&replies),
+        ["photo255.png", "photo200.png", "photo128.png"]
+    );
+    assert!(client.search_names("bright is:image").is_empty());
+    engine.stop();
+}
+
+#[test]
+fn in_and_home_filters_choose_by_place() {
+    let home = Home::new();
+    let text = TextControl::new();
+    let engine = start_in(&home, &text, Some(home.dir.path().to_path_buf()));
+    let mut client = Client::connect(&home.socket());
+    let other = home.dir.path().join("other");
+    fs::create_dir_all(&other).unwrap();
+    fs::write(home.docs().join("bright.txt"), "bright").unwrap();
+    fs::write(other.join("bright.txt"), "bright").unwrap();
+    client.add_folder(&home.docs());
+    client.add_folder(&other);
+    wait_until("both files to be searchable", WAIT, || {
+        client.search_names("bright").len() == 2
+    });
+
+    assert_eq!(client.search_names("bright in:docs").len(), 1);
+    let in_docs = client.search_names("in:~/docs");
+    assert_eq!(in_docs, ["bright.txt"]);
+    let absolute = format!("bright in:\"{}\"", other.display());
+    let found = client.search(&absolute);
+    assert_eq!(found.len(), 1);
+    assert!(found[0].path.starts_with(other.to_str().unwrap()));
+    assert!(client.search_names("bright in:nowhere").is_empty());
+    engine.stop();
 }

@@ -48,7 +48,7 @@ fn index_of(paths: &[&str]) -> NameIndex {
 }
 
 fn search(index: &NameIndex, query: &str) -> Vec<NameHit> {
-    index.search(query, 1000, &|| false)
+    index.search(query, 1000, None, &|| false)
 }
 
 fn names(hits: &[NameHit]) -> Vec<&str> {
@@ -304,9 +304,9 @@ fn short_and_multi_word_queries_get_no_spelling() {
 #[test]
 fn spelling_only_runs_when_better_tiers_are_short() {
     let index = index_of(&["/d/budget.xlsx", "/d/budegt.txt"]);
-    let one = index.search("budget", 1, &|| false);
+    let one = index.search("budget", 1, None, &|| false);
     assert_eq!(names(&one), ["budget.xlsx"]);
-    let two = index.search("budget", 2, &|| false);
+    let two = index.search("budget", 2, None, &|| false);
     assert_eq!(names(&two), ["budget.xlsx", "budegt.txt"]);
     assert_eq!(two[1].tier, NameTier::Spelling);
 }
@@ -367,8 +367,8 @@ fn empty_and_odd_queries_return_nothing_and_do_not_panic() {
 #[test]
 fn zero_limit_and_cancellation_give_empty_results() {
     let index = index_of(&["/d/budget.xlsx"]);
-    assert!(index.search("budget", 0, &|| false).is_empty());
-    assert!(index.search("budget", 10, &|| true).is_empty());
+    assert!(index.search("budget", 0, None, &|| false).is_empty());
+    assert!(index.search("budget", 10, None, &|| true).is_empty());
 }
 
 #[test]
@@ -425,8 +425,8 @@ fn threaded_and_single_threaded_searches_agree() {
         "zzzzqq",
         "notes_main",
     ] {
-        let single = index.search_with_threads(query, 50, &|| false, 1);
-        let multi = index.search_with_threads(query, 50, &|| false, 8);
+        let single = index.search_with_threads(query, 50, None, &|| false, 1);
+        let multi = index.search_with_threads(query, 50, None, &|| false, 8);
         assert_eq!(single, multi, "{query}");
     }
 }
@@ -677,7 +677,7 @@ fn bench_100k_names() {
         for i in 0..60 {
             let query = set[i % set.len()];
             let start = std::time::Instant::now();
-            let hits = index.search(query, 50, &|| false);
+            let hits = index.search(query, 50, None, &|| false);
             times.push(start.elapsed());
             std::hint::black_box(hits);
         }
@@ -838,4 +838,70 @@ fn rolling_prefix_distance_matches_the_full_table() {
             }
         }
     }
+}
+
+fn prepared(query: &str) -> crate::filters::Prepared {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    crate::filters::parse(query)
+        .filters
+        .prepare(&conn, None, 1_797_681_600)
+        .unwrap()
+}
+
+#[test]
+fn a_filter_is_applied_before_the_limit() {
+    // 300 names match better (a prefix) but fail the filter. 3 match less well and pass.
+    let mut paths: Vec<String> = (0..300).map(|i| format!("/r/budget{i}.log")).collect();
+    paths.extend((0..3).map(|j| format!("/r/xbudgetx{j}.pdf")));
+    let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+    let index = index_of(&refs);
+
+    let unfiltered = index.search("budget", 5, None, &|| false);
+    assert_eq!(unfiltered.len(), 5);
+    assert!(unfiltered.iter().all(|h| h.kind == FileKind::Text));
+
+    let pdf = prepared("type:pdf");
+    let found = index.search("budget", 5, Some(&pdf), &|| false);
+    assert_eq!(found.len(), 3);
+    assert!(found.iter().all(|h| h.kind == FileKind::Pdf));
+}
+
+#[test]
+fn a_filter_that_matches_nothing_gives_no_names() {
+    let index = index_of(&["/r/budget.txt", "/r/budget2.txt"]);
+    let none = prepared("type:png");
+    assert!(index.search("budget", 5, Some(&none), &|| false).is_empty());
+    assert!(index.matching(&none, 5).is_empty());
+}
+
+#[test]
+fn filters_alone_list_the_newest_files_first_up_to_the_limit() {
+    let index = NameIndex::new();
+    let changes: Vec<FileChange> = [
+        (1, "/a/old.txt", 10),
+        (2, "/a/new.txt", 30),
+        (3, "/b/mid.txt", 20),
+        (4, "/b/pic.png", 40),
+    ]
+    .iter()
+    .map(|&(id, path, mtime)| FileChange::Upserted(entry_file(id, path, mtime)))
+    .collect();
+    index.apply(&changes);
+
+    let texts = prepared("type:txt");
+    let all = index.matching(&texts, 10);
+    assert_eq!(names(&all), ["new.txt", "mid.txt", "old.txt"]);
+    assert_eq!(all[0].tier, NameTier::Exact);
+    assert!(all[0].matched.is_empty());
+    assert_eq!(names(&index.matching(&texts, 2)), ["new.txt", "mid.txt"]);
+    assert!(index.matching(&texts, 0).is_empty());
+}
+
+#[test]
+fn ids_of_the_files_that_pass_a_filter() {
+    let index = index_of(&["/work/a.pdf", "/work/b.txt", "/home/c.pdf"]);
+    let within_work = prepared("in:work type:pdf");
+    assert_eq!(index.ids_matching(&within_work), HashSet::from([1]));
+    let pdfs = prepared("type:pdf");
+    assert_eq!(index.ids_matching(&pdfs), HashSet::from([1, 3]));
 }
