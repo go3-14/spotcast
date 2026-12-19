@@ -10,6 +10,7 @@ import type { WireReply } from "../results";
 type Body = { type: string; [field: string]: unknown };
 
 export const HOME = "/home/u";
+export const NOT_RUNNING = "The search engine is not running. Start it with `spotcastd`.";
 
 export function makeStatus(patch: Partial<StatusInfo> = {}): StatusInfo {
   return {
@@ -43,6 +44,7 @@ export function fakeEngine(options: { folders?: Folder[]; settings?: Partial<Set
   const calls: Body[] = [];
   const hold = new Map<string, Promise<void>[]>();
   const failNext = new Map<string, string>();
+  let down = false;
   const common: CommonFolder[] = [
     { name: "Documents", path: `${HOME}/Documents` },
     { name: "Pictures", path: `${HOME}/Pictures` },
@@ -52,7 +54,7 @@ export function fakeEngine(options: { folders?: Folder[]; settings?: Partial<Set
   ];
 
   const state = {
-    status: makeStatus(options.status),
+    status: makeStatus({ folders: (options.folders ?? []).length, ...options.status }),
     settings: {
       contents: true,
       photos: true,
@@ -154,6 +156,7 @@ export function fakeEngine(options: { folders?: Folder[]; settings?: Partial<Set
     home: vi.fn(async () => HOME),
     request: vi.fn(async (body: Body) => {
       calls.push(body);
+      if (down) throw NOT_RUNNING;
       return handle(body);
     }),
     resultsPainted: vi.fn(async () => {}),
@@ -171,6 +174,10 @@ export function fakeEngine(options: { folders?: Folder[]; settings?: Partial<Set
     /** The engine's status as it is now, for the next poll. */
     setStatus: (patch: Partial<StatusInfo>) => {
       state.status = { ...state.status, ...patch };
+    },
+    /** Makes every request fail as if the engine were not running. */
+    setDown: (value: boolean) => {
+      down = value;
     },
     /** The next request of this type waits until `release()` is called. */
     holdNext(type: string): () => void {

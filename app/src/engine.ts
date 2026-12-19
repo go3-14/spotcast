@@ -98,9 +98,13 @@ export class EngineApi {
     return (await this.send({ type: "settings" })).settings as Settings;
   }
 
-  /** Changes only the fields given. Replies with the settings as they are after the change. */
-  changeSettings(change: Partial<Settings>): Promise<Settings> {
-    return this.mutate(async () => (await this.send({ type: "change_settings", ...change })).settings as Settings);
+  /**
+   * Changes only the fields given. Replies with the settings as they are after the change. Not
+   * queued itself: the caller runs it inside `mutate`, so it can build the change from the newest
+   * values when its turn comes.
+   */
+  async changeSettings(change: Partial<Settings>): Promise<Settings> {
+    return (await this.send({ type: "change_settings", ...change })).settings as Settings;
   }
 
   async folders(): Promise<Folder[]> {

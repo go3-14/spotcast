@@ -1,6 +1,10 @@
-import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import type { Backend } from "./backend";
 import { Footer } from "./components/Footer";
+import { Settings } from "./components/Settings";
+import { Welcome } from "./components/Welcome";
+import { EngineApi } from "./engine";
+import { useLive } from "./useLive";
 import { Results, optionId } from "./components/Results";
 import { SearchBox } from "./components/SearchBox";
 import { Tabs } from "./components/Tabs";
@@ -41,6 +45,14 @@ export function App({ backend, onActivate, onSelect }: Props) {
   const [engineUp, setEngineUp] = useState(true);
   const [home, setHome] = useState<string | null>(null);
   const [announcement, setAnnouncement] = useState("");
+  // Whether the window is shown, as far as the page knows: it gets no event when the program hides it.
+  const [visible, setVisible] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const settingsRef = useRef(false);
+  settingsRef.current = settingsOpen;
+  const returnFocus = useRef(false);
+  const api = useMemo(() => new EngineApi(backend), [backend]);
+  const live = useLive(api, visible);
   const generation = useRef(0);
   const composing = useRef(false);
   const started = useRef(new Map<number, number>());
@@ -63,6 +75,7 @@ export function App({ backend, onActivate, onSelect }: Props) {
     // show event. Otherwise the first show could be missed.
     void backend
       .onShown(() => {
+        setVisible(true);
         input.current?.focus();
         input.current?.select();
         // Files may have changed while the launcher was hidden.
@@ -88,6 +101,35 @@ export function App({ backend, onActivate, onSelect }: Props) {
       stop?.();
     };
   }, [backend, search]);
+
+  useEffect(() => {
+    const onVisibility = () => setVisible(!document.hidden);
+    const onBlur = () => setVisible(false);
+    const onFocus = () => setVisible(true);
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("blur", onBlur);
+    window.addEventListener("focus", onFocus);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("blur", onBlur);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, []);
+
+  const openSettings = useCallback(() => {
+    returnFocus.current = false;
+    setSettingsOpen(true);
+  }, []);
+  const closeSettings = useCallback(() => {
+    returnFocus.current = true;
+    setSettingsOpen(false);
+  }, []);
+  // The input is shown again after the settings close, so it can take the focus then.
+  useEffect(() => {
+    if (settingsOpen || !returnFocus.current) return;
+    returnFocus.current = false;
+    input.current?.focus();
+  }, [settingsOpen]);
 
   // Replies and engine state from the program. The reducer drops replies of older queries.
   useEffect(() => {
@@ -167,10 +209,18 @@ export function App({ backend, onActivate, onSelect }: Props) {
       const s = stateRef.current;
       if (event.key === "Escape") {
         event.preventDefault();
+        if (settingsRef.current) return closeSettings();
         dispatch({ type: "hide" });
+        setVisible(false);
         void backend.hide();
         return;
       }
+      if (event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey && event.key === ",") {
+        event.preventDefault();
+        return openSettings();
+      }
+      // With settings open, the results keys do nothing.
+      if (settingsRef.current) return;
       const plain = !event.ctrlKey && !event.altKey && !event.metaKey;
       const ctrl = event.ctrlKey && !event.altKey && !event.metaKey;
       const move = (motion: Motion) => {
@@ -210,7 +260,7 @@ export function App({ backend, onActivate, onSelect }: Props) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [backend]);
+  }, [backend, openSettings, closeSettings]);
 
   const onSelectRow = useCallback((key: string) => dispatch({ type: "select", key }), []);
   const onActivateRow = useCallback((key: string) => {
@@ -220,28 +270,45 @@ export function App({ backend, onActivate, onSelect }: Props) {
   const onView = useCallback((view: View) => dispatch({ type: "view", view }), []);
 
   const rows = visibleItems(state).length;
+  // First run: the engine is up, has no folders, and the search box is empty.
+  const welcome = engineUp && live.status !== null && live.status.folders === 0 && state.query.trim() === "";
   return (
     <main className="panel">
-      <SearchBox
-        inputRef={input}
-        onQuery={search}
-        onComposing={(c) => (composing.current = c)}
-        activeId={selectedKey ? optionId(selectedKey) : undefined}
-        expanded={engineUp && rows > 0}
-      />
-      <Tabs view={state.view} counts={counts(state.sections)} onView={onView} />
-      <Results
-        state={state}
-        home={home}
-        engineUp={engineUp}
-        onSelect={onSelectRow}
-        onActivate={onActivateRow}
-        onView={onView}
-      />
+      <div hidden={settingsOpen}>
+        <SearchBox
+          inputRef={input}
+          onQuery={search}
+          onComposing={(c) => (composing.current = c)}
+          activeId={selectedKey ? optionId(selectedKey) : undefined}
+          expanded={engineUp && rows > 0}
+        />
+      </div>
+      {settingsOpen ? (
+        <Settings api={api} home={home} live={live} onClose={closeSettings} />
+      ) : welcome ? (
+        <Welcome api={api} home={home} onStarted={live.refresh} />
+      ) : (
+        <>
+          <Tabs view={state.view} counts={counts(state.sections)} onView={onView} />
+          <Results
+            state={state}
+            home={home}
+            engineUp={engineUp}
+            onSelect={onSelectRow}
+            onActivate={onActivateRow}
+            onView={onView}
+          />
+        </>
+      )}
       <div className="visually-hidden" role="status" aria-live="polite">
         {announcement}
       </div>
-      <Footer />
+      <Footer
+        status={live.status}
+        settings={live.settings}
+        settingsOpen={settingsOpen}
+        onSettings={settingsOpen ? closeSettings : openSettings}
+      />
     </main>
   );
 }
