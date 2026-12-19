@@ -28,6 +28,8 @@ pub(crate) const MIN_PHOTO_SCORE: f32 = 0.09;
 pub(crate) const MAX_PHOTOS: usize = 24;
 /// How often photos are searched again after an interrupt that was not meant for them.
 const PHOTO_ATTEMPTS: usize = 3;
+/// How often the dates of a filter are looked up again after such an interrupt.
+const FILTER_ATTEMPTS: usize = 3;
 
 /// What a search needs to look among photos.
 pub(crate) struct PhotoSearch<'a> {
@@ -70,7 +72,16 @@ pub(crate) fn run(
     partial: &mut dyn FnMut(Vec<ResultItem>),
 ) -> Result<Outcome> {
     let parsed = filters::parse(query);
-    let filter = prepare_filter(conn, &parsed.filters, home)?;
+    // An interrupt meant for an older search can land here too.
+    let mut attempts = 1;
+    let filter = loop {
+        match prepare_filter(conn, &parsed.filters, home) {
+            Ok(filter) => break filter,
+            Err(_) if cancelled() => return Ok(Outcome::Cancelled),
+            Err(_) if attempts < FILTER_ATTEMPTS => attempts += 1,
+            Err(e) => return Err(e),
+        }
+    };
     let text = parsed.text.as_str();
     if let Some(filter) = filter.as_ref().filter(|_| !has_words(text)) {
         return filter_only(names, filter, limit, cancelled);
