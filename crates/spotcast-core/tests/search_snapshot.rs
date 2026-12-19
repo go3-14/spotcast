@@ -146,7 +146,8 @@ fn searches_during_writes_never_fail_or_highlight_the_wrong_text() {
     let conn = w.db.reader().unwrap();
     start.wait();
     for n in 0..SEARCHES {
-        let hits = search(&conn, "target", 10).unwrap_or_else(|e| panic!("search {n} failed: {e}"));
+        let hits =
+            search(&conn, "target", 10, None).unwrap_or_else(|e| panic!("search {n} failed: {e}"));
         for hit in &hits {
             assert!(
                 !hit.matched.is_empty(),
@@ -176,7 +177,7 @@ fn a_cancelled_search_leaves_the_connection_usable() {
         let mut rows = stmt.query([]).unwrap();
         rows.next().unwrap();
         conn.get_interrupt_handle().interrupt();
-        let result = search(&conn, "target", 10);
+        let result = search(&conn, "target", 10, None);
         assert!(matches!(result, Err(Error::Cancelled)), "{result:?}");
     }
     assert!(
@@ -202,7 +203,7 @@ fn a_cancelled_search_leaves_the_connection_usable() {
             Ok(())
         })
         .unwrap();
-    let hits = search(&conn, "late", 10).unwrap();
+    let hits = search(&conn, "late", 10, None).unwrap();
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].file.name, "late.txt");
 }

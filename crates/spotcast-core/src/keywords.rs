@@ -10,6 +10,7 @@ use rusqlite::{Connection, ErrorCode, params};
 
 use crate::error::{Error, Result};
 use crate::files::{FileEntry, FileKind};
+use crate::filters::Prepared;
 use crate::text::{MARK_END, MARK_START};
 
 /// Only this many characters of a query are used.
@@ -26,6 +27,14 @@ const RANKED_SQL: &str = "SELECT t.id, t.rank, f.path, s.file_id FROM \
      (SELECT rowid AS id, rank FROM sections_fts WHERE sections_fts MATCH ?1 \
       ORDER BY rank, rowid LIMIT ?2) t \
      JOIN sections s ON s.id = t.id JOIN files f ON f.id = s.file_id";
+
+/// Every matching section, best first, with what a filter needs. Used only with a filter,
+/// which is checked row by row until enough sections pass.
+const FILTERED_SQL: &str = "SELECT t.id, t.rank, f.path, s.file_id, f.kind, f.mtime_ns FROM \
+     (SELECT rowid AS id, rank FROM sections_fts WHERE sections_fts MATCH ?1 \
+      ORDER BY rank, rowid) t \
+     JOIN sections s ON s.id = t.id JOIN files f ON f.id = s.file_id \
+     ORDER BY t.rank, t.id";
 
 const TEXT_SQL: &str = "SELECT text FROM sections WHERE id = ?1";
 
@@ -83,15 +92,22 @@ struct Shown {
 }
 
 /// Finds files whose text matches the query. Returns at most `limit` hits, one per
-/// file, best first. Fails with `Error::Cancelled` if the connection was interrupted.
+/// file, best first. With a filter, only files that pass it are returned, and the
+/// sections ranked count only those. Fails with `Error::Cancelled` if the connection was
+/// interrupted.
 ///
 /// All reads run in one read transaction, so every statement sees the same snapshot.
 /// Without it, the writer could change a section between two statements.
-pub fn search(conn: &Connection, query: &str, limit: usize) -> Result<Vec<KeywordHit>> {
+pub fn search(
+    conn: &Connection,
+    query: &str,
+    limit: usize,
+    filter: Option<&Prepared>,
+) -> Result<Vec<KeywordHit>> {
     let tx = conn
         .unchecked_transaction()
         .map_err(|e| cancelled_if_interrupted(Error::Sqlite(e)))?;
-    let result = run(&tx, query, limit).map_err(cancelled_if_interrupted);
+    let result = run(&tx, query, limit, filter).map_err(cancelled_if_interrupted);
     // Dropping the transaction rolls it back. Nothing was written, so nothing is lost.
     drop(tx);
     if !conn.is_autocommit() {
@@ -111,7 +127,12 @@ fn cancelled_if_interrupted(e: Error) -> Error {
     }
 }
 
-fn run(conn: &Connection, query: &str, limit: usize) -> Result<Vec<KeywordHit>> {
+fn run(
+    conn: &Connection,
+    query: &str,
+    limit: usize,
+    filter: Option<&Prepared>,
+) -> Result<Vec<KeywordHit>> {
     let terms = parse_query(query);
     if terms.is_empty() || limit == 0 {
         return Ok(Vec::new());
@@ -119,7 +140,7 @@ fn run(conn: &Connection, query: &str, limit: usize) -> Result<Vec<KeywordHit>> 
     let expr = fts_expression(&terms);
     let mut fetch = limit.saturating_mul(4).clamp(16, CANDIDATE_CAP);
     loop {
-        let ranked = ranked(conn, &expr, fetch)?;
+        let ranked = ranked(conn, &expr, fetch, filter)?;
         let exhausted = ranked.len() < fetch;
         let picked = pick(conn, ranked, &terms, limit)?;
         if picked.len() >= limit || exhausted || fetch >= CANDIDATE_CAP {
@@ -129,8 +150,28 @@ fn run(conn: &Connection, query: &str, limit: usize) -> Result<Vec<KeywordHit>> 
     }
 }
 
-/// The best `fetch` sections, sorted by rank, then path, then section id.
-fn ranked(conn: &Connection, expr: &str, fetch: usize) -> Result<Vec<Candidate>> {
+/// The best `fetch` sections, sorted by rank, then path, then section id. With a filter,
+/// the best `fetch` sections that pass it.
+fn ranked(
+    conn: &Connection,
+    expr: &str,
+    fetch: usize,
+    filter: Option<&Prepared>,
+) -> Result<Vec<Candidate>> {
+    let mut found = match filter {
+        None => ranked_top(conn, expr, fetch)?,
+        Some(filter) => ranked_passing(conn, expr, fetch, filter)?,
+    };
+    found.sort_by(|a, b| {
+        a.rank
+            .total_cmp(&b.rank)
+            .then_with(|| a.path.cmp(&b.path))
+            .then(a.section_id.cmp(&b.section_id))
+    });
+    Ok(found)
+}
+
+fn ranked_top(conn: &Connection, expr: &str, fetch: usize) -> Result<Vec<Candidate>> {
     let mut stmt = conn.prepare_cached(RANKED_SQL)?;
     let fetch = i64::try_from(fetch).unwrap_or(i64::MAX);
     let rows = stmt.query_map(params![expr, fetch], |row| {
@@ -141,13 +182,35 @@ fn ranked(conn: &Connection, expr: &str, fetch: usize) -> Result<Vec<Candidate>>
             file_id: row.get(3)?,
         })
     })?;
-    let mut found = rows.collect::<rusqlite::Result<Vec<Candidate>>>()?;
-    found.sort_by(|a, b| {
-        a.rank
-            .total_cmp(&b.rank)
-            .then_with(|| a.path.cmp(&b.path))
-            .then(a.section_id.cmp(&b.section_id))
-    });
+    Ok(rows.collect::<rusqlite::Result<Vec<Candidate>>>()?)
+}
+
+/// Walks the matching sections in rank order and keeps the first `fetch` that pass.
+fn ranked_passing(
+    conn: &Connection,
+    expr: &str,
+    fetch: usize,
+    filter: &Prepared,
+) -> Result<Vec<Candidate>> {
+    let mut stmt = conn.prepare_cached(FILTERED_SQL)?;
+    let mut rows = stmt.query(params![expr])?;
+    let mut found = Vec::new();
+    while found.len() < fetch {
+        let Some(row) = rows.next()? else {
+            break;
+        };
+        let path: String = row.get(2)?;
+        let kind: FileKind = row.get(4)?;
+        let mtime_ns: i64 = row.get(5)?;
+        if filter.matches(&path, kind, mtime_ns) {
+            found.push(Candidate {
+                section_id: row.get(0)?,
+                rank: row.get(1)?,
+                path,
+                file_id: row.get(3)?,
+            });
+        }
+    }
     Ok(found)
 }
 

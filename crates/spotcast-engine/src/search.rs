@@ -70,7 +70,7 @@ pub(crate) fn run(
         photos,
         cancelled,
         partial,
-        &|| keywords::search(conn, query, limit),
+        &|| keywords::search(conn, query, limit, None),
     )
 }
 
@@ -345,7 +345,7 @@ pub(crate) mod tests {
                 if calls.get() < 3 {
                     Err(Error::Cancelled)
                 } else {
-                    keywords::search(&conn, "hello", 5)
+                    keywords::search(&conn, "hello", 5, None)
                 }
             },
         )
@@ -400,9 +400,9 @@ pub(crate) mod tests {
         conn.get_interrupt_handle().interrupt();
         // With no statement running, the interrupt is forgotten or ends the next search.
         // Either way, one more search works.
-        let first = keywords::search(&conn, "hello", 5);
+        let first = keywords::search(&conn, "hello", 5, None);
         assert!(matches!(first, Ok(_) | Err(Error::Cancelled)));
-        assert_eq!(keywords::search(&conn, "hello", 5).unwrap().len(), 1);
+        assert_eq!(keywords::search(&conn, "hello", 5, None).unwrap().len(), 1);
     }
 
     // Photos ------------------------------------------------------------------------
