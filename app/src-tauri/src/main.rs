@@ -11,6 +11,7 @@ mod engine;
 mod gtk_side;
 mod icons;
 mod machine;
+mod media;
 mod start;
 mod window;
 

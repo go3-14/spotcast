@@ -11,6 +11,7 @@ use tauri::http::{Request, Response};
 use tauri::{AppHandle, Manager, UriSchemeContext, UriSchemeResponder, Wry};
 
 use crate::gtk_side::{self, Lookup};
+use crate::media;
 
 /// The most icons kept. The oldest answer goes first.
 const CACHE_SIZE: usize = 256;
@@ -73,27 +74,11 @@ pub fn serve(
     });
 }
 
-/// The id from the URL path. The page percent-encodes it; the decoded bytes must be UTF-8 and
-/// pass the same check as an id to launch. Anything else is `None`, so nothing is looked up.
+/// The id from the URL path. The page percent-encodes it, and the decoding is the one the
+/// thumbnails use. The decoded text must pass the same check as an id to launch; anything
+/// else is `None`, so nothing is looked up.
 pub fn decode_id(raw: &str) -> Option<String> {
-    let bytes = raw.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' {
-            let hex = bytes.get(i + 1..i + 3)?;
-            if !hex.iter().all(u8::is_ascii_hexdigit) {
-                return None;
-            }
-            let digits = std::str::from_utf8(hex).ok()?;
-            out.push(u8::from_str_radix(digits, 16).ok()?);
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    let id = String::from_utf8(out).ok()?;
+    let id = media::percent_decode(raw)?;
     apps::plain_id(&id).then_some(id)
 }
 

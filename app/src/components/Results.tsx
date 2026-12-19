@@ -1,6 +1,5 @@
 import { useEffect, useRef } from "react";
 import {
-  GRID_COLUMNS,
   visibleSections,
   type FileItem,
   type Item,
@@ -29,6 +28,10 @@ interface Props {
   state: State;
   home: string | null;
   engineUp: boolean;
+  /** Tiles in a row of the photo grid, as drawn. */
+  columns: number;
+  /** Changes each time the launcher is shown; the grid is drawn again so pictures are asked afresh. */
+  session: number;
   onSelect: (key: string) => void;
   onActivate: (key: string) => void;
   /** Right click on a row: select it and open its menu. */
@@ -61,7 +64,7 @@ function Header({ title, total, shown, view, onView }: {
 }
 
 /** The list. Sections come in a fixed order, so rows that are on screen do not move. */
-export function Results({ state, home, engineUp, onSelect, onActivate, onMenu, onView }: Props) {
+export function Results({ state, home, engineUp, columns, session, onSelect, onActivate, onMenu, onView }: Props) {
   const box = useRef<HTMLDivElement>(null);
   const v = visibleSections(state.sections, state.view);
   const total = state.sections;
@@ -131,7 +134,11 @@ export function Results({ state, home, engineUp, onSelect, onActivate, onMenu, o
           <div role="group" aria-label="Photos">
             <Header title="Photos" total={total.photos.length} shown={v.photos.length} view="photos" onView={onView} />
             {v.photos.length > 0 ? (
-              <div className="grid" style={{ gridTemplateColumns: `repeat(${GRID_COLUMNS}, 1fr)` }}>
+              <div
+                key={session}
+                className="grid"
+                style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}
+              >
                 {(v.photos as FileItem[]).map((item) => (
                   <PhotoTile
                     key={item.key}

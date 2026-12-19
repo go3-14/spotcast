@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { WireReply } from "./results";
 import type { ActionCommand } from "./actions";
+import type { WirePreview } from "./preview";
 
 // Every call to Tauri is here, so that the components can be tested without it.
 
@@ -37,6 +38,27 @@ export interface Backend {
    * for the user, and the launcher is shown again.
    */
   act(command: ActionCommand, args: Record<string, unknown>): Promise<void>;
+  /** What the preview pane shows for a file. Rejects with a sentence the page can show. */
+  preview(request: PreviewRequest): Promise<WirePreview>;
+}
+
+export interface PreviewRequest {
+  fileId: number;
+  path: string;
+  /** The line of a text match, from a search result. */
+  line: number | null;
+  /** The longest side of a photo, in pixels. */
+  maxPx: number;
+}
+
+/**
+ * The address of a thumbnail: `thumb://localhost/<file id>?path=<encoded path>`, or on Windows
+ * `http://thumb.localhost/...`. This is what Tauri's `convertFileSrc` builds; it is written
+ * here because that function needs Tauri's own object, which tests do not have.
+ */
+export function thumbnailUrl(fileId: number, path: string): string {
+  const base = /windows/i.test(navigator.userAgent) ? "http://thumb.localhost" : "thumb://localhost";
+  return `${base}/${fileId}?path=${encodeURIComponent(path)}`;
 }
 
 export function tauriBackend(): Backend {
@@ -77,6 +99,14 @@ export function tauriBackend(): Backend {
     },
     async act(command, args) {
       await invoke(command, args);
+    },
+    async preview(request) {
+      return invoke<WirePreview>("preview", {
+        fileId: request.fileId,
+        path: request.path,
+        line: request.line,
+        maxPx: request.maxPx,
+      });
     },
   };
 }

@@ -32,6 +32,7 @@ function fakeBackend(actResult: () => Promise<void> = async () => {}) {
     request: vi.fn(async () => ({})),
     resultsPainted: vi.fn(async () => {}),
     act: vi.fn(actResult),
+    preview: vi.fn(() => new Promise<never>(() => {})),
   };
   return {
     backend,
