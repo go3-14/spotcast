@@ -1,9 +1,13 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import type { Backend } from "./backend";
+import { ActionMenu } from "./components/ActionMenu";
 import { Footer } from "./components/Footer";
 import { Results, optionId } from "./components/Results";
 import { SearchBox } from "./components/SearchBox";
 import { Tabs } from "./components/Tabs";
+import { actionsFor, footerHints } from "./actions";
+import { useItemActions } from "./useItemActions";
+import "./actions.css";
 import {
   VIEWS,
   counts,
@@ -38,6 +42,14 @@ export function App({ backend, onActivate, onSelect }: Props) {
   const [state, dispatch] = useReducer(reduce, initialState);
   const stateRef = useRef(state);
   stateRef.current = state;
+  const selected = state.pending ? null : selectedItem(state);
+  const items = useItemActions({
+    backend,
+    selected,
+    findItem: (key) => visibleItems(stateRef.current).find((item) => item.key === key) ?? null,
+    inputRef: input,
+  });
+  const { activate, clearNotice, openMenuForKey } = items;
   const [engineUp, setEngineUp] = useState(true);
   const [home, setHome] = useState<string | null>(null);
   const [announcement, setAnnouncement] = useState("");
@@ -136,11 +148,11 @@ export function App({ backend, onActivate, onSelect }: Props) {
   // The seam for what comes next: opening an item.
   useEffect(() => {
     if (!state.toActivate) return;
-    onActivate?.(state.toActivate);
+    if (onActivate) onActivate(state.toActivate);
+    else activate(state.toActivate);
     dispatch({ type: "activated" });
-  }, [state.toActivate, onActivate]);
+  }, [state.toActivate, onActivate, activate]);
 
-  const selected = state.pending ? null : selectedItem(state);
   const selectedKey = selected?.key ?? null;
   const lastSelected = useRef<string | null>(null);
   useEffect(() => {
@@ -212,7 +224,20 @@ export function App({ backend, onActivate, onSelect }: Props) {
     return () => window.removeEventListener("keydown", onKey);
   }, [backend]);
 
-  const onSelectRow = useCallback((key: string) => dispatch({ type: "select", key }), []);
+  const onSelectRow = useCallback(
+    (key: string) => {
+      dispatch({ type: "select", key });
+      clearNotice();
+    },
+    [clearNotice],
+  );
+  const onMenuRow = useCallback(
+    (key: string) => {
+      dispatch({ type: "select", key });
+      openMenuForKey(key);
+    },
+    [openMenuForKey],
+  );
   const onActivateRow = useCallback((key: string) => {
     dispatch({ type: "select", key });
     dispatch({ type: "enter" });
@@ -226,7 +251,7 @@ export function App({ backend, onActivate, onSelect }: Props) {
         inputRef={input}
         onQuery={search}
         onComposing={(c) => (composing.current = c)}
-        activeId={selectedKey ? optionId(selectedKey) : undefined}
+        activeId={items.activeMenuId ?? (selectedKey ? optionId(selectedKey) : undefined)}
         expanded={engineUp && rows > 0}
       />
       <Tabs view={state.view} counts={counts(state.sections)} onView={onView} />
@@ -236,12 +261,25 @@ export function App({ backend, onActivate, onSelect }: Props) {
         engineUp={engineUp}
         onSelect={onSelectRow}
         onActivate={onActivateRow}
+        onMenu={onMenuRow}
         onView={onView}
       />
       <div className="visually-hidden" role="status" aria-live="polite">
         {announcement}
       </div>
-      <Footer />
+      {items.menu && (
+        <ActionMenu
+          items={actionsFor(items.menu.item)}
+          active={items.menu.active}
+          onRun={items.runMenuItem}
+        />
+      )}
+      {items.notice && (
+        <p className="action-alert" role="alert">
+          {items.notice}
+        </p>
+      )}
+      <Footer hints={footerHints(selected)} notice={items.copied ? "Path copied" : null} />
     </main>
   );
 }

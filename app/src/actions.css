@@ -1,0 +1,70 @@
+/* The actions: the menu, the one-line error and the footer's keys. */
+
+.panel {
+  position: relative;
+}
+
+.action-menu {
+  position: absolute;
+  right: 12px;
+  bottom: 36px;
+  z-index: 2;
+  min-width: 240px;
+  padding: 4px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 6px 20px rgb(0 0 0 / 0.18);
+}
+
+.action-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 5px;
+  white-space: nowrap;
+  cursor: default;
+}
+
+.action-item[data-active] {
+  background: var(--sel);
+}
+
+.action-item kbd {
+  color: var(--muted);
+}
+
+.action-alert {
+  margin: 0;
+  height: 26px;
+  padding: 0 12px;
+  line-height: 26px;
+  font-size: 12px;
+  color: var(--accent);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-top: 1px solid var(--border);
+}
+
+/* The footer keeps its keys on one line, however narrow the window is. */
+.footer-text {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.mark-app img.icon {
+  display: block;
+  width: 28px;
+  height: 28px;
+  object-fit: contain;
+}
+
+.mark-app img.icon[hidden] {
+  display: none;
+}

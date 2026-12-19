@@ -36,6 +36,7 @@ it("renders 200 files and 200 photos in one pass", async () => {
     home: async () => "/home/u",
     request: async () => ({}),
     resultsPainted: async () => {},
+    act: async () => {},
   };
   let gen = 0;
   await act(async () => {

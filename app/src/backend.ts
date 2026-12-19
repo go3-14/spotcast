@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { WireReply } from "./results";
+import type { ActionCommand } from "./actions";
 
 // Every call to Tauri is here, so that the components can be tested without it.
 
@@ -30,6 +31,12 @@ export interface Backend {
   request(body: { type: string; [field: string]: unknown }): Promise<unknown>;
   /** How long the first results of a search took from the key press to the paint. */
   resultsPainted(generation: number, millis: number): Promise<void>;
+  /**
+   * Runs an action on a result. Resolves when it has been accepted (an open or reveal may
+   * take a moment after that); the program hides the launcher then. Rejects with a sentence
+   * for the user, and the launcher is shown again.
+   */
+  act(command: ActionCommand, args: Record<string, unknown>): Promise<void>;
 }
 
 export function tauriBackend(): Backend {
@@ -67,6 +74,9 @@ export function tauriBackend(): Backend {
     },
     async resultsPainted(generation, millis) {
       await invoke("results_painted", { generation, millis });
+    },
+    async act(command, args) {
+      await invoke(command, args);
     },
   };
 }

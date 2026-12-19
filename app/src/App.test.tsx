@@ -39,6 +39,7 @@ function fakeBackend() {
     home: vi.fn(async () => "/home/u"),
     request: vi.fn(async () => ({})),
     resultsPainted: vi.fn(async () => {}),
+    act: vi.fn(async () => {}),
   };
   return {
     backend,
