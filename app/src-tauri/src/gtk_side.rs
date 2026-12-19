@@ -2,11 +2,6 @@
 //! only, so each call is handed to it with `run_on_main_thread` and waited for. On systems
 //! other than Linux these say the feature is not there.
 
-use std::time::Duration;
-
-/// How long a worker waits for the main thread to answer.
-const MAIN_THREAD_WAIT: Duration = Duration::from_secs(2);
-
 /// The answer for one icon. `TryAgain` means the main thread did not answer in time, which
 /// says nothing about the icon, so it must not be remembered.
 // Only Linux makes a png or asks the theme in time; elsewhere only `NoIcon` is built.
@@ -23,12 +18,15 @@ mod linux {
     use std::fs;
     use std::path::Path;
     use std::sync::mpsc;
+    use std::time::Duration;
 
     use gtk::prelude::IconThemeExt;
     use tauri::AppHandle;
 
-    use super::{Lookup, MAIN_THREAD_WAIT};
+    use super::Lookup;
 
+    /// How long a worker waits for the main thread to answer.
+    const MAIN_THREAD_WAIT: Duration = Duration::from_secs(2);
     /// The largest icon file that is read. Real icons are a few kilobytes.
     const MAX_ICON_FILE_BYTES: u64 = 2 * 1024 * 1024;
     /// The size of an icon in logical pixels. The row shows 28.
