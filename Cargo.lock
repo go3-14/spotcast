@@ -1742,6 +1742,7 @@ name = "spotcast-engine"
 version = "0.1.0"
 dependencies = [
  "rusqlite",
+ "serde_json",
  "sha2",
  "signal-hook",
  "spotcast-core",
