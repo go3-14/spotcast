@@ -67,6 +67,7 @@ fn start(home: &Home) -> Engine {
             socket_path: home.socket(),
             private_socket_dir: true,
             models_dir: Some(home.models()),
+            home_dir: None,
         },
         ShutdownHandle::new(),
         Box::new(spotcast_core::watch::system_backend),
@@ -132,15 +133,13 @@ fn similar_photos_come_through_the_socket_and_follow_a_replacement() {
     let home = Home::new();
     let engine = start(&home);
     let mut client = Client::connect(&home.socket());
-    add_photos(&mut client, &home, &[255, 200, 128, 0]);
+    add_photos(&mut client, &home, &[255, 200, 170, 0]);
     let start_photo = home.docs().join("photo255.png");
 
-    // Closest first. The photo itself is never in the list.
+    // Closest first. The photo itself is never in the list, and neither is one that looks
+    // very different (shade 0).
     let photos = similar(&mut client, &start_photo, 50);
-    assert_eq!(
-        names(&photos),
-        ["photo200.png", "photo128.png", "photo000.png"]
-    );
+    assert_eq!(names(&photos), ["photo200.png", "photo170.png"]);
     assert!(
         photos
             .iter()

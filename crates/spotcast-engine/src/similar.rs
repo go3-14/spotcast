@@ -13,8 +13,10 @@ use crate::requests::ApiError;
 use crate::search::MAX_PHOTOS;
 
 /// Photos below this score are left out. Picture-to-picture scores are on another scale
-/// than text-to-picture ones, so this is set from measurements.
-pub(crate) const MIN_SIMILAR_SCORE: f32 = f32::MIN;
+/// than text-to-picture ones. Chosen from 1,000 public photos (decision 13 in
+/// `docs/DECISIONS.md`): resized and cropped copies score at least 0.88, and most photos
+/// keep about a dozen others instead of always 24.
+pub(crate) const MIN_SIMILAR_SCORE: f32 = 0.70;
 
 /// The photos most like the one at `path`, best first, without that photo itself.
 pub(crate) fn find(
@@ -36,6 +38,7 @@ pub(crate) fn find(
         count,
         MIN_SIMILAR_SCORE,
         Some(file.id),
+        None,
         &|| false,
     )?)
 }
@@ -193,15 +196,25 @@ mod tests {
         let f = fixture();
         f.add("a.jpg", &[1.0, 0.0]);
         f.add("b.jpg", &[0.9, 0.436]);
-        f.add("c.jpg", &[0.0, 1.0]);
+        f.add("c.jpg", &[0.8, 0.6]);
         assert_eq!(f.find("a.jpg", 10).unwrap(), ["b.jpg", "c.jpg"]);
+    }
+
+    #[test]
+    fn photos_that_look_different_are_left_out() {
+        let f = fixture();
+        f.add("a.jpg", &[1.0, 0.0]);
+        f.add("close.jpg", &[0.72, 0.694]);
+        f.add("too-far.jpg", &[0.68, 0.733]);
+        f.add("unrelated.jpg", &[0.0, 1.0]);
+        assert_eq!(f.find("a.jpg", 10).unwrap(), ["close.jpg"]);
     }
 
     #[test]
     fn a_copy_with_the_same_vector_comes_first() {
         let f = fixture();
         f.add("a.jpg", &[0.6, 0.8]);
-        f.add("other.jpg", &[1.0, 0.0]);
+        f.add("other.jpg", &[0.8, 0.6]);
         f.add("copy.jpg", &[0.6, 0.8]);
         let hits = find(&f.db, &f.index, &f.path("a.jpg"), 5).unwrap();
         assert_eq!(hits[0].file.name, "copy.jpg");
@@ -214,7 +227,7 @@ mod tests {
         let f = fixture();
         f.add("a.jpg", &[1.0, 0.0]);
         let copy = f.add("copy.jpg", &[1.0, 0.0]);
-        f.add("c.jpg", &[0.0, 1.0]);
+        f.add("c.jpg", &[0.8, 0.6]);
         assert_eq!(f.find("a.jpg", 1).unwrap(), ["copy.jpg"]);
         f.delete(copy);
         assert_eq!(f.find("a.jpg", 5).unwrap(), ["c.jpg"]);
@@ -225,7 +238,7 @@ mod tests {
         let f = fixture();
         f.add("a.jpg", &[1.0, 0.0]);
         for i in 0..30 {
-            f.add(&format!("p{i}.jpg"), &[0.0, 1.0]);
+            f.add(&format!("p{i}.jpg"), &[0.8, 0.6]);
         }
         assert_eq!(f.find("a.jpg", 3).unwrap().len(), 3);
         assert_eq!(f.find("a.jpg", 100).unwrap().len(), MAX_PHOTOS);
@@ -286,7 +299,7 @@ mod tests {
     fn a_link_to_a_photo_is_followed() {
         let f = fixture();
         f.add("a.jpg", &[1.0, 0.0]);
-        f.add("b.jpg", &[0.0, 1.0]);
+        f.add("b.jpg", &[0.8, 0.6]);
         // The link must point at a real file, or it cannot be resolved.
         for name in ["a.jpg", "b.jpg"] {
             std::fs::write(f.root.join(name), b"x").unwrap();

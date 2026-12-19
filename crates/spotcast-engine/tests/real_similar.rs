@@ -90,6 +90,7 @@ fn a_copy_and_a_crop_of_a_photo_are_its_nearest_neighbours() {
             socket_path: home.socket(),
             private_socket_dir: true,
             models_dir: None,
+            home_dir: None,
         },
         ShutdownHandle::new(),
         Box::new(spotcast_core::watch::system_backend),

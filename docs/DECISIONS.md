@@ -105,3 +105,21 @@ At 0.09, 98% of the correct photos and every short description are kept, and the
 
 **Costs:** about 2% of the correct photos for long captions score under 0.09 and are not shown. 56 of 150 non-picture texts, mostly plain words and phrases, can still show a photo. The scores were measured with unrounded vectors. Stored 8-bit vectors move a score by at most 0.005.
 
+## 13. Similar photos need a score of 0.70
+
+**Decision:** `spotcast similar` shows photos whose stored vector has a cosine of at least 0.70 with the starting photo (`MIN_SIMILAR_SCORE` in the engine's `similar.rs`), at most 24.
+
+**Why:** without a cut-off every photo gets 24 results, however unrelated. Measured with the real model on 1,000 public COCO photos, plus 20 half-size and 20 cropped copies:
+
+| Cut-off | Photos with any result (of 1,000) | Photos shown on average |
+|---|---|---|
+| none | 1000 | 24.00 |
+| 0.60 | 999 | 23.39 |
+| 0.65 | 989 | 20.31 |
+| 0.70 | 939 | 13.27 |
+| 0.75 | 755 | 7.09 |
+| 0.80 | 491 | 3.24 |
+
+The lowest score of a resized or cropped copy was 0.88, so copies are far above the cut-off.
+
+**Costs:** the counts say how many photos are shown, not how good they are. That was not measured, so the value may change once people have used it.
