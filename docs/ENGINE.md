@@ -106,6 +106,7 @@ Photos can be found by a description. The photo model turns a picture into a vec
 - Photos are a list of their own in the results, beside names and contents. The scores cannot be compared, and a common word would otherwise push every photo out of the list.
 - The text model is loaded by the first search, or by a `warm_up` message when the launcher opens, and unloaded after 10 minutes without a search. Names and contents never wait for it.
 - `warm_up` starts loading the text model and replies `done` at once. A search with `photos: false` leaves photos out.
+- `similar` finds photos like one photo. The photo's stored vector is the query, so no model is loaded, and the photo itself is never in the list. The file must be in a searched folder, be a photo Spotcast reads, be indexed and not be an icon, and otherwise the reply says which. Its minimum score is set from measurements, because picture-to-picture scores are on another scale than text-to-picture ones.
 
 ## Searching
 

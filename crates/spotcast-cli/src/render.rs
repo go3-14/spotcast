@@ -85,10 +85,20 @@ pub fn search_lines(
         } else {
             "Photos".to_string()
         });
-        for photo in photos {
+        lines.push(String::new());
+        lines.extend(photo_lines(photos, home, bold));
+    }
+    lines
+}
+
+/// Photos with their folders, a blank line between them. No heading.
+pub fn photo_lines(photos: &[ResultItem], home: Option<&Path>, bold: bool) -> Vec<String> {
+    let mut lines = Vec::new();
+    for (i, photo) in photos.iter().enumerate() {
+        if i > 0 {
             lines.push(String::new());
-            lines.extend(result_lines(photo, home, bold));
         }
+        lines.extend(result_lines(photo, home, bold));
     }
     lines
 }
@@ -259,6 +269,19 @@ mod tests {
                 "  ~/Pictures/trip",
             ]
         );
+    }
+
+    #[test]
+    fn similar_photos_are_listed_without_a_heading() {
+        let lines = photo_lines(&[photo("bus.jpg"), photo("car.jpg")], None, false);
+        // Each photo is its name and its folder, with a blank line between the two.
+        assert_eq!(lines.len(), 5, "{lines:?}");
+        assert_eq!(lines[0], "bus.jpg");
+        assert_eq!(lines[2], "");
+        assert_eq!(lines[3], "car.jpg");
+        assert!(lines[1].starts_with("  ") && lines[4].starts_with("  "));
+        assert!(!lines.iter().any(|l| l == "Photos"));
+        assert!(photo_lines(&[], None, false).is_empty());
     }
 
     #[test]

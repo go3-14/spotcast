@@ -28,6 +28,8 @@ enum Command {
     Photos(photos::PhotosArgs),
     /// Find files by name or by what is inside them.
     Search(engine_cmds::SearchArgs),
+    /// Find photos that look like a photo.
+    Similar(engine_cmds::SimilarArgs),
     /// Say what the engine is doing.
     Status(engine_cmds::StatusArgs),
     /// Choose the folders that are searched.
@@ -70,6 +72,7 @@ fn main() -> ExitCode {
         }
         Some(Command::Photos(args)) => photos::run(args),
         Some(Command::Search(args)) => engine_cmds::search(args),
+        Some(Command::Similar(args)) => engine_cmds::similar(args),
         Some(Command::Status(args)) => engine_cmds::status(args),
         Some(Command::Folders { command }) => engine_cmds::folders(command),
         Some(Command::Rescan(args)) => engine_cmds::rescan(args),

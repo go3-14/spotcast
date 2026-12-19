@@ -23,6 +23,12 @@ pub enum Body {
         #[serde(default = "yes", skip_serializing_if = "is_true")]
         photos: bool,
     },
+    /// Photos that look like the photo at `path`, without that photo itself.
+    Similar {
+        path: String,
+        #[serde(default = "default_limit", skip_serializing_if = "is_default_limit")]
+        limit: u32,
+    },
     Status,
     Folders,
     AddFolder {
@@ -61,6 +67,10 @@ fn is_true(value: &bool) -> bool {
 
 fn default_limit() -> u32 {
     DEFAULT_LIMIT
+}
+
+fn is_default_limit(limit: &u32) -> bool {
+    *limit == DEFAULT_LIMIT
 }
 
 /// Why a line could not be read as a request.
@@ -136,6 +146,20 @@ mod tests {
             },
         );
         roundtrip(r#"{"id":7,"type":"warm_up"}"#, Body::WarmUp);
+        roundtrip(
+            r#"{"id":7,"type":"similar","path":"/data/pics/a.jpg"}"#,
+            Body::Similar {
+                path: "/data/pics/a.jpg".into(),
+                limit: 50,
+            },
+        );
+        roundtrip(
+            r#"{"id":7,"type":"similar","path":"/data/pics/a.jpg","limit":5}"#,
+            Body::Similar {
+                path: "/data/pics/a.jpg".into(),
+                limit: 5,
+            },
+        );
         roundtrip(r#"{"id":7,"type":"status"}"#, Body::Status);
         roundtrip(r#"{"id":7,"type":"check_models"}"#, Body::CheckModels);
         roundtrip(r#"{"id":7,"type":"folders"}"#, Body::Folders);
