@@ -110,6 +110,50 @@ the key to the page. In `jsdom` one reducer and render pass for 200 files and 20
 about 45 ms (All view), 88 ms (Files view, 200 rows) and 30 ms (Photos view); an unchanged reply
 takes 6 ms, because rows are memoized.
 
+## Actions
+
+Enter and a double click open the selected result: an app is started, a file is opened in its
+default app. The keys for the selected item:
+
+| Key | File or photo | App |
+| --- | --- | --- |
+| Enter, double click | Open the file | Start the app |
+| Ctrl+Enter | Show it in its folder | (none) |
+| Ctrl+Shift+C | Copy its path; the footer says "Path copied" and the launcher stays open | (none) |
+| Ctrl+K, right click | Action menu: Open, Show in folder, Copy path | Action menu: Open |
+| Ctrl+C | Copies the selected text of the input, as usual | same |
+
+In the menu, Up and Down move, Enter runs the active item, Escape closes only the menu and
+puts the focus back in the input. Typing closes it and the typed text goes to the input. The
+menu acts on the item it was opened for, even if the results change meanwhile. The footer lists
+the main keys for the selected kind.
+
+**How an action is checked** (`app/src-tauri/src/actions.rs`, with fakes in its tests):
+
+- A file action first asks the engine to `resolve` the id and path the page got from a search.
+  Nothing else happens unless the engine confirms the pair and the file is on disk. The path that
+  is opened, shown or copied is the one the engine answers with, not the page's.
+- "Not in the index", "no longer on disk", and "the engine is not running" are shown as they are,
+  and no program runs.
+- Once accepted, an open or reveal hides the launcher. If the action then fails, the launcher is
+  shown again with the error in the line above the footer. Opening waits up to 1.5 seconds for
+  `xdg-open`, so a failure can come that late.
+- Opening records a use of the file (`used`), as the ranking needs. Showing in a folder and
+  copying do not.
+- An app is started by its id only. An id with a folder in it, or without the `.desktop` ending,
+  is refused before the application list is read. The command is the entry's own `Exec`, run
+  without a shell. Entries with `Terminal=true` run through `xdg-terminal-exec` if it is on the
+  search path, otherwise through `$TERMINAL`, foot, alacritty, ghostty, kitty, konsole,
+  gnome-terminal or xterm. The working folder is the entry's, otherwise the home folder.
+- The program's own environment changes (variables WebKit or Tauri set when the launcher starts,
+  such as `GST_PLUGIN_PATH`) are undone for the started program only. Variables the user set are
+  passed on unchanged.
+- Copying puts the path on the clipboard through GTK, on the main thread. Other systems say so.
+- App icons come from `appicon://localhost/<app id>`. The page sends only the id. The program
+  reads the icon of that entry: an absolute png, svg or xpm file under 2 MB, or else a name in
+  the icon theme, drawn at 32 px times the window's scale. The PNG is cached (256 at most).
+  Other systems have no icons, and the letter is shown.
+
 ## Build
 
 System packages (Debian and Ubuntu names; on Arch `webkit2gtk-4.1 gtk3 librsvg`):
