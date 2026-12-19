@@ -69,6 +69,11 @@
   min-width: 0;
 }
 
+/* A loaded icon stands on its own, without the frame of the letter mark. */
+.mark-app:has(img.icon:not([hidden])) {
+  border-color: transparent;
+}
+
 .mark-app img.icon {
   display: block;
   width: 28px;
