@@ -40,6 +40,7 @@ target/release/spotcastd &                       # or: target/release/spotcast s
 target/release/spotcast folders add ~/Documents
 target/release/spotcast status                   # says when indexing is done
 target/release/spotcast search quarterly report
+target/release/spotcast similar ~/Pictures/bus.jpg   # photos that look like this one
 ```
 
 Photos are indexed in the background once their models are downloaded, which takes about
