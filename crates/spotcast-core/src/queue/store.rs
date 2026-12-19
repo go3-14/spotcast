@@ -188,21 +188,28 @@ pub(super) fn next_due(conn: &Connection, kinds: &[JobKind]) -> Result<Option<i6
 }
 
 /// One pass over the table. The count of jobs is small next to the work each one does.
-pub(super) fn counts(conn: &Connection) -> Result<QueueStatus> {
-    let mut stmt =
-        conn.prepare_cached("SELECT state, attempts > 0, count(*) FROM jobs GROUP BY 1, 2")?;
+pub(super) fn counts(conn: &Connection, not_ready: &[JobKind]) -> Result<QueueStatus> {
+    let mut stmt = conn
+        .prepare_cached("SELECT state, attempts > 0, kind, count(*) FROM jobs GROUP BY 1, 2, 3")?;
     let mut rows = stmt.query([])?;
     let mut status = QueueStatus::default();
     while let Some(row) = rows.next()? {
         let state: String = row.get(0)?;
         let tried: bool = row.get(1)?;
-        let count = u64::try_from(row.get::<_, i64>(2)?).unwrap_or(0);
-        match (state.as_str(), tried) {
-            ("queued", false) => status.waiting += count,
-            ("queued", true) => status.retrying += count,
-            ("running", _) => status.running += count,
-            ("failed", _) => status.failed += count,
+        let kind: String = row.get(2)?;
+        let count = u64::try_from(row.get::<_, i64>(3)?).unwrap_or(0);
+        let kind = kind.parse::<JobKind>().ok();
+        let blocked = kind.is_some_and(|k| not_ready.contains(&k));
+        match (state.as_str(), tried, blocked) {
+            ("queued", _, true) => status.blocked += count,
+            ("queued", false, false) => status.waiting += count,
+            ("queued", true, false) => status.retrying += count,
+            ("running", _, _) => status.running += count,
+            ("failed", _, _) => status.failed += count,
             _ => {}
+        }
+        if state == "queued" && kind == Some(JobKind::Image) {
+            status.waiting_images += count;
         }
     }
     Ok(status)

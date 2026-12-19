@@ -10,6 +10,7 @@ use crate::db::Database;
 use crate::error::{Error, Result};
 use crate::files::{ChangeSink, FileChange, FileEntry, FileKind};
 use crate::jobs::{self, JobKind};
+use crate::photos;
 use crate::policy;
 
 /// One step of the write. The steps run in phase order, and each phase runs in batches.
@@ -155,13 +156,18 @@ fn apply_op(
         }
         Op::AddFile(found) => {
             let id = insert_row(tx, folder_id, folder_ids, found, changes)?;
-            if wants_text(found) {
+            let wanted = Processing::of(found);
+            if wanted.text {
                 jobs::enqueue(tx, id, JobKind::Text, 0)?;
+            }
+            if wanted.photo {
+                jobs::enqueue(tx, id, JobKind::Image, photos::JOB_PRIORITY)?;
             }
             tally.added = 1;
         }
         Op::Move(existing) => {
             let parent = parent_id(folder_ids, &existing.found)?;
+            let before = stored_processing(tx, existing.id)?;
             tx.execute(
                 "UPDATE files SET path = ?2, name = ?3, parent_id = ?4 WHERE id = ?1",
                 (
@@ -171,14 +177,7 @@ fn apply_op(
                     parent,
                 ),
             )?;
-            // A moved file keeps its index data and is not queued again. The exception is
-            // a file that now qualifies for text but has never been read, such as a file
-            // renamed out of a secret name.
-            if !wants_text(&existing.found) {
-                clear_text(tx, existing.id)?;
-            } else if lacks_text_state(tx, existing.id)? {
-                jobs::enqueue(tx, existing.id, JobKind::Text, 0)?;
-            }
+            settle_moved(tx, existing.id, &existing.found, before)?;
             changes.push(upserted(existing, folder_id, parent));
             tally.moved = 1;
         }
@@ -193,10 +192,15 @@ fn apply_op(
                     existing.found.mtime_ns,
                 ),
             )?;
-            if wants_text(&existing.found) {
+            // The job runs again even if the change is in the same processing; its
+            // content hash decides whether there is any work.
+            let wanted = Processing::of(&existing.found);
+            clear_unwanted(tx, existing.id, wanted, false)?;
+            if wanted.text {
                 jobs::enqueue(tx, existing.id, JobKind::Text, 0)?;
-            } else {
-                clear_text(tx, existing.id)?;
+            }
+            if wanted.photo {
+                jobs::enqueue(tx, existing.id, JobKind::Image, photos::JOB_PRIORITY)?;
             }
             changes.push(upserted(existing, folder_id, parent));
             tally.changed = 1;
@@ -291,15 +295,71 @@ fn subtree_ids(tx: &Transaction<'_>, id: i64) -> Result<Vec<i64>> {
     Ok(ids)
 }
 
+/// What is done with a file's contents. A file is either text, a photo or neither.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Processing {
+    text: bool,
+    photo: bool,
+}
+
+impl Processing {
+    fn of(found: &Found) -> Self {
+        Self {
+            text: text_wanted(found.kind, found.size, &found.name),
+            photo: photos::is_candidate(&found.name),
+        }
+    }
+}
+
 /// Whether a file's contents should be read for text.
-fn wants_text(found: &Found) -> bool {
-    let text_kind = matches!(
-        found.kind,
-        FileKind::Text | FileKind::Markdown | FileKind::Code
-    );
-    text_kind
-        && (1..=MAX_TEXT_BYTES).contains(&found.size)
-        && policy::may_read_contents(&found.name)
+fn text_wanted(kind: FileKind, size: u64, name: &str) -> bool {
+    let text_kind = matches!(kind, FileKind::Text | FileKind::Markdown | FileKind::Code);
+    text_kind && (1..=MAX_TEXT_BYTES).contains(&size) && policy::may_read_contents(name)
+}
+
+/// The processing of a stored file, from its name, kind and size.
+fn stored_processing(tx: &Transaction<'_>, id: i64) -> Result<Processing> {
+    let (name, kind, size): (String, FileKind, i64) = tx.query_row(
+        "SELECT name, kind, size FROM files WHERE id = ?1",
+        [id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    let size = u64::try_from(size).unwrap_or(0);
+    Ok(Processing {
+        text: text_wanted(kind, size, &name),
+        photo: photos::is_candidate(&name),
+    })
+}
+
+/// Brings a moved file's data in line with its new name. A moved file that keeps its
+/// processing keeps its data and is not queued again. A file that now needs something
+/// it never had is queued, such as a file renamed out of a secret name.
+fn settle_moved(tx: &Transaction<'_>, id: i64, found: &Found, before: Processing) -> Result<()> {
+    let after = Processing::of(found);
+    clear_unwanted(tx, id, after, before != after)?;
+    if after.text && lacks_text_state(tx, id)? {
+        jobs::enqueue(tx, id, JobKind::Text, 0)?;
+    }
+    if after.photo && lacks_photo_state(tx, id)? {
+        jobs::enqueue(tx, id, JobKind::Image, photos::JOB_PRIORITY)?;
+    }
+    Ok(())
+}
+
+/// Removes the data of the kind the file no longer has. The content hash is shared by
+/// text and photos, so it is cleared when the processing changed or when nothing is
+/// wanted any more.
+fn clear_unwanted(tx: &Transaction<'_>, id: i64, wanted: Processing, changed: bool) -> Result<()> {
+    if !wanted.text {
+        clear_text(tx, id)?;
+    }
+    if !wanted.photo {
+        clear_photo(tx, id)?;
+    }
+    if changed || !(wanted.text || wanted.photo) {
+        tx.execute("UPDATE files SET content_hash = NULL WHERE id = ?1", [id])?;
+    }
+    Ok(())
 }
 
 /// True if a file has no content hash and no text job, so it was never read for text.
@@ -314,14 +374,34 @@ fn lacks_text_state(tx: &Transaction<'_>, id: i64) -> Result<bool> {
     Ok(lacks)
 }
 
-/// Removes the sections, text job and content hash of a file that must not be read.
+/// True if a file has no photo data and no image job, so it was never read as a photo.
+fn lacks_photo_state(tx: &Transaction<'_>, id: i64) -> Result<bool> {
+    let lacks: bool = tx.query_row(
+        "SELECT NOT EXISTS (SELECT 1 FROM images WHERE file_id = ?1) AND NOT EXISTS \
+           (SELECT 1 FROM jobs WHERE file_id = ?1 AND kind = 'image')",
+        [id],
+        |row| row.get(0),
+    )?;
+    Ok(lacks)
+}
+
+/// Removes the sections and text job of a file that must not be read as text.
 fn clear_text(tx: &Transaction<'_>, id: i64) -> Result<()> {
     tx.execute("DELETE FROM sections WHERE file_id = ?1", [id])?;
     tx.execute(
         "DELETE FROM jobs WHERE file_id = ?1 AND kind = ?2",
         (id, JobKind::Text.as_str()),
     )?;
-    tx.execute("UPDATE files SET content_hash = NULL WHERE id = ?1", [id])?;
+    Ok(())
+}
+
+/// Removes the photo data and image job of a file that is not a photo.
+fn clear_photo(tx: &Transaction<'_>, id: i64) -> Result<()> {
+    photos::remove_rows(tx, id)?;
+    tx.execute(
+        "DELETE FROM jobs WHERE file_id = ?1 AND kind = ?2",
+        (id, JobKind::Image.as_str()),
+    )?;
     Ok(())
 }
 

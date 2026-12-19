@@ -74,6 +74,8 @@ A partial scan uses the same walk, limited to the folders that changed, so both 
 - Finishing saves the results and deletes the job in one transaction, only if the generation is unchanged. Otherwise the file changed during the work, so the results are dropped and the newer job runs.
 - A temporary error is retried after 10 seconds, 1 minute, then 10 minutes. A permanent error, or a fourth failure, marks the job failed. It is tried again when the file changes.
 - Pausing survives a restart. On battery, the worker rests for three times as long as it works.
+- A job whose kind is not ready, such as a photo job without its model, stays queued. It is counted as blocked, not as waiting, and nothing wakes up for it.
+- A handler that holds memory is asked to free it when the queue is idle or paused. Once it has nothing to free, it is not asked again.
 
 ## Photos
 

@@ -71,13 +71,19 @@ pub fn save(tx: &Transaction<'_>, file_id: i64, model: &str, data: &PhotoData) -
 /// Removes the size, thumbnail, vectors and content hash of a file. The image job is
 /// left alone; the scanner removes it when the file stops being a photo.
 pub fn clear(tx: &Transaction<'_>, file_id: i64) -> Result<()> {
-    tx.execute("DELETE FROM images WHERE file_id = ?1", [file_id])?;
-    tx.execute("DELETE FROM thumbnails WHERE file_id = ?1", [file_id])?;
-    tx.execute("DELETE FROM image_vectors WHERE file_id = ?1", [file_id])?;
+    remove_rows(tx, file_id)?;
     tx.execute(
         "UPDATE files SET content_hash = NULL WHERE id = ?1",
         [file_id],
     )?;
+    Ok(())
+}
+
+/// Deletes the size, thumbnail and vectors of a file. The content hash is left alone.
+pub(crate) fn remove_rows(tx: &Transaction<'_>, file_id: i64) -> Result<()> {
+    tx.execute("DELETE FROM images WHERE file_id = ?1", [file_id])?;
+    tx.execute("DELETE FROM thumbnails WHERE file_id = ?1", [file_id])?;
+    tx.execute("DELETE FROM image_vectors WHERE file_id = ?1", [file_id])?;
     Ok(())
 }
 
