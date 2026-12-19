@@ -373,7 +373,7 @@ impl Worker {
         for folder in &folders {
             let inside: Vec<PathBuf> = paths
                 .iter()
-                .filter(|p| p.starts_with(&folder.path))
+                .filter(|p| p.starts_with(&folder.path) && !self.scanner.is_excluded(p))
                 .cloned()
                 .collect();
             if inside.is_empty() {
@@ -493,6 +493,8 @@ impl Worker {
                 }
             }
         }
+        // Excluded folders are not watched, and nothing below them is.
+        desired.retain(|p| !self.scanner.is_excluded(p));
         Ok(desired)
     }
 

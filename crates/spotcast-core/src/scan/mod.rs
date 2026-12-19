@@ -35,6 +35,8 @@ pub struct Scanner {
     db: Arc<Database>,
     sink: Arc<dyn ChangeSink>,
     lock: Mutex<()>,
+    /// Folders below a chosen folder that are left out. Scans take a copy when they start.
+    excluded: Mutex<Arc<Vec<PathBuf>>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,7 +98,23 @@ impl Scanner {
             db,
             sink,
             lock: Mutex::new(()),
+            excluded: Mutex::new(Arc::new(Vec::new())),
         }
+    }
+
+    /// Sets the folders that scans leave out, with everything below them. A scan that is
+    /// running keeps the list it started with, so the caller rescans after a change.
+    pub fn set_excluded(&self, paths: Vec<PathBuf>) {
+        *lock_excluded(&self.excluded) = Arc::new(paths);
+    }
+
+    /// True if `path` is an excluded folder or inside one. Compared by components.
+    pub fn is_excluded(&self, path: &Path) -> bool {
+        is_under(path, &lock_excluded(&self.excluded))
+    }
+
+    fn excluded_now(&self) -> Arc<Vec<PathBuf>> {
+        lock_excluded(&self.excluded).clone()
     }
 
     /// Scans one chosen folder and brings its entries up to date.
@@ -127,7 +145,8 @@ impl Scanner {
             return self.finish_early(folder.id, state, FolderState::Unavailable, report);
         }
         let known = self.load_known(folder.id)?;
-        let walk = walk_folder(root, options, cancel);
+        let excluded = self.excluded_now();
+        let walk = walk_folder(root, options, cancel, excluded.clone());
         if walk.cancelled {
             return Ok(ScanReport::new(ScanOutcome::Cancelled));
         }
@@ -138,7 +157,12 @@ impl Scanner {
             report.outcome = ScanOutcome::Unavailable;
             return self.finish_early(folder.id, state, FolderState::Unavailable, report);
         }
-        if walk.found.is_empty() && !known.is_empty() && !options.accept_empty {
+        // A folder whose only contents are excluded is not empty.
+        if walk.found.is_empty()
+            && !known.is_empty()
+            && !options.accept_empty
+            && !excluded_exists(&excluded)
+        {
             report.outcome = ScanOutcome::Emptied;
             return self.finish_early(folder.id, state, FolderState::Emptied, report);
         }
@@ -523,11 +547,36 @@ fn folder_ids(known: &HashMap<String, Known>) -> HashMap<String, i64> {
         .collect()
 }
 
-/// Lists the folder. Skipped folders are never opened.
-fn walk_folder(root: &Path, options: &ScanOptions, cancel: &AtomicBool) -> Walk {
+fn lock_excluded(
+    excluded: &Mutex<Arc<Vec<PathBuf>>>,
+) -> std::sync::MutexGuard<'_, Arc<Vec<PathBuf>>> {
+    excluded.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// True if `path` is one of `excluded` or below one. `Path::starts_with` compares whole
+/// components, so `/a/bc` is not below `/a/b`.
+pub(crate) fn is_under(path: &Path, excluded: &[PathBuf]) -> bool {
+    excluded.iter().any(|e| path.starts_with(e))
+}
+
+/// True if an excluded folder exists on disk. Such a folder has contents, even when the
+/// scan does not list them, so the chosen folder does not read as empty.
+pub(crate) fn excluded_exists(excluded: &[PathBuf]) -> bool {
+    excluded.iter().any(|e| e.is_dir())
+}
+
+/// Lists the folder. Skipped and excluded folders are never opened.
+fn walk_folder(
+    root: &Path,
+    options: &ScanOptions,
+    cancel: &AtomicBool,
+    excluded: Arc<Vec<PathBuf>>,
+) -> Walk {
     let mut walk = Walk::default();
     let mut builder = walk_builder(root, options);
-    builder.filter_entry(|entry| entry.depth() == 0 || !is_skipped_folder(entry));
+    builder.filter_entry(move |entry| {
+        entry.depth() == 0 || !(is_skipped_folder(entry) || is_under(entry.path(), &excluded))
+    });
     for result in builder.build() {
         if cancel.load(Ordering::Relaxed) {
             walk.cancelled = true;

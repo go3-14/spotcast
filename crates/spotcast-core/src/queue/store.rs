@@ -187,6 +187,16 @@ pub(super) fn next_due(conn: &Connection, kinds: &[JobKind]) -> Result<Option<i6
     Ok(conn.query_row(&sql, [], |row| row.get(0))?)
 }
 
+/// Jobs of one kind that are queued or running, blocked or not.
+pub(super) fn left(conn: &Connection, kind: JobKind) -> Result<u64> {
+    let n: i64 = conn.query_row(
+        "SELECT count(*) FROM jobs WHERE kind = ?1 AND state IN ('queued', 'running')",
+        [kind.as_str()],
+        |row| row.get(0),
+    )?;
+    Ok(u64::try_from(n).unwrap_or(0))
+}
+
 /// One pass over the table. The count of jobs is small next to the work each one does.
 pub(super) fn counts(conn: &Connection, not_ready: &[JobKind]) -> Result<QueueStatus> {
     let mut stmt = conn

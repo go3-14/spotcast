@@ -19,7 +19,8 @@ use super::scope::Scope;
 use super::write::Writer;
 use super::{
     Found, KNOWN_COLUMNS, Known, ScanOptions, ScanOutcome, ScanReport, Scanner, Walk, folder_ids,
-    is_folder, known_from_row, parent_path, plan, record_error, take_entry, walk_builder,
+    excluded_exists, is_folder, is_under, known_from_row, parent_path, plan, record_error,
+    take_entry, walk_builder,
 };
 use crate::error::Result;
 use crate::files::FileKind;
@@ -62,7 +63,9 @@ impl Scanner {
         let root = Path::new(&folder.path);
         let conn = self.db.reader()?;
         let mut loaded = load_scope(&conn, folder, &scope, self)?;
-        let (mut walk, pruned, visited) = walk_scope(root, &scope, &loaded, options, cancel);
+        let excluded = self.excluded_now();
+        let (mut walk, pruned, visited) =
+            walk_scope(root, &scope, &loaded, options, cancel, &excluded);
         if walk.cancelled {
             return Ok(ScanReport::new(ScanOutcome::Cancelled));
         }
@@ -86,7 +89,12 @@ impl Scanner {
         let has_children = |path: &str| judged.keys().any(|p| parent_is(p, path));
         let root_listed = scope.listed.contains(root);
         let root_empty = !walk.found.iter().any(|f| f.depth == 1);
-        if root_listed && root_empty && has_children(&folder.path) && !options.accept_empty {
+        if root_listed
+            && root_empty
+            && has_children(&folder.path)
+            && !options.accept_empty
+            && !excluded_exists(&excluded)
+        {
             report.outcome = ScanOutcome::Emptied;
             return self.finish_early(folder.id, FolderState::Ready, FolderState::Emptied, report);
         }
@@ -249,6 +257,7 @@ fn walk_scope(
     loaded: &HashMap<String, Known>,
     options: &ScanOptions,
     cancel: &AtomicBool,
+    excluded: &Arc<Vec<PathBuf>>,
 ) -> (Walk, Vec<PathBuf>, HashSet<PathBuf>) {
     let scope = Arc::new(scope_copy(scope));
     let known_folders: Arc<HashSet<PathBuf>> = Arc::new(
@@ -263,8 +272,9 @@ fn walk_scope(
         pruned: Vec::new(),
     }));
     let filter = {
-        let (scope, known, state) = (scope.clone(), known_folders, state.clone());
-        move |entry: &DirEntry| keep_entry(entry, &scope, &known, &state)
+        let (scope, known, state, excluded) =
+            (scope.clone(), known_folders, state.clone(), excluded.clone());
+        move |entry: &DirEntry| keep_entry(entry, &scope, &known, &state, &excluded)
     };
     let mut walk = Walk::default();
     let mut visited = HashSet::new();
@@ -308,6 +318,7 @@ fn keep_entry(
     scope: &Scope,
     known_folders: &HashSet<PathBuf>,
     state: &Mutex<FilterState>,
+    excluded: &[PathBuf],
 ) -> bool {
     if entry.depth() == 0 {
         return true;
@@ -315,6 +326,9 @@ fn keep_entry(
     let path = entry.path();
     let is_dir = entry.file_type().is_some_and(|t| t.is_dir());
     if is_dir && policy::skip_folder(path) {
+        return false;
+    }
+    if is_under(path, excluded) {
         return false;
     }
     let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
