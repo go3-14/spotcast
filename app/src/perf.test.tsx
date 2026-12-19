@@ -1,4 +1,4 @@
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
 import { App } from "./App";
 import type { Backend } from "./backend";
@@ -48,9 +48,6 @@ it("renders 200 files and 200 photos in one pass", async () => {
     photos: Array.from({ length: n }, (_, i) => file(i, true)),
   });
   const times: number[] = [];
-  for (const view of ["all", "files"]) {
-    void view;
-  }
   let t = performance.now();
   await act(async () => push?.(reply(200)));
   times.push(performance.now() - t);
@@ -58,6 +55,14 @@ it("renders 200 files and 200 photos in one pass", async () => {
   t = performance.now();
   await act(async () => push?.(reply(200)));
   times.push(performance.now() - t);
-  console.log(`PERF first reply (400 rows, 6+200 shown in All): ${times[0]!.toFixed(1)} ms, same reply again: ${times[1]!.toFixed(1)} ms`);
+  t = performance.now();
+  await act(async () => void fireEvent.keyDown(window, { key: "3", ctrlKey: true }));
+  const files = performance.now() - t;
+  t = performance.now();
+  await act(async () => void fireEvent.keyDown(window, { key: "4", ctrlKey: true }));
+  const photos = performance.now() - t;
+  console.log(
+    `PERF first reply, All view (6 files + 200 photos drawn): ${times[0]!.toFixed(1)} ms; same reply again: ${times[1]!.toFixed(1)} ms; Files view (200 rows): ${files.toFixed(1)} ms; Photos view (200 tiles): ${photos.toFixed(1)} ms`,
+  );
   expect(times[0]).toBeLessThan(2000);
 });
