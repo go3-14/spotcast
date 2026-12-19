@@ -325,7 +325,9 @@ fn parse(env: &Env, id: &str, path: &Path, text: &str) -> Option<Entry> {
     if !group.contains_key("Name") {
         return None;
     }
-    let exec = group.get("Exec").filter(|e| !e.is_empty())?.clone();
+    // The Exec value is a string, so its escapes are undone first. The quoting rules
+    // are then applied to the result, in `split_exec`.
+    let exec = unescape(group.get("Exec").filter(|e| !e.is_empty())?);
     if !shown_in_desktop(&group, &env.desktops) {
         return None;
     }
@@ -458,7 +460,8 @@ pub(crate) fn build_command(entry: &Entry) -> Result<LaunchCommand, AppError> {
             continue;
         }
         let expanded = expand_codes(&word, entry);
-        if !expanded.is_empty() {
+        // An empty word such as `""` is kept. A word that only had field codes is dropped.
+        if !expanded.is_empty() || word.is_empty() {
             argv.push(expanded.into());
         }
     }

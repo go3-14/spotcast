@@ -477,6 +477,60 @@ fn an_unterminated_quote_or_empty_command_is_an_error() {
 }
 
 #[test]
+fn exec_string_escapes_are_undone_before_the_quotes_are_read() {
+    // The file text `"echo \\$HOME"` is the string `"echo \$HOME"`, which is one argument
+    // `echo $HOME`.
+    let d = dirs();
+    write(
+        &d.system,
+        "escape.desktop",
+        "[Desktop Entry]\nType=Application\nName=E\nExec=sh -c \"echo \\\\$HOME\"\n",
+    );
+    let cmd = command_in(&env(&d), "escape.desktop").unwrap();
+    assert_eq!(
+        cmd.argv,
+        ["sh", "-c", "echo $HOME"]
+            .iter()
+            .map(OsString::from)
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn four_backslashes_in_the_file_give_one_backslash_in_the_argument() {
+    let d = dirs();
+    write(
+        &d.system,
+        "slash.desktop",
+        "[Desktop Entry]\nType=Application\nName=S\nExec=show \"a\\\\\\\\b\"\n",
+    );
+    let cmd = command_in(&env(&d), "slash.desktop").unwrap();
+    assert_eq!(
+        cmd.argv,
+        vec![OsString::from("show"), OsString::from(r"a\b")]
+    );
+}
+
+#[test]
+fn an_empty_quoted_argument_is_kept() {
+    let d = dirs();
+    write(
+        &d.system,
+        "empty.desktop",
+        "[Desktop Entry]\nType=Application\nName=M\nExec=tool \"\" %f end\n",
+    );
+    let cmd = command_in(&env(&d), "empty.desktop").unwrap();
+    assert_eq!(
+        cmd.argv,
+        vec![
+            OsString::from("tool"),
+            OsString::from(""),
+            OsString::from("end")
+        ]
+    );
+}
+
+#[test]
 fn field_codes_are_filled_or_dropped() {
     let d = dirs();
     write(
