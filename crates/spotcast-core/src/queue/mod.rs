@@ -1,6 +1,7 @@
 //! The background job queue. Work is kept in the `jobs` table, so a crash loses nothing.
 //! See "Jobs" in `docs/ENGINE.md`.
 
+mod speed;
 mod store;
 mod worker;
 
@@ -17,10 +18,13 @@ use crate::error::{Error, Result};
 use crate::files::FileEntry;
 use crate::jobs::JobKind;
 use crate::settings;
+use crate::user_settings::Battery;
+use speed::Meters;
 pub use worker::Worker;
 
 const PAUSED_KEY: &str = "indexing_paused";
-const POWER_CHECK_EVERY: Duration = Duration::from_secs(10);
+/// How often the power state is looked at again while work is held back by it.
+pub(super) const POWER_CHECK_EVERY: Duration = Duration::from_secs(10);
 
 /// A job that a handler is asked to do.
 #[derive(Debug, Clone)]
@@ -107,6 +111,25 @@ pub struct QueueStatus {
     pub on_battery: bool,
 }
 
+/// What the user's settings allow the worker to do. Kinds that are switched off stay queued
+/// and are not counted as work left.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Gates {
+    pub disabled: Vec<JobKind>,
+    pub battery: Battery,
+}
+
+/// Progress of one kind of job, for `status`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Progress {
+    /// Jobs that have finished a try since the engine started.
+    pub done: u64,
+    /// Queued or running now, not counting jobs that are blocked or switched off.
+    pub left: u64,
+    /// None until the speed is known, and while paused, held back or with nothing left.
+    pub seconds_left: Option<u64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FailedJob {
     pub file_id: i64,
@@ -163,6 +186,8 @@ pub struct Queue {
     signal: worker::Signal,
     /// When each kind last ran a batch. Used for the idle hooks.
     last_run: Mutex<HashMap<JobKind, Instant>>,
+    gates: Mutex<Gates>,
+    speeds: Mutex<Meters>,
 }
 
 impl Queue {
@@ -192,6 +217,8 @@ impl Queue {
             needs_recovery: AtomicBool::new(false),
             signal: worker::Signal::default(),
             last_run: Mutex::new(HashMap::new()),
+            gates: Mutex::new(Gates::default()),
+            speeds: Mutex::new(Meters::default()),
         };
         queue.recover()?;
         Ok(queue)
@@ -203,21 +230,46 @@ impl Queue {
         Ok(())
     }
 
-    /// Kinds whose handler is ready to run jobs.
+    /// Kinds whose handler is ready to run jobs and that are switched on.
     fn ready_kinds(&self) -> Vec<JobKind> {
+        let disabled = self.gates().disabled;
         self.handlers
             .iter()
-            .filter(|h| h.ready())
+            .filter(|h| h.ready() && !disabled.contains(&h.kind()))
             .map(|h| h.kind())
             .collect()
     }
 
+    /// Kinds whose jobs wait: the handler is not ready, or the kind is switched off.
     fn not_ready_kinds(&self) -> Vec<JobKind> {
+        let disabled = self.gates().disabled;
         self.handlers
             .iter()
-            .filter(|h| !h.ready())
+            .filter(|h| !h.ready() || disabled.contains(&h.kind()))
             .map(|h| h.kind())
             .collect()
+    }
+
+    fn gates(&self) -> Gates {
+        self.gates
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Sets which kinds may run and what happens on battery. Takes effect at once.
+    pub fn set_gates(&self, disabled: Vec<JobKind>, battery: Battery) {
+        *self.gates.lock().unwrap_or_else(PoisonError::into_inner) = Gates { disabled, battery };
+        self.wake();
+    }
+
+    /// True while the power is on battery and the setting is to pause then.
+    pub fn held_by_battery(&self) -> bool {
+        self.gates().battery == Battery::Pause && self.power.on_battery()
+    }
+
+    pub fn battery(&self) -> Battery {
+        self.gates().battery
     }
 
     fn handler(&self, kind: JobKind) -> Option<&Arc<dyn JobHandler>> {
@@ -231,7 +283,7 @@ impl Queue {
             self.recover()?;
             self.needs_recovery.store(false, Ordering::Release);
         }
-        if self.is_paused() {
+        if self.is_paused() || self.held_by_battery() {
             return Ok(Step::Paused);
         }
         let kinds = self.ready_kinds();
@@ -257,10 +309,24 @@ impl Queue {
                 return Err(e);
             }
         }
+        let took = started.elapsed();
+        let jobs = u64::try_from(batch.len()).unwrap_or(u64::MAX);
+        self.speeds
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .record(batch[0].kind, jobs, took);
         Ok(Step::Ran {
             jobs: batch.len(),
-            took: started.elapsed(),
+            took,
         })
+    }
+
+    /// Adds the time the worker rested after a batch, so the speed is the wall-clock one.
+    pub(super) fn add_rest(&self, rest: Duration) {
+        self.speeds
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .add_rest(rest);
     }
 
     fn note_run(&self, kind: JobKind) {
@@ -393,6 +459,28 @@ impl Queue {
         status.paused = self.is_paused();
         status.on_battery = self.power.on_battery();
         Ok(status)
+    }
+
+    /// Progress of one kind of job. The time left comes from the speed measured so far.
+    pub fn progress(&self, kind: JobKind) -> Result<Progress> {
+        let runnable = self.ready_kinds().contains(&kind);
+        let left = if runnable {
+            store::left(&self.db.reader()?, kind)?
+        } else {
+            0
+        };
+        let speeds = self.speeds.lock().unwrap_or_else(PoisonError::into_inner);
+        let held = self.is_paused() || self.held_by_battery();
+        let seconds_left = if !runnable || held {
+            None
+        } else {
+            speeds.seconds_for(kind, left)
+        };
+        Ok(Progress {
+            done: speeds.finished(kind),
+            left,
+            seconds_left,
+        })
     }
 
     pub fn failures(&self, limit: usize) -> Result<Vec<FailedJob>> {

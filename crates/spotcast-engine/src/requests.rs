@@ -13,9 +13,12 @@ use spotcast_proto::{
 };
 
 use crate::photos::MODEL_KEY;
+use crate::preview;
+use crate::progress;
 use crate::ranking::Usages;
 use crate::resolve;
 use crate::search::{now_seconds, photo_item};
+use crate::settings_api;
 use crate::shared::Shared;
 use crate::similar;
 
@@ -71,6 +74,13 @@ pub(crate) fn handle(shared: &Shared, body: Body) -> Reply {
         }),
         Body::Similar { path, limit } => similar(shared, &path, limit),
         Body::Resolve { file_id, path } => resolve::resolve(&shared.db, file_id, &path),
+        Body::Thumbnail { file_id, path } => preview::thumbnail(shared, file_id, &path),
+        Body::Preview {
+            file_id,
+            path,
+            line,
+            max_px,
+        } => preview::preview(shared, file_id, &path, line, max_px),
         Body::Status => status(shared),
         Body::Folders => Ok(ReplyBody::Folders {
             folders: folders::list(&shared.db.reader()?)?
@@ -80,6 +90,21 @@ pub(crate) fn handle(shared: &Shared, body: Body) -> Reply {
         }),
         Body::AddFolder { path } => add_folder(shared, &path),
         Body::RemoveFolder { path } => remove_folder(shared, &path),
+        Body::Settings => settings_api::read(shared),
+        Body::ChangeSettings {
+            contents,
+            photos,
+            battery,
+            excluded,
+        } => settings_api::change(
+            shared,
+            spotcast_core::user_settings::Change {
+                contents,
+                photos,
+                battery,
+                excluded,
+            },
+        ),
         Body::Rescan { accept_empty } => rescan(shared, accept_empty.as_deref()),
         Body::Pause => {
             shared.queue.pause()?;
@@ -172,6 +197,7 @@ fn find_folder(shared: &Shared, path: &str) -> Result<Folder, ApiError> {
 fn remove_folder(shared: &Shared, path: &str) -> Reply {
     let folder = find_folder(shared, path)?;
     remove_folder_row(&shared.db, shared.sink.as_ref(), &shared.usages, folder.id)?;
+    settings_api::forget_under(shared, &folder.path)?;
     shared.folders_changed();
     Ok(done())
 }
@@ -323,7 +349,12 @@ fn status(shared: &Shared) -> Reply {
     problems.extend(watch.problem);
     let photos = PhotoStatus {
         indexed: spotcast_core::photos::count(&conn, MODEL_KEY)?,
-        waiting: queue.waiting_images,
+        // Photos switched off are not work that is left.
+        waiting: if progress::photos_on(shared) {
+            queue.waiting_images
+        } else {
+            0
+        },
         model: if shared.photo_models.installed() {
             "ready"
         } else {
@@ -354,6 +385,7 @@ fn status(shared: &Shared) -> Reply {
         unwatched: watch.unwatched,
         photos,
         problems,
+        progress: progress::progress(shared)?,
     }))
 }
 

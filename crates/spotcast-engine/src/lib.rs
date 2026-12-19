@@ -8,11 +8,14 @@ mod merge;
 pub mod photo_index;
 mod photo_query;
 pub mod photos;
+mod preview;
+mod progress;
 pub mod query_model;
 mod ranking;
 mod requests;
 mod resolve;
 mod search;
+mod settings_api;
 mod shared;
 mod similar;
 

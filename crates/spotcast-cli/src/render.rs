@@ -2,7 +2,10 @@
 
 use std::path::{MAIN_SEPARATOR, Path};
 
-use spotcast_proto::{AppItem, FailureInfo, FolderInfo, Part, PhotoStatus, ResultItem, StatusInfo};
+use spotcast_proto::{
+    AppItem, FailureInfo, FolderInfo, KindProgress, Part, PhotoStatus, ResultItem, SettingsInfo,
+    StatusInfo,
+};
 
 use crate::photos::escape_control;
 
@@ -163,13 +166,58 @@ fn count(n: u64, one: &str, many: &str) -> String {
     format!("{} {}", number(n), if n == 1 { one } else { many })
 }
 
+/// The settings, one per line, in plain words.
+pub fn settings_lines(settings: &SettingsInfo, home: Option<&Path>) -> Vec<String> {
+    let on_off = |on: bool| if on { "on" } else { "off" };
+    let battery = match settings.battery.as_str() {
+        "pause" => "no indexing at all",
+        "normal" => "full speed, no rests",
+        _ => "slow, resting three times as long as the work",
+    };
+    let mut lines = vec![
+        format!("Reading the text of files: {}", on_off(settings.contents)),
+        format!("Indexing photos: {}", on_off(settings.photos)),
+        format!("On battery: {battery}"),
+    ];
+    if settings.excluded.is_empty() {
+        lines.push("Left out: nothing".to_string());
+    } else {
+        lines.push("Left out:".to_string());
+        lines.extend(
+            settings
+                .excluded
+                .iter()
+                .map(|path| format!("  {}", folder_line_for(path, home))),
+        );
+    }
+    lines
+}
+
+/// How long is left, in words, such as "about 4 minutes left".
+pub fn time_left(seconds: u64) -> String {
+    if seconds < 60 {
+        return "less than a minute left".to_string();
+    }
+    let (n, unit) = if seconds < 3600 {
+        ((seconds + 30) / 60, "minute")
+    } else {
+        ((seconds + 1800) / 3600, "hour")
+    };
+    let plural = if n == 1 { "" } else { "s" };
+    format!("about {n} {unit}{plural} left")
+}
+
 /// One line about photos, while some are waiting.
-fn photo_line(photos: &PhotoStatus) -> Option<String> {
+fn photo_line(photos: &PhotoStatus, progress: &KindProgress) -> Option<String> {
     if photos.waiting == 0 {
         None
     } else if photos.model == "ready" {
+        let time = progress
+            .seconds_left
+            .map(|s| format!(", {}", time_left(s)))
+            .unwrap_or_default();
         Some(format!(
-            "Photos: {} ready, {} left",
+            "Photos: {} ready, {} left{time}",
             number(photos.indexed),
             number(photos.waiting)
         ))
@@ -185,12 +233,18 @@ fn photo_line(photos: &PhotoStatus) -> Option<String> {
 pub fn status_lines(status: &StatusInfo) -> Vec<String> {
     let left = status.waiting + status.retrying + status.running;
     let mut lines = Vec::new();
+    let text_time = status
+        .progress
+        .text
+        .seconds_left
+        .map(|s| format!(", {}", time_left(s)))
+        .unwrap_or_default();
     lines.push(if status.folders == 0 {
         "No folders yet. Add one with `spotcast folders add <path>`.".to_string()
     } else if status.paused {
         format!("Paused: {} left to read", count(left, "file", "files"))
     } else if left > 0 {
-        format!("Indexing: {} left", count(left, "file", "files"))
+        format!("Indexing: {} left{text_time}", count(left, "file", "files"))
     } else if status.scanning {
         format!(
             "Scanning: {} found so far",
@@ -203,7 +257,7 @@ pub fn status_lines(status: &StatusInfo) -> Vec<String> {
             count(status.folders, "folder", "folders")
         )
     });
-    if let Some(line) = photo_line(&status.photos) {
+    if let Some(line) = photo_line(&status.photos, &status.progress.photos) {
         lines.push(line);
     }
     if status.on_battery && left > 0 && !status.paused {
@@ -224,7 +278,7 @@ pub fn status_lines(status: &StatusInfo) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use spotcast_proto::Reason;
+    use spotcast_proto::{ProgressInfo, Reason};
 
     fn item() -> ResultItem {
         ResultItem {
@@ -365,7 +419,48 @@ mod tests {
                 model: "ready".into(),
             },
             problems: vec![],
+            progress: ProgressInfo::default(),
         }
+    }
+
+    #[test]
+    fn time_left_is_said_in_words() {
+        assert_eq!(time_left(30), "less than a minute left");
+        assert_eq!(time_left(60), "about 1 minute left");
+        assert_eq!(time_left(240), "about 4 minutes left");
+        assert_eq!(time_left(7200), "about 2 hours left");
+    }
+
+    #[test]
+    fn the_settings_say_what_is_on_and_what_is_left_out() {
+        let settings = SettingsInfo {
+            contents: false,
+            photos: true,
+            battery: "pause".into(),
+            excluded: vec!["/data/docs/private".into()],
+        };
+        let lines = settings_lines(&settings, None);
+        assert_eq!(lines[0], "Reading the text of files: off");
+        assert_eq!(lines[1], "Indexing photos: on");
+        assert!(lines[2].contains("no indexing"));
+        assert_eq!(lines[3], "Left out:");
+        assert!(lines[4].contains("/data/docs/private"));
+    }
+
+    #[test]
+    fn the_time_left_is_shown_only_when_known() {
+        let mut known = status();
+        known.waiting = 500;
+        known.progress.text = KindProgress {
+            done: 100,
+            left: 500,
+            seconds_left: Some(240),
+        };
+        let lines = status_lines(&known);
+        assert!(lines[0].ends_with(", about 4 minutes left"), "{lines:?}");
+        known.progress.text.seconds_left = None;
+        let lines = status_lines(&known);
+        assert!(!lines[0].contains("left,"), "{lines:?}");
     }
 
     #[test]

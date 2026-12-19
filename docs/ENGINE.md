@@ -48,6 +48,7 @@ Notes:
 ## Scanning
 
 - Chosen folders are stored as absolute real paths. A folder inside, or containing, one already chosen is refused with a clear message.
+- Excluded folders are kept in the settings. They lie strictly inside a chosen folder and are compared by whole path components, so `/a/bc` is not excluded by `/a/b`. A folder that does not exist yet may be excluded. The scanner and the watcher both skip them. Changing the list scans every chosen folder at once, so entries under a newly excluded folder go, and a folder brought back comes back. A folder whose only contents are excluded is not empty, so it is never marked emptied.
 - `.gitignore` files are respected inside git repositories, but files above the chosen folder are never consulted.
 - Symlinks are not followed. Other mounted drives are not entered; they can be added as their own folder.
 - Hidden files and folders are skipped. So are dependency, cache and SDK folders, recognised by name or by a marker such as `CACHEDIR.TAG` or `pyvenv.cfg`.
@@ -73,8 +74,9 @@ A partial scan uses the same walk, limited to the folders that changed, so both 
 - A job that has been tried before is claimed alone, so it cannot take others down with it.
 - Finishing saves the results and deletes the job in one transaction, only if the generation is unchanged. Otherwise the file changed during the work, so the results are dropped and the newer job runs.
 - A temporary error is retried after 10 seconds, 1 minute, then 10 minutes. A permanent error, or a fourth failure, marks the job failed. It is tried again when the file changes.
-- Pausing survives a restart. On battery, the worker rests for three times as long as it works.
-- A job whose kind is not ready, such as a photo job without its model, stays queued. It is counted as blocked, not as waiting, and nothing wakes up for it.
+- Pausing survives a restart. On battery, the worker rests for three times as long as it works. The battery setting changes that: `pause` claims no work on battery, and `normal` does not rest. The power is looked at again every 10 seconds while work is held back, since no event comes when it changes.
+- A job whose kind is not ready, such as a photo job without its model, stays queued. It is counted as blocked, not as waiting, and nothing wakes up for it. The same holds for a kind switched off in the settings (`contents` for text, `photos` for photos). Switched-off work is never counted as left or as a problem.
+- Progress is `done` (jobs that finished a try since start) and `left` (queued or running). The time left is measured: the worker keeps finished jobs per kind, with the wall-clock time they took including any rest on battery, for the last 5 minutes of work or 500 jobs. Idle time is never recorded. There is no estimate until 20 jobs of the kind have finished since start, and none while paused, held by the battery setting, blocked, or with nothing left. Photos add the text time left, when that is known.
 - A handler that holds memory is asked to free it when the queue is idle or paused. Once it has nothing to free, it is not asked again.
 
 ## Photos
@@ -141,8 +143,22 @@ Photos can be found by a description. The photo model turns a picture into a vec
 
 One JSON object per line over a local socket that only the current user can open.
 
+- `settings` replies `settings` with the settings. `change_settings` takes any of `contents`, `photos`, `battery` and `excluded` (the whole new list), changes only those, and replies `settings` with the result. A bad battery value, a relative or `..` path, a path outside the chosen folders, or a chosen folder itself replies `invalid`, and nothing changes.
+- `status` has `progress` with `text` and `photos`, each with `done`, `left` and `seconds_left` (left out when not known). An engine that does not send it still parses.
 - `search` takes `apps` (default false, left out when false). When true, `results` carries `apps`, left out when empty.
 - `used` with `kind` `app` (key: an app id) or `file` (key: an indexed path) records an open and replies `done`. An unknown key replies `not_found`, and an unknown kind `invalid`.
 - `warm_up` also starts a background reload of the applications. A lock file ensures one engine at a time. Whoever holds the lock may safely replace a leftover socket. A malformed message gets an error reply and the connection stays open.
 
 `resolve` (file id and path) checks a result before an action such as open or reveal runs on it. The engine answers with the file's id, path, kind and `exists` only if the database has a file with that id stored at exactly that path, inside a chosen folder. Any other pair gets `not_found`: a path outside the chosen folders, a path with `..`, a removed folder, or an id that belongs to another path. Stored paths are compared exactly and no links are followed. `exists` is checked without following links, so a missing file is still answered, and the launcher can say so. Chosen folders are kept apart from files, so they never appear as results and cannot be resolved.
+
+`thumbnail` (file id and path, same check as `resolve`) replies with the stored thumbnail as a base64 JPEG, or `not_found` if the photo has none.
+
+`preview` (file id, path, optional `line` and `max_px`) replies with what the preview pane shows, as `preview`. Its `content` is one of:
+
+- `text`: from the stored sections, never from disk. At most 16 KiB, cut on a character boundary, with `first_line` (1-based) and `truncated`. With `line`, the text starts at most 5 lines before it, and later if the line would not fit in 16 KiB. Lines are counted as search counts them, so a `line` from a search result fits. Text of a file whose text job is waiting or running says the text has not been read yet. Only text, markdown and code files have text.
+- `image`: a photo decoded from disk with its EXIF rotation, longer side at most `max_px` (default 800, from 64 to 1600, otherwise `invalid`), never enlarged, as a base64 JPEG. `width` and `height` are the original's, after rotation. Only the photo rules apply: picture formats read by contents, and no file whose contents may not be read. The file is read only if it is still a regular file, not a link that replaced it. At most two photos are decoded at once in the engine; others wait. If the photo cannot be shown, its stored thumbnail is used, at its stored size.
+- `none` with a `reason` sentence: no preview for this kind of file, contents never read, no longer on disk, or cannot be shown.
+
+`exists` says whether the file is on disk, as for `resolve`. `size` and `modified` are what the index knows.
+
+Connections: a connection answers its requests one after another. A photo decode, or a long `preview`, delays the later requests on the same connection, including searches. Other connections are not affected. The launcher should therefore open a separate connection for previews and thumbnails.
