@@ -138,13 +138,16 @@ the main keys for the selected kind.
 - Once accepted, an open or reveal hides the launcher. If the action then fails, the launcher is
   shown again with the error in the line above the footer. Opening waits up to 1.5 seconds for
   `xdg-open`, so a failure can come that late.
+- A held key does its thing once: repeated Enter, Ctrl+Enter, Ctrl+K and Ctrl+Shift+C are
+  ignored. The same action on the same item is not started again while the first waits for the
+  program. A show clears those waits and the menu, and closes any open menu.
 - Opening records a use of the file (`used`), as the ranking needs. Showing in a folder and
   copying do not.
 - An app is started by its id only. An id with a folder in it, or without the `.desktop` ending,
   is refused before the application list is read. The command is the entry's own `Exec`, run
   without a shell. Entries with `Terminal=true` run through `xdg-terminal-exec` if it is on the
-  search path, otherwise through `$TERMINAL`, foot, alacritty, ghostty, kitty, konsole,
-  gnome-terminal or xterm. The working folder is the entry's, otherwise the home folder.
+  search path, otherwise through `$TERMINAL` (an executable name or path; a known terminal gets its own
+  argument, others `-e`), then foot, alacritty, ghostty, kitty, konsole, gnome-terminal or xterm. The working folder is the entry's, otherwise the home folder.
 - The program's own environment changes (variables WebKit or Tauri set when the launcher starts,
   such as `GST_PLUGIN_PATH`) are undone for the started program only. Variables the user set are
   passed on unchanged.
