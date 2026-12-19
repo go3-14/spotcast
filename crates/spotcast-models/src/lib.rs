@@ -25,7 +25,9 @@ pub use error::{Error, Result};
 pub use image;
 pub use image::RgbImage;
 pub use preprocess::{INPUT_SIZE, preprocess_image};
-pub use store::{ImageFiles, ModelStore, Phase, Progress, TextFiles};
+pub use store::{
+    ImageFiles, ModelStore, Phase, Progress, TextFiles, image_model_bytes, text_model_bytes,
+};
 
 /// The two photo-search models under comparison.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

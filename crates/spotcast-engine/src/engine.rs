@@ -82,7 +82,7 @@ impl Engine {
             db.clone(),
             names.clone() as Arc<dyn ChangeSink>,
         ));
-        let photo_handler = PhotoHandler::new(db.clone(), models, photos::UNLOAD_AFTER);
+        let photo_handler = PhotoHandler::new(db.clone(), models.clone(), photos::UNLOAD_AFTER);
         let queue = Arc::new(Queue::new(
             db.clone(),
             vec![Arc::new(TextHandler), Arc::new(photo_handler)],
@@ -97,6 +97,7 @@ impl Engine {
             names,
             scanner,
             queue,
+            photo_models: models,
             watcher: Mutex::new(watcher),
             watch_problem,
             on_scan,

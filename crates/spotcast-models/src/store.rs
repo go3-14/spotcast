@@ -9,6 +9,16 @@ use crate::catalog::{self, RemoteFile};
 use crate::error::{Error, Result};
 use crate::{PhotoModel, Precision};
 
+/// Bytes of the picture model file, as downloaded.
+pub fn image_model_bytes(model: PhotoModel, precision: Precision) -> u64 {
+    catalog::image_file(model, precision).size
+}
+
+/// Bytes of the text model file and its tokenizer, as downloaded.
+pub fn text_model_bytes(model: PhotoModel, precision: Precision) -> u64 {
+    catalog::text_file(model, precision).size + catalog::tokenizer_file(model).size
+}
+
 /// What a download callback is told.
 #[derive(Debug, Clone)]
 pub struct Progress {

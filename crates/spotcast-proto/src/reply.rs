@@ -152,8 +152,19 @@ pub struct StatusInfo {
     /// Folders the engine receives change events for, and folders it does not.
     pub watched: u64,
     pub unwatched: u64,
+    pub photos: PhotoStatus,
     /// Plain sentences about things the user may want to fix.
     pub problems: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PhotoStatus {
+    /// Photos with a vector for the current model.
+    pub indexed: u64,
+    /// Photo jobs queued, including ones waiting for the model.
+    pub waiting: u64,
+    /// "ready" when the model's files are on disk, else "missing".
+    pub model: String,
 }
 
 #[cfg(test)]
@@ -229,9 +240,14 @@ mod tests {
                 scanning: false,
                 watched: 40,
                 unwatched: 0,
+                photos: PhotoStatus {
+                    indexed: 120,
+                    waiting: 492,
+                    model: "ready".into(),
+                },
                 problems: vec!["The folder /mnt/usb cannot be read right now.".into()],
             }),
-            r#"{"id":4,"type":"status","version":"0.1.0","files":98112,"folders":2,"waiting":1204,"retrying":1,"running":0,"failed":3,"paused":false,"on_battery":false,"scanning":false,"watched":40,"unwatched":0,"problems":["The folder /mnt/usb cannot be read right now."]}"#,
+            r#"{"id":4,"type":"status","version":"0.1.0","files":98112,"folders":2,"waiting":1204,"retrying":1,"running":0,"failed":3,"paused":false,"on_battery":false,"scanning":false,"watched":40,"unwatched":0,"photos":{"indexed":120,"waiting":492,"model":"ready"},"problems":["The folder /mnt/usb cannot be read right now."]}"#,
         );
         check(
             5,

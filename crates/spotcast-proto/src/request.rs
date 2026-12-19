@@ -41,6 +41,8 @@ pub enum Body {
         #[serde(default = "default_limit")]
         limit: u32,
     },
+    /// Looks again for the photo model's files, and starts photo jobs if they are there.
+    CheckModels,
     Shutdown,
 }
 
@@ -112,6 +114,7 @@ mod tests {
             },
         );
         roundtrip(r#"{"id":7,"type":"status"}"#, Body::Status);
+        roundtrip(r#"{"id":7,"type":"check_models"}"#, Body::CheckModels);
         roundtrip(r#"{"id":7,"type":"folders"}"#, Body::Folders);
         roundtrip(
             r#"{"id":7,"type":"add_folder","path":"/data/docs"}"#,

@@ -8,9 +8,11 @@ use spotcast_core::names::NameIndex;
 use spotcast_core::scan::{ScanOptions, ScanOutcome};
 use spotcast_core::{ChangeSink, Database, Error, FileChange};
 use spotcast_proto::{
-    Body, FailureInfo, FolderInfo, MAX_FAILURES_LIMIT, PROTOCOL, ReplyBody, StatusInfo, error_code,
+    Body, FailureInfo, FolderInfo, MAX_FAILURES_LIMIT, PROTOCOL, PhotoStatus, ReplyBody,
+    StatusInfo, error_code,
 };
 
+use crate::photos::MODEL_KEY;
 use crate::shared::Shared;
 
 pub(crate) struct ApiError {
@@ -84,6 +86,10 @@ pub(crate) fn handle(shared: &Shared, body: Body) -> Reply {
             count: Some(shared.queue.retry_failed()?),
         }),
         Body::Failures { limit } => failures(shared, limit),
+        Body::CheckModels => {
+            shared.queue.wake();
+            Ok(done())
+        }
         // The connection sends the reply, then asks the engine to stop.
         Body::Shutdown => Ok(done()),
         // Handled by the connection, which owns the searches.
@@ -233,6 +239,16 @@ fn status(shared: &Shared) -> Reply {
         shared.has_watcher() && chosen.iter().any(|f| f.state == FolderState::New);
     let mut problems = folder_problems(&chosen);
     problems.extend(watch.problem);
+    let photos = PhotoStatus {
+        indexed: spotcast_core::photos::count(&conn, MODEL_KEY)?,
+        waiting: queue.waiting_images,
+        model: if shared.photo_models.installed() {
+            "ready"
+        } else {
+            "missing"
+        }
+        .to_string(),
+    };
     if queue.failed > 0 {
         problems.push(failed_problem(queue.failed));
     }
@@ -249,15 +265,16 @@ fn status(shared: &Shared) -> Reply {
         scanning: watch.scanning || first_scan_pending,
         watched: watch.watched,
         unwatched: watch.unwatched,
+        photos,
         problems,
     }))
 }
 
 fn failed_problem(failed: u64) -> String {
     let what = if failed == 1 {
-        "1 file could not be read for its text".to_string()
+        "1 file could not be read".to_string()
     } else {
-        format!("{failed} files could not be read for their text")
+        format!("{failed} files could not be read")
     };
     format!("{what}. Run `spotcast failures` to see them.")
 }
@@ -347,8 +364,8 @@ mod tests {
 
     #[test]
     fn the_failed_files_sentence_has_a_singular() {
-        assert!(failed_problem(1).starts_with("1 file could not be read for its text."));
-        assert!(failed_problem(2).starts_with("2 files could not be read for their text."));
+        assert!(failed_problem(1).starts_with("1 file could not be read."));
+        assert!(failed_problem(2).starts_with("2 files could not be read."));
     }
 
     #[test]
