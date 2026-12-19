@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::preview::Preview;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Reply {
     pub id: u64,
@@ -34,6 +36,14 @@ pub enum ReplyBody {
     /// The indexed file asked for by `resolve`.
     File {
         file: FileRef,
+    },
+    /// The stored thumbnail of a photo, as a base64 JPEG.
+    Thumbnail {
+        jpeg: String,
+    },
+    /// What to show for an indexed file.
+    Preview {
+        preview: Preview,
     },
     Status(StatusInfo),
     /// The settings, as they are after a change.

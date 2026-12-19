@@ -13,6 +13,7 @@ use spotcast_proto::{
 };
 
 use crate::photos::MODEL_KEY;
+use crate::preview;
 use crate::progress;
 use crate::ranking::Usages;
 use crate::resolve;
@@ -73,6 +74,13 @@ pub(crate) fn handle(shared: &Shared, body: Body) -> Reply {
         }),
         Body::Similar { path, limit } => similar(shared, &path, limit),
         Body::Resolve { file_id, path } => resolve::resolve(&shared.db, file_id, &path),
+        Body::Thumbnail { file_id, path } => preview::thumbnail(shared, file_id, &path),
+        Body::Preview {
+            file_id,
+            path,
+            line,
+            max_px,
+        } => preview::preview(shared, file_id, &path, line, max_px),
         Body::Status => status(shared),
         Body::Folders => Ok(ReplyBody::Folders {
             folders: folders::list(&shared.db.reader()?)?

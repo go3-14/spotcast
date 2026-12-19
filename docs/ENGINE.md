@@ -150,3 +150,15 @@ One JSON object per line over a local socket that only the current user can open
 - `warm_up` also starts a background reload of the applications. A lock file ensures one engine at a time. Whoever holds the lock may safely replace a leftover socket. A malformed message gets an error reply and the connection stays open.
 
 `resolve` (file id and path) checks a result before an action such as open or reveal runs on it. The engine answers with the file's id, path, kind and `exists` only if the database has a file with that id stored at exactly that path, inside a chosen folder. Any other pair gets `not_found`: a path outside the chosen folders, a path with `..`, a removed folder, or an id that belongs to another path. Stored paths are compared exactly and no links are followed. `exists` is checked without following links, so a missing file is still answered, and the launcher can say so. Chosen folders are kept apart from files, so they never appear as results and cannot be resolved.
+
+`thumbnail` (file id and path, same check as `resolve`) replies with the stored thumbnail as a base64 JPEG, or `not_found` if the photo has none.
+
+`preview` (file id, path, optional `line` and `max_px`) replies with what the preview pane shows, as `preview`. Its `content` is one of:
+
+- `text`: from the stored sections, never from disk. At most 16 KiB, cut on a character boundary, with `first_line` (1-based) and `truncated`. With `line`, the text starts at most 5 lines before it, and later if the line would not fit in 16 KiB. Lines are counted as search counts them, so a `line` from a search result fits. Text of a file whose text job is waiting or running says the text has not been read yet. Only text, markdown and code files have text.
+- `image`: a photo decoded from disk with its EXIF rotation, longer side at most `max_px` (default 800, from 64 to 1600, otherwise `invalid`), never enlarged, as a base64 JPEG. `width` and `height` are the original's, after rotation. Only the photo rules apply: picture formats read by contents, and no file whose contents may not be read. The file is read only if it is still a regular file, not a link that replaced it. At most two photos are decoded at once in the engine; others wait. If the photo cannot be shown, its stored thumbnail is used, at its stored size.
+- `none` with a `reason` sentence: no preview for this kind of file, contents never read, no longer on disk, or cannot be shown.
+
+`exists` says whether the file is on disk, as for `resolve`. `size` and `modified` are what the index knows.
+
+Connections: a connection answers its requests one after another. A photo decode, or a long `preview`, delays the later requests on the same connection, including searches. Other connections are not affected. The launcher should therefore open a separate connection for previews and thumbnails.
