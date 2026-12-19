@@ -112,6 +112,24 @@ fn prune(conn: &Connection, kind: Kind, now: i64) -> Result<()> {
     Ok(())
 }
 
+/// Deletes the usage of files whose path is no longer in the index, such as the files of a
+/// folder the user removed. Returns the paths that were deleted. Call it in the same
+/// transaction as the removal, so no usage is left for a file that is gone.
+pub fn forget_missing_files(conn: &Connection) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT key FROM usage WHERE kind = 'file' AND key NOT IN (SELECT path FROM files)",
+    )?;
+    let keys = stmt
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<Vec<String>>>()?;
+    drop(stmt);
+    conn.execute(
+        "DELETE FROM usage WHERE kind = 'file' AND key NOT IN (SELECT path FROM files)",
+        [],
+    )?;
+    Ok(keys)
+}
+
 /// Every stored usage of `kind`, by key.
 pub fn load(conn: &Connection, kind: Kind) -> Result<HashMap<String, Usage>> {
     let mut stmt = conn.prepare_cached("SELECT key, score, used_at FROM usage WHERE kind = ?1")?;

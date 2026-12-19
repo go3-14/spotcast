@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 
 use spotcast_core::folders::{self, Folder, FolderState};
 use spotcast_core::scan::{ScanOptions, ScanOutcome};
-use spotcast_core::usage::Kind;
+use spotcast_core::usage::{self, Kind};
 use spotcast_core::{ChangeSink, Database, Error, FileChange};
 use spotcast_proto::{
     Body, FailureInfo, FolderInfo, MAX_FAILURES_LIMIT, MAX_SEARCH_LIMIT, PROTOCOL, PhotoStatus,
@@ -13,6 +13,7 @@ use spotcast_proto::{
 };
 
 use crate::photos::MODEL_KEY;
+use crate::ranking::Usages;
 use crate::search::{now_seconds, photo_item};
 use crate::shared::Shared;
 use crate::similar;
@@ -168,19 +169,33 @@ fn find_folder(shared: &Shared, path: &str) -> Result<Folder, ApiError> {
 
 fn remove_folder(shared: &Shared, path: &str) -> Reply {
     let folder = find_folder(shared, path)?;
-    remove_folder_row(&shared.db, shared.sink.as_ref(), folder.id)?;
+    remove_folder_row(&shared.db, shared.sink.as_ref(), &shared.usages, folder.id)?;
     shared.folders_changed();
     Ok(done())
 }
 
 /// Removes the folder and tells the in-memory copies in the same locked step, so a scan that
 /// is still running cannot add entries between the two.
-fn remove_folder_row(db: &Database, sink: &dyn ChangeSink, id: i64) -> Result<(), Error> {
+///
+/// The usage of the files that are gone is deleted too, so that a folder added again does
+/// not rank its files by what the user opened before.
+fn remove_folder_row(
+    db: &Database,
+    sink: &dyn ChangeSink,
+    usages: &Usages,
+    id: i64,
+) -> Result<(), Error> {
     db.write_then(
-        |tx| folders::remove(tx, id),
-        |ids| {
-            let changes: Vec<FileChange> = ids.iter().map(|&id| FileChange::Removed(id)).collect();
+        |tx| {
+            let file_ids = folders::remove(tx, id)?;
+            let forgotten = usage::forget_missing_files(tx)?;
+            Ok((file_ids, forgotten))
+        },
+        |(file_ids, forgotten)| {
+            let changes: Vec<FileChange> =
+                file_ids.iter().map(|&id| FileChange::Removed(id)).collect();
             sink.apply(&changes);
+            usages.forget_files(forgotten);
         },
     )?;
     Ok(())

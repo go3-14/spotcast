@@ -34,6 +34,19 @@ impl Usages {
             .clone()
     }
 
+    /// Drops the usage of files that were removed from the index. Call it after the
+    /// database has deleted their rows.
+    pub(crate) fn forget_files(&self, paths: &[String]) {
+        if paths.is_empty() {
+            return;
+        }
+        let mut guard = self.maps.write().unwrap_or_else(PoisonError::into_inner);
+        let maps = Arc::make_mut(&mut *guard);
+        for path in paths {
+            maps.files.remove(path);
+        }
+    }
+
     /// Writes one open to the database and to memory. `now` is unix seconds.
     pub(crate) fn record(&self, db: &Database, kind: Kind, key: &str, now: i64) -> Result<()> {
         let usage = db.write(|tx| usage::record(tx, kind, key, now))?;

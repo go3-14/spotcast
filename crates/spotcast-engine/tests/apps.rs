@@ -249,6 +249,59 @@ fn an_opened_file_ranks_first_among_names_of_the_same_tier() {
 }
 
 #[test]
+fn usage_of_files_in_a_removed_folder_is_forgotten() {
+    let home = Home::new();
+    let docs = home.docs();
+    std::fs::write(docs.join("report-a.txt"), "x").unwrap();
+    std::fs::write(docs.join("report-b.txt"), "x").unwrap();
+    let (_list, source) = live(Vec::new());
+    let engine = start(&home, source.clone());
+    let mut client = Client::connect(&home.socket());
+    client.add_folder(&docs);
+    client.wait_indexed(2);
+    let opened = docs.join("report-b.txt");
+    client.ok(Body::Used {
+        kind: "file".into(),
+        key: opened.to_string_lossy().into_owned(),
+    });
+    assert_eq!(
+        client.search_names("report"),
+        ["report-b.txt", "report-a.txt"]
+    );
+
+    // The user takes the folder out. Its files are gone, and so is the usage of them.
+    client.ok(Body::RemoveFolder {
+        path: docs.to_string_lossy().into_owned(),
+    });
+    wait_until("the files are gone", WAIT, || {
+        client.search_names("report").is_empty()
+    });
+    // Adding the folder again, in the same engine, the names are in alphabetical order.
+    client.add_folder(&docs);
+    client.wait_indexed(2);
+    wait_until("both names are found again", WAIT, || {
+        client.search_names("report").len() == 2
+    });
+    assert_eq!(
+        client.search_names("report"),
+        ["report-a.txt", "report-b.txt"]
+    );
+    engine.stop();
+
+    // A restart loads the usage from the database, which must not have the row either.
+    let engine = start(&home, source);
+    let mut client = Client::connect(&home.socket());
+    wait_until("both names are found after a restart", WAIT, || {
+        client.search_names("report").len() == 2
+    });
+    assert_eq!(
+        client.search_names("report"),
+        ["report-a.txt", "report-b.txt"]
+    );
+    engine.stop();
+}
+
+#[test]
 fn a_search_without_apps_gets_exactly_the_old_reply() {
     let home = Home::new();
     let (_list, source) = live(vec![app("fire.desktop", "Fire")]);
