@@ -122,7 +122,7 @@ export type Action =
   | { type: "slow"; generation: number }
   | { type: "view"; view: View }
   | { type: "select"; key: string }
-  | { type: "move"; motion: Motion; page: number }
+  | { type: "move"; motion: Motion; page: number; columns: number }
   | { type: "enter" }
   | { type: "activated" }
   | { type: "hide" };
@@ -244,8 +244,18 @@ function firstKey(state: Pick<State, "sections" | "view">): string | null {
   return visibleItems(state)[0]?.key ?? null;
 }
 
-/** The index to select after `motion`, in the visible rows (photos last, in a grid). */
-export function moveIndex(items: readonly Item[], current: number, motion: Motion, page: number): number {
+/**
+ * The index to select after `motion`, in the visible rows (photos last, in a grid).
+ * `columns` is the number of tiles in a row of the grid on screen, which depends on whether
+ * the preview pane is open; keys must move the way the layout is drawn.
+ */
+export function moveIndex(
+  items: readonly Item[],
+  current: number,
+  motion: Motion,
+  page: number,
+  columns: number,
+): number {
   if (items.length === 0) return -1;
   const last = items.length - 1;
   if (current < 0) return motion === "end" ? last : 0;
@@ -266,17 +276,17 @@ export function moveIndex(items: readonly Item[], current: number, motion: Motio
       return inGrid ? clamp(current + 1) : current;
     case "down":
       if (!inGrid) return clamp(current + 1);
-      if (p + GRID_COLUMNS < photos) return current + GRID_COLUMNS;
+      if (p + columns < photos) return current + columns;
       // Below a shorter last row: its end.
-      return Math.floor(p / GRID_COLUMNS) < Math.floor((photos - 1) / GRID_COLUMNS) ? last : current;
+      return Math.floor(p / columns) < Math.floor((photos - 1) / columns) ? last : current;
     case "up":
       if (!inGrid) return clamp(current - 1);
-      if (p >= GRID_COLUMNS) return current - GRID_COLUMNS;
+      if (p >= columns) return current - columns;
       return lists > 0 ? lists - 1 : current;
     case "pageDown":
-      return clamp(current + (inGrid ? 2 * GRID_COLUMNS : page));
+      return clamp(current + (inGrid ? 2 * columns : page));
     case "pageUp":
-      return clamp(current - (inGrid ? 2 * GRID_COLUMNS : page));
+      return clamp(current - (inGrid ? 2 * columns : page));
   }
 }
 
@@ -348,7 +358,7 @@ export function reduce(state: State, action: Action): State {
       if (state.pending) return state;
       const items = visibleItems(state);
       const current = items.findIndex((item) => item.key === state.selectedKey);
-      const index = moveIndex(items, current, action.motion, action.page);
+      const index = moveIndex(items, current, action.motion, action.page, action.columns);
       const key = items[index]?.key ?? null;
       return key === null || key === state.selectedKey ? state : { ...state, selectedKey: key };
     }

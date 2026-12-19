@@ -8,6 +8,7 @@ mod bridge;
 mod control;
 mod engine;
 mod machine;
+mod media;
 mod start;
 mod window;
 

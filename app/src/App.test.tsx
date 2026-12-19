@@ -39,6 +39,7 @@ function fakeBackend() {
     home: vi.fn(async () => "/home/u"),
     request: vi.fn(async () => ({})),
     resultsPainted: vi.fn(async () => {}),
+    preview: vi.fn(() => new Promise<never>(() => {})),
   };
   return {
     backend,
@@ -364,5 +365,72 @@ describe("results", () => {
     act(() => f.show());
     expect(f.searches.length).toBe(before + 1);
     expect(f.searches[before]!.query).toBe("abc");
+  });
+});
+
+describe("the preview pane", () => {
+  const paneShown = () => screen.queryByRole("region", { name: "Preview" }) !== null;
+
+  it("is off in the All view at first, and Ctrl+I shows and hides it", async () => {
+    const f = await open();
+    await userEvent.type(screen.getByRole("combobox"), "r");
+    await f.reply({ generation: f.searches[f.searches.length - 1]!.generation, complete: true, items: [wire(1)] });
+    expect(paneShown()).toBe(false);
+    await userEvent.keyboard("{Control>}i{/Control}");
+    expect(paneShown()).toBe(true);
+    await userEvent.keyboard("{Control>}i{/Control}");
+    expect(paneShown()).toBe(false);
+  });
+
+  it("opens for a file in the Files view, and stays as Ctrl+I left it", async () => {
+    const f = await open();
+    await userEvent.type(screen.getByRole("combobox"), "r");
+    await f.reply({ generation: f.searches[f.searches.length - 1]!.generation, complete: true, items: [wire(1)] });
+    await userEvent.keyboard("{Control>}3{/Control}");
+    expect(paneShown()).toBe(true);
+    await userEvent.keyboard("{Control>}i{/Control}");
+    expect(paneShown()).toBe(false);
+    await userEvent.keyboard("{Control>}1{/Control}");
+    await userEvent.keyboard("{Control>}3{/Control}");
+    expect(paneShown()).toBe(false);
+  });
+
+  it("is not shown for an app", async () => {
+    const f = await open();
+    await userEvent.type(screen.getByRole("combobox"), "x");
+    await f.reply({
+      generation: f.searches[f.searches.length - 1]!.generation,
+      complete: true,
+      apps: [{ id: "x.desktop", name: "Xed", name_parts: [{ text: "Xed" }] }],
+    });
+    await userEvent.keyboard("{Control>}i{/Control}");
+    expect(paneShown()).toBe(true);
+    expect(screen.getByText("Select a file or a photo to see it here.")).toBeTruthy();
+    expect(f.backend.preview).not.toHaveBeenCalled();
+  });
+
+  it("moves through the photo grid by the columns on screen: three with the pane, five without", async () => {
+    const f = await open();
+    await userEvent.type(screen.getByRole("combobox"), "p");
+    const photos = Array.from({ length: 7 }, (_, i) => wire(i + 1, `p${i + 1}.jpg`, { reason: "looks_like" }));
+    await f.reply({ generation: f.searches[f.searches.length - 1]!.generation, complete: true, photos });
+    await userEvent.keyboard("{Control>}4{/Control}");
+    // Photos view with a photo selected: the pane is open and the grid has three columns.
+    expect(paneShown()).toBe(true);
+    const grid = document.querySelector(".grid") as HTMLElement;
+    expect(grid.style.gridTemplateColumns).toContain("repeat(3");
+    const selectedName = () => screen.getAllByRole("option").find((o) => o.getAttribute("aria-selected") === "true")?.getAttribute("aria-label");
+    expect(selectedName()).toBe("p1.jpg");
+    await userEvent.keyboard("{ArrowDown}");
+    expect(selectedName()).toBe("p4.jpg");
+
+    // Closed: five columns. From p4 (first row) Up stays, and Down reaches the short last
+    // row at p7, which is where the five-column layout puts it.
+    await userEvent.keyboard("{Control>}i{/Control}");
+    expect(document.querySelector(".grid")!.getAttribute("style")).toContain("repeat(5");
+    await userEvent.keyboard("{ArrowUp}");
+    expect(selectedName()).toBe("p4.jpg");
+    await userEvent.keyboard("{ArrowDown}");
+    expect(selectedName()).toBe("p7.jpg");
   });
 });

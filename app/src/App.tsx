@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import type { Backend } from "./backend";
 import { Footer } from "./components/Footer";
+import { PreviewPane } from "./components/PreviewPane";
 import { Results, optionId } from "./components/Results";
 import { SearchBox } from "./components/SearchBox";
+import { gridColumns, paneOpenByDefault } from "./preview";
 import { Tabs } from "./components/Tabs";
 import {
   VIEWS,
@@ -44,6 +46,10 @@ export function App({ backend, onActivate, onSelect }: Props) {
   const generation = useRef(0);
   const composing = useRef(false);
   const started = useRef(new Map<number, number>());
+  // Whether the preview pane is open, once the user chose; null while it follows the selection.
+  const [paneChoice, setPaneChoice] = useState<boolean | null>(null);
+  // Counts the times the launcher was shown, so the photo grid asks for its pictures afresh.
+  const [shownCount, setShownCount] = useState(0);
 
   const search = useCallback(
     (query: string) => {
@@ -65,6 +71,7 @@ export function App({ backend, onActivate, onSelect }: Props) {
       .onShown(() => {
         input.current?.focus();
         input.current?.select();
+        setShownCount((n) => n + 1);
         // Files may have changed while the launcher was hidden.
         search(input.current?.value ?? "");
         // The frame after the next one is the first that holds the window as shown.
@@ -142,6 +149,13 @@ export function App({ backend, onActivate, onSelect }: Props) {
 
   const selected = state.pending ? null : selectedItem(state);
   const selectedKey = selected?.key ?? null;
+  const paneOpen = paneChoice ?? paneOpenByDefault(selected, state.view);
+  const columns = gridColumns(paneOpen);
+  // The key handler reads these as they are drawn.
+  const paneRef = useRef(paneOpen);
+  paneRef.current = paneOpen;
+  const columnsRef = useRef(columns);
+  columnsRef.current = columns;
   const lastSelected = useRef<string | null>(null);
   useEffect(() => {
     if (lastSelected.current === selectedKey) return;
@@ -175,7 +189,7 @@ export function App({ backend, onActivate, onSelect }: Props) {
       const ctrl = event.ctrlKey && !event.altKey && !event.metaKey;
       const move = (motion: Motion) => {
         event.preventDefault();
-        dispatch({ type: "move", motion, page: PAGE_ROWS });
+        dispatch({ type: "move", motion, page: PAGE_ROWS, columns: columnsRef.current });
       };
       const show = (view: View) => {
         event.preventDefault();
@@ -199,6 +213,11 @@ export function App({ backend, onActivate, onSelect }: Props) {
       if (key === "Enter" && !event.ctrlKey && !event.altKey && !event.metaKey) {
         event.preventDefault();
         dispatch({ type: "enter" });
+        return;
+      }
+      if (ctrl && !event.shiftKey && key.toLowerCase() === "i") {
+        event.preventDefault();
+        setPaneChoice(!paneRef.current);
         return;
       }
       if (ctrl && key >= "1" && key <= "4") return show(VIEWS[Number(key) - 1] ?? "all");
@@ -230,14 +249,19 @@ export function App({ backend, onActivate, onSelect }: Props) {
         expanded={engineUp && rows > 0}
       />
       <Tabs view={state.view} counts={counts(state.sections)} onView={onView} />
-      <Results
-        state={state}
-        home={home}
-        engineUp={engineUp}
-        onSelect={onSelectRow}
-        onActivate={onActivateRow}
-        onView={onView}
-      />
+      <div className="split">
+        <Results
+          state={state}
+          home={home}
+          engineUp={engineUp}
+          columns={columns}
+          session={shownCount}
+          onSelect={onSelectRow}
+          onActivate={onActivateRow}
+          onView={onView}
+        />
+        {paneOpen && <PreviewPane backend={backend} item={selected} home={home} />}
+      </div>
       <div className="visually-hidden" role="status" aria-live="polite">
         {announcement}
       </div>

@@ -2,9 +2,10 @@
 
 The launcher is a small window (`spotcast-launcher`, a Tauri app in `app/`) that shows a
 search box. It is started once and then kept alive and hidden, so showing it is only a map
-call. The window holds the input, a row of views, the results and a footer. Opening a result,
-previews and settings come in later issues; the page has the seams for them (`onActivate(item)`
-and `onSelect(item)` on `App`).
+call. The window holds the input, a row of views, the results and a footer. Photos have
+thumbnails, and a preview pane on the right shows the selected file or photo (see
+"Photos and previews"). Opening a result and settings come in later issues; the page has the
+seams for them (`onActivate(item)` and `onSelect(item)` on `App`).
 
 ## How it works
 
@@ -70,8 +71,9 @@ two rows. Sections are Apps, Files, Photos. View All shows 4 apps, 6 files and a
 the header says "Show all N" for a cut section.
 
 **Keys.** Up, Down, Ctrl+P, Ctrl+N, PageUp, PageDown, Ctrl+Home, Ctrl+End move; nothing wraps.
-In the photo grid (5 tiles a row) Left, Right, Up and Down move in two dimensions; with a list
-row selected, Left and Right still move the text caret. Enter activates, Escape hides,
+In the photo grid (5 tiles a row, 3 with the preview pane open) Left, Right, Up and Down move in
+two dimensions; with a list row selected, Left and Right still move the text caret. Ctrl+I
+shows or hides the preview pane. Enter activates, Escape hides,
 Ctrl+1 to Ctrl+4 and Ctrl+Tab / Ctrl+Shift+Tab switch the view. One click selects, a double
 click activates, hovering or scrolling never changes the selection. Nothing is searched or
 acted on while an input method is composing.
@@ -89,6 +91,55 @@ the photo section shows a quiet "Looking through photos…" until it does.
 
 `SPOTCAST_LAUNCHER_TIMING=1` also prints `results gen=N painted_ms=...`: from the input event
 in the page to the second frame after the first reply of that query was drawn.
+
+## Photos and previews
+
+**Thumbnails** are a custom scheme, `thumb`, registered in the program
+(`app/src-tauri/src/media.rs`). A tile asks for `thumb://localhost/<file id>?path=<percent-encoded
+path>`, or `http://thumb.localhost/...` on Windows, which is the address Tauri's `convertFileSrc`
+builds. The handler accepts exactly a positive file id and a `path` (no other key, no repeat, no
+bad escape, not UTF-8, empty, over 4096 bytes or with a NUL); anything else is a 404. It answers
+`image/jpeg` or 404, with `Cache-Control: no-store`. The content security policy allows
+`img-src` from `thumb:` and `http://thumb.localhost`, and nothing else. The launcher never reads a
+file for this: the engine answers `thumbnail`.
+
+- **The pool.** Four worker threads, each with one connection to the engine that stays open
+  (`hello` is shared with the search link, `engine.rs`). A worker takes the newest request first,
+  so the tiles on screen, asked for last, come before tiles that scrolled away. At most 300
+  thumbnails wait; the oldest is refused (404) when another comes. Previews are never refused for
+  that reason. A broken connection (the engine restarted) is replaced once and the request sent
+  again; if that fails too the answer is "not running", the same sentence as the search link.
+- **The cache.** At most 300 thumbnails and 16 MB, least recently used out. It is cleared each time
+  the launcher is shown, and the grid is drawn again then, so a photo that changed is not stale.
+  The URL carries no modification time, so this is how changes are seen.
+- **Previews** go through the same pool as the `preview` command (`max_px` is 600 times the device
+  pixel ratio, from 64 to 1600). The page sends one 120 ms after the selection has stayed put, and
+  shows an answer only for the selection it was asked for, so a late answer for an older row is
+  never shown.
+
+**Tiles.** A tile has a fixed size: a picture of 4:3 (object-fit cover) and the name below on one
+line, shortened in the middle, with the whole name in the label. A picture is asked for only when
+its tile is within 200 px of the visible part of the list (an `IntersectionObserver`), and then kept,
+so 200 photos never load at once. While a picture loads the tile is the plain background; if it
+cannot be shown, the name stands in the picture's place, as before thumbnails.
+
+**The pane** (`components/PreviewPane.tsx`, rules in `preview.ts`) is 300 px wide, on the right of
+the results. It is open by default for a file or photo in the Files and Photos views, and off at
+first in the All view so the results keep their width. Ctrl+I toggles it in any view, and the
+choice is kept while the launcher runs. Apps have no preview; with nothing to show, the pane says
+what to select.
+
+- Photo: the picture, fitted with its shape kept; dimensions, size and date.
+- Text: monospace at 11.5 px, numbered from the first line shown, wrapped, the result's line lightly
+  marked, and "Showing the first part." when the engine cut it. Tabs and line breaks are kept;
+  everything is rendered as text.
+- None: the engine's reason.
+- Missing (`exists` false): "This file is no longer on disk." at the top, then the stored picture
+  or text marked "Last saved copy."
+- The folder is shortened in the middle. Sizes and dates use `Intl` ("2.4 MB", "19 Dec 2026").
+- The pane is a region labelled "Preview". The listbox keeps the focus model.
+
+Errors and sentences from the engine are shown as text. Logs never contain file names.
 
 ### Results check (release build, nested Hyprland 0.56.2)
 

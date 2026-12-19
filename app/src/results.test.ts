@@ -109,7 +109,7 @@ describe("older queries", () => {
     s = reduce(s, q("ab", 2));
     expect(keys(s)).toEqual(["file:1", "file:2"]);
     expect(reduce(s, { type: "select", key: "file:2" })).toBe(s);
-    expect(reduce(s, { type: "move", motion: "down", page: 8 })).toBe(s);
+    expect(reduce(s, { type: "move", motion: "down", page: 8, columns: 5 })).toBe(s);
     s = reduce(s, { type: "expire", generation: 2 });
     expect(keys(s)).toEqual([]);
     expect(s.selectedKey).toBeNull();
@@ -130,7 +130,7 @@ describe("older queries", () => {
 
 describe("Enter", () => {
   it("activates the selected row", () => {
-    const s = run([q("a", 1), reply(1, true, { files: [1, 2] }), { type: "move", motion: "down", page: 8 }, { type: "enter" }]);
+    const s = run([q("a", 1), reply(1, true, { files: [1, 2] }), { type: "move", motion: "down", page: 8, columns: 5 }, { type: "enter" }]);
     expect(s.toActivate?.key).toBe("file:2");
     expect(reduce(s, { type: "activated" }).toActivate).toBeNull();
   });
@@ -178,7 +178,7 @@ describe("views", () => {
 describe("moving", () => {
   const sample = run([q("a", 1), reply(1, true, { apps: ["x"], files: [1, 2], photos: [1, 2, 3, 4, 5, 6, 7] })]);
   const items = visibleItems(sample);
-  const m = (from: number, motion: Motion, page = 8) => moveIndex(items, from, motion, page);
+  const m = (from: number, motion: Motion, page = 8, columns = 5) => moveIndex(items, from, motion, page, columns);
   it("goes up and down through lists without wrapping", () => {
     expect(m(0, "up")).toBe(0);
     expect(m(0, "down")).toBe(1);
@@ -208,7 +208,7 @@ describe("moving", () => {
   it("starts from the first row when nothing is selected", () => {
     expect(m(-1, "down")).toBe(0);
     expect(m(-1, "end")).toBe(9);
-    expect(moveIndex([], -1, "down", 8)).toBe(-1);
+    expect(moveIndex([], -1, "down", 8, 5)).toBe(-1);
   });
 });
 
@@ -276,7 +276,7 @@ describe("random sequences of replies keep both rules", () => {
         } else if (roll < 0.8) action = { type: "expire", generation: pick(2) ? generation : generation - 1 };
         else if (roll < 0.85) action = { type: "slow", generation };
         else if (roll < 0.9) action = { type: "view", view: (["all", "apps", "files", "photos"] as const)[pick(4)]! };
-        else if (roll < 0.95) action = { type: "move", motion: (["up", "down", "left", "right", "pageDown", "pageUp", "home", "end"] as const)[pick(8)]!, page: 8 };
+        else if (roll < 0.95) action = { type: "move", motion: (["up", "down", "left", "right", "pageDown", "pageUp", "home", "end"] as const)[pick(8)]!, page: 8, columns: 5 };
         else action = { type: "enter" };
         s = reduce(before, action);
 
