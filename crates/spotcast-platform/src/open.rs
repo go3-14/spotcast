@@ -3,8 +3,8 @@
 //! Only absolute paths are accepted, so a name that starts with a dash can never be read
 //! as an option. Error messages never contain the path.
 //!
-//! `reveal` can block for a few seconds while the file manager answers. Call it off the
-//! UI thread.
+//! `open` waits up to 1.5 seconds for `xdg-open`, and `reveal` can block for a few seconds
+//! while the file manager answers. Both must be called off the UI thread.
 
 use std::fmt;
 use std::path::Path;
@@ -40,12 +40,16 @@ impl fmt::Display for OpenError {
 
 impl std::error::Error for OpenError {}
 
-/// Opens a file or folder in its default app, through `xdg-open`.
+/// Opens a file or folder in its default app, through `xdg-open`. `xdg-open` is started like
+/// any other program (own group, systemd scope when available). If it is still running after
+/// 1.5 seconds, it is left alone and counted as opened, so this can take up to 1.5 seconds.
+/// Call it off the UI thread.
 pub fn open(path: &Path) -> Result<(), OpenError> {
     #[cfg(unix)]
     {
         let path_var = std::env::var_os("PATH");
-        unix::open_with(path, path_var.as_deref())
+        let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR");
+        unix::open_with(path, path_var.as_deref(), runtime_dir.as_deref())
     }
     #[cfg(not(unix))]
     {
@@ -55,14 +59,16 @@ pub fn open(path: &Path) -> Result<(), OpenError> {
 }
 
 /// Shows the item selected in the file manager, through the `FileManager1` interface on the
-/// session bus. If that fails, the parent folder is opened instead.
+/// session bus. If that fails, the parent folder is opened instead. A link is shown itself,
+/// even when its target is gone.
 ///
 /// This can block for up to about three seconds. Callers must run it off their UI thread.
 pub fn reveal(path: &Path) -> Result<(), OpenError> {
     #[cfg(unix)]
     {
         let path_var = std::env::var_os("PATH");
-        unix::reveal_with(path, path_var.as_deref())
+        let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR");
+        unix::reveal_with(path, path_var.as_deref(), runtime_dir.as_deref())
     }
     #[cfg(not(unix))]
     {
@@ -98,51 +104,122 @@ fn path_bytes(path: &Path) -> std::borrow::Cow<'_, [u8]> {
     std::borrow::Cow::Owned(path.to_string_lossy().into_owned().into_bytes())
 }
 
-/// Checks that the path is absolute and exists. Shared by open and reveal.
+/// Checks that the path is absolute and exists. `open` follows links, so a link whose target
+/// is gone counts as missing there. `reveal` looks at the link itself.
 #[cfg(unix)]
-fn check(path: &Path) -> Result<(), OpenError> {
+fn check(path: &Path, follow_links: bool) -> Result<(), OpenError> {
     if !path.is_absolute() {
         return Err(OpenError::NotAbsolute);
     }
-    std::fs::metadata(path).map_err(|_| OpenError::Missing)?;
-    Ok(())
+    let found = if follow_links {
+        std::fs::metadata(path)
+    } else {
+        std::fs::symlink_metadata(path)
+    };
+    found.map(|_| ()).map_err(|_| OpenError::Missing)
 }
 
 #[cfg(unix)]
 mod unix {
     use std::ffi::{OsStr, OsString};
-    use std::path::{Path, PathBuf};
-    use std::process::{Command, Stdio};
+    use std::path::Path;
+    use std::process::{Child, ExitStatus};
+    use std::time::{Duration, Instant};
 
     use super::{OpenError, check, file_uri};
-    use crate::launch::find_program;
+    use crate::launch;
 
     /// The `FileManager1` call. Its timeout is in seconds.
     const GDBUS_TIMEOUT: &str = "3";
 
-    pub(super) fn open_with(path: &Path, path_var: Option<&OsStr>) -> Result<(), OpenError> {
-        check(path)?;
-        let program = find_opener(path_var, "xdg-open")?;
-        run(&program, &[path.as_os_str().to_owned()])
+    /// How long `open` waits for `xdg-open` to finish. Longer than that, the program is
+    /// treated as opened and left running.
+    const OPEN_WAIT: Duration = Duration::from_millis(1500);
+
+    pub(super) fn open_with(
+        path: &Path,
+        path_var: Option<&OsStr>,
+        runtime_dir: Option<&OsStr>,
+    ) -> Result<(), OpenError> {
+        check(path, true)?;
+        open_item(path.as_os_str(), path_var, runtime_dir)
     }
 
-    pub(super) fn reveal_with(path: &Path, path_var: Option<&OsStr>) -> Result<(), OpenError> {
-        check(path)?;
-        let shown = match find_opener(path_var, "gdbus") {
-            Ok(program) => run(&program, &show_items_args(path)).is_ok(),
-            Err(_) => false,
-        };
-        if shown {
+    pub(super) fn reveal_with(
+        path: &Path,
+        path_var: Option<&OsStr>,
+        runtime_dir: Option<&OsStr>,
+    ) -> Result<(), OpenError> {
+        check(path, false)?;
+        let mut argv = vec![OsString::from("gdbus")];
+        argv.extend(show_items_args(path));
+        if run_to_end(&argv, path_var, runtime_dir).is_ok() {
             return Ok(());
         }
         // Without a file manager, the parent folder is the next best thing. A path that
         // has no parent is the root, which is opened itself.
         let target = path.parent().unwrap_or(path);
-        open_with(target, path_var)
+        open_with(target, path_var, runtime_dir)
     }
 
-    /// The `gdbus` arguments that ask the file manager to select `path`. The URI is
-    /// percent-encoded, so it is safe inside the GVariant text.
+    /// Starts `xdg-open` on one item. Exit 0 within 1.5 seconds is success, another exit
+    /// is a failure, and a program still running after that is reaped in the background.
+    fn open_item(
+        item: &OsStr,
+        path_var: Option<&OsStr>,
+        runtime_dir: Option<&OsStr>,
+    ) -> Result<(), OpenError> {
+        let argv = [OsString::from("xdg-open"), item.to_owned()];
+        let mut child = launch::start(&argv, None, path_var, runtime_dir).map_err(start_error)?;
+        match wait_briefly(&mut child, OPEN_WAIT) {
+            Some(status) if status.success() => Ok(()),
+            Some(_) => Err(OpenError::Failed),
+            None => {
+                launch::reap(child);
+                Ok(())
+            }
+        }
+    }
+
+    /// Waits for the child to exit, for at most `limit`. `None` means it is still running.
+    fn wait_briefly(child: &mut Child, limit: Duration) -> Option<ExitStatus> {
+        let deadline = Instant::now() + limit;
+        loop {
+            if let Ok(Some(status)) = child.try_wait() {
+                return Some(status);
+            }
+            if Instant::now() >= deadline {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Runs the program and waits for it to end. Its stdin, stdout and stderr are empty.
+    fn run_to_end(
+        argv: &[OsString],
+        path_var: Option<&OsStr>,
+        runtime_dir: Option<&OsStr>,
+    ) -> Result<(), OpenError> {
+        let mut child = launch::start(argv, None, path_var, runtime_dir).map_err(start_error)?;
+        let status = child.wait().map_err(|_| OpenError::Failed)?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(OpenError::Failed)
+        }
+    }
+
+    /// A missing program means there is no opener. Anything else is a failure to start it.
+    fn start_error(error: std::io::Error) -> OpenError {
+        match error.kind() {
+            std::io::ErrorKind::NotFound => OpenError::NoOpener,
+            _ => OpenError::Failed,
+        }
+    }
+
+    /// The `gdbus` arguments that ask the file manager to select `path`, without the program
+    /// name. The URI is percent-encoded, so it is safe inside the GVariant text.
     pub(super) fn show_items_args(path: &Path) -> Vec<OsString> {
         let array = format!("['{}']", file_uri(path));
         [
@@ -162,26 +239,6 @@ mod unix {
         .iter()
         .map(OsString::from)
         .collect()
-    }
-
-    fn find_opener(path_var: Option<&OsStr>, name: &str) -> Result<PathBuf, OpenError> {
-        find_program(OsStr::new(name), path_var).map_err(|_| OpenError::NoOpener)
-    }
-
-    /// Runs the program and waits for it, with no terminal input or output.
-    fn run(program: &Path, args: &[OsString]) -> Result<(), OpenError> {
-        let status = Command::new(program)
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map_err(|_| OpenError::Failed)?;
-        if status.success() {
-            Ok(())
-        } else {
-            Err(OpenError::Failed)
-        }
     }
 }
 
@@ -213,17 +270,25 @@ mod tests {
         ]
     }
 
-    /// A fake program in `bin` that appends its arguments, NUL-separated, to a log file.
-    /// Its exit status is `status`.
-    fn fake(bin: &Path, name: &str, log: &Path, status: u8) {
+    /// A fake program named `name` in `bin`, with this shell body.
+    fn script(bin: &Path, name: &str, body: &str) {
         use std::os::unix::fs::PermissionsExt;
-        let script = format!(
-            "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\0' \"$a\" >> '{}'; done\nexit {status}\n",
-            log.display()
-        );
         let path = bin.join(name);
-        fs::write(&path, script).unwrap();
+        fs::write(&path, format!("#!/bin/sh\n{body}")).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// A fake program that appends its arguments, NUL-separated, to a log file, then exits
+    /// with `status`.
+    fn fake(bin: &Path, name: &str, log: &Path, status: u8) {
+        script(
+            bin,
+            name,
+            &format!(
+                "for a in \"$@\"; do printf '%s\\0' \"$a\" >> '{}'; done\nexit {status}\n",
+                log.display()
+            ),
+        );
     }
 
     /// The arguments a fake program logged, one entry each. Empty if it never ran.
@@ -322,7 +387,7 @@ mod tests {
     }
 
     fn open_with_path(path: &Path, path_var: &OsStr) -> Result<(), OpenError> {
-        unix::open_with(path, Some(path_var))
+        unix::open_with(path, Some(path_var), None)
     }
 
     #[test]
@@ -379,7 +444,7 @@ mod tests {
         fake(&bin, "gdbus", &glog, 0);
         fake(&bin, "xdg-open", &log, 0);
         let path = make_item(dir.path(), OsStr::new("it's \"x\" -y.txt"));
-        unix::reveal_with(&path, Some(bin.as_os_str())).unwrap();
+        unix::reveal_with(&path, Some(bin.as_os_str()), None).unwrap();
         let args = args_as_lines(&glog);
         assert_eq!(args.len(), 12);
         assert_eq!(args[11], Vec::<u8>::new());
@@ -401,7 +466,7 @@ mod tests {
         let root = dir.path().join("data");
         fs::create_dir_all(&root).unwrap();
         let path = make_item(&root, OsStr::new("-odd name.txt"));
-        unix::reveal_with(&path, Some(bin.as_os_str())).unwrap();
+        unix::reveal_with(&path, Some(bin.as_os_str()), None).unwrap();
         assert_eq!(
             args_as_lines(&log),
             vec![root.as_os_str().as_bytes().to_vec()]
@@ -416,7 +481,102 @@ mod tests {
         let root = dir.path().join("data");
         fs::create_dir_all(&root).unwrap();
         let path = make_item(&root, OsStr::new("a\"b.txt"));
-        unix::reveal_with(&path, Some(bin.as_os_str())).unwrap();
+        unix::reveal_with(&path, Some(bin.as_os_str()), None).unwrap();
+        assert_eq!(
+            args_as_lines(&log),
+            vec![root.as_os_str().as_bytes().to_vec()]
+        );
+    }
+
+    #[test]
+    fn open_returns_within_a_second_and_a_program_that_keeps_running_is_left_alone() {
+        let _guard = crate::spawn_guard();
+        let (dir, bin, _log) = setup();
+        let pid_file = dir.path().join("pid");
+        // `exec` makes the shell's own process id the sleep's, so the pid is the program's.
+        script(
+            &bin,
+            "xdg-open",
+            &format!("echo $$ > '{}'\nexec sleep 30\n", pid_file.display()),
+        );
+        let path = make_item(dir.path(), OsStr::new("a.txt"));
+        let started = std::time::Instant::now();
+        assert_eq!(open_with_path(&path, bin.as_os_str()), Ok(()));
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+
+        let start = std::time::Instant::now();
+        while !pid_file.exists() {
+            assert!(start.elapsed().as_secs() < 20, "the fake never started");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let pid = fs::read_to_string(&pid_file).unwrap().trim().to_string();
+        assert!(
+            Path::new(&format!("/proc/{pid}")).exists(),
+            "it should still run"
+        );
+        // End the test's own fake program, by its process id.
+        let status = std::process::Command::new("kill")
+            .arg(&pid)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    #[test]
+    fn open_reports_a_program_that_exits_with_an_error_quickly() {
+        let _guard = crate::spawn_guard();
+        let (dir, bin, _log) = setup();
+        script(&bin, "xdg-open", "exit 3\n");
+        let path = make_item(dir.path(), OsStr::new("a.txt"));
+        assert_eq!(
+            open_with_path(&path, bin.as_os_str()),
+            Err(OpenError::Failed)
+        );
+    }
+
+    #[test]
+    fn open_follows_a_link_and_so_reports_a_link_to_nothing_as_missing() {
+        let _guard = crate::spawn_guard();
+        let (dir, bin, log) = setup();
+        fake(&bin, "xdg-open", &log, 0);
+        let link = dir.path().join("dangling");
+        std::os::unix::fs::symlink(dir.path().join("gone.txt"), &link).unwrap();
+        assert_eq!(
+            open_with_path(&link, bin.as_os_str()),
+            Err(OpenError::Missing)
+        );
+        assert!(!log.exists());
+    }
+
+    #[test]
+    fn reveal_shows_a_link_whose_target_is_gone() {
+        let _guard = crate::spawn_guard();
+        let (dir, bin, log) = setup();
+        let glog = dir.path().join("glog");
+        fake(&bin, "gdbus", &glog, 0);
+        fake(&bin, "xdg-open", &log, 0);
+        let root = dir.path().join("data");
+        fs::create_dir_all(&root).unwrap();
+        let link = root.join("link -x");
+        std::os::unix::fs::symlink(root.join("gone.txt"), &link).unwrap();
+        unix::reveal_with(&link, Some(bin.as_os_str()), None).unwrap();
+        let args = args_as_lines(&glog);
+        assert_eq!(args[10], format!("['{}']", file_uri(&link)).into_bytes());
+        assert!(!log.exists());
+    }
+
+    #[test]
+    fn reveal_of_a_link_falls_back_to_the_parent_folder_when_gdbus_fails() {
+        let _guard = crate::spawn_guard();
+        let (dir, bin, log) = setup();
+        let glog = dir.path().join("glog");
+        fake(&bin, "gdbus", &glog, 1);
+        fake(&bin, "xdg-open", &log, 0);
+        let root = dir.path().join("data");
+        fs::create_dir_all(&root).unwrap();
+        let link = root.join("dangling");
+        std::os::unix::fs::symlink(root.join("gone.txt"), &link).unwrap();
+        unix::reveal_with(&link, Some(bin.as_os_str()), None).unwrap();
         assert_eq!(
             args_as_lines(&log),
             vec![root.as_os_str().as_bytes().to_vec()]

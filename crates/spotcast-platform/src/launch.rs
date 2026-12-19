@@ -11,6 +11,8 @@ use std::io;
 use std::path::Path;
 #[cfg(unix)]
 use std::path::PathBuf;
+#[cfg(unix)]
+use std::process::Child;
 
 /// Starts `argv[0]` with the other items as its arguments, and returns without waiting for
 /// it. `argv[0]` must be an absolute path to a program, or a program name found on `PATH`.
@@ -20,36 +22,35 @@ pub fn spawn_detached(argv: &[OsString], working_dir: Option<&Path>) -> io::Resu
     {
         let path_var = std::env::var_os("PATH");
         let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR");
-        spawn_with(
+        let child = start(
             argv,
             working_dir,
             path_var.as_deref(),
             runtime_dir.as_deref(),
-        )
+        )?;
+        reap(child);
+        Ok(())
     }
     #[cfg(not(unix))]
     {
         let _ = (argv, working_dir);
-        Err(unsupported())
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "starting programs in the background is not supported on this system yet",
+        ))
     }
 }
 
-#[cfg(not(unix))]
-fn unsupported() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::Unsupported,
-        "starting programs in the background is not supported on this system yet",
-    )
-}
-
-/// The real spawn, with the search path and runtime folder passed in so tests can choose them.
+/// Starts the program and returns its child process. Callers either wait for it briefly and
+/// then `reap` it, or let it run. The search path and runtime folder are parameters, so
+/// tests choose them and never touch the real systemd.
 #[cfg(unix)]
-fn spawn_with(
+pub(crate) fn start(
     argv: &[OsString],
     working_dir: Option<&Path>,
     path_var: Option<&OsStr>,
     runtime_dir: Option<&OsStr>,
-) -> io::Result<()> {
+) -> io::Result<Child> {
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
 
@@ -60,8 +61,8 @@ fn spawn_with(
         ));
     };
     let program = find_program(name, path_var)?;
-    let systemd = use_systemd(runtime_dir, path_var);
-    let words = command_words(&program, rest, systemd);
+    let wrapper = systemd_run(runtime_dir, path_var);
+    let words = command_words(&program, rest, wrapper.as_deref());
 
     let mut command = Command::new(&words[0]);
     command
@@ -74,22 +75,29 @@ fn spawn_with(
     if let Some(dir) = working_dir.filter(|dir| dir.is_dir()) {
         command.current_dir(dir);
     }
-    let mut child = command.spawn()?;
-    // Waiting on a small thread means the child never becomes a zombie.
+    command.spawn()
+}
+
+/// Waits on the child on a small thread, so it never becomes a zombie.
+#[cfg(unix)]
+pub(crate) fn reap(mut child: Child) {
     std::thread::spawn(move || {
         let _ = child.wait();
     });
-    Ok(())
 }
 
-/// The full command to run, first word included. With `systemd` the program runs inside
-/// `systemd-run --user --scope`, so it is not part of Spotcast's own unit.
+/// The full command to run, first word included. With `wrapper` (the `systemd-run` program)
+/// the program runs inside a user scope, so it is not part of Spotcast's own unit.
 #[cfg(unix)]
-pub(crate) fn command_words(program: &Path, args: &[OsString], systemd: bool) -> Vec<OsString> {
+pub(crate) fn command_words(
+    program: &Path,
+    args: &[OsString],
+    wrapper: Option<&Path>,
+) -> Vec<OsString> {
     let mut words: Vec<OsString> = Vec::new();
-    if systemd {
+    if let Some(systemd_run) = wrapper {
+        words.push(systemd_run.as_os_str().to_owned());
         for word in [
-            "systemd-run",
             "--user",
             "--scope",
             "--collect",
@@ -105,15 +113,19 @@ pub(crate) fn command_words(program: &Path, args: &[OsString], systemd: bool) ->
     words
 }
 
-/// Whether to use systemd. It needs a user session manager (its socket lives in the runtime
-/// folder) and the `systemd-run` program.
+/// The `systemd-run` program to wrap a command with, if the user has a systemd session. The
+/// session is present when its socket is in the runtime folder. The program is looked up
+/// on the given search path, so it is always an absolute path.
 #[cfg(unix)]
-pub(crate) fn use_systemd(runtime_dir: Option<&OsStr>, path_var: Option<&OsStr>) -> bool {
-    let Some(runtime) = runtime_dir else {
-        return false;
-    };
-    Path::new(runtime).join("systemd").join("private").exists()
-        && find_program(OsStr::new("systemd-run"), path_var).is_ok()
+pub(crate) fn systemd_run(
+    runtime_dir: Option<&OsStr>,
+    path_var: Option<&OsStr>,
+) -> Option<PathBuf> {
+    let runtime = runtime_dir?;
+    if !Path::new(runtime).join("systemd").join("private").exists() {
+        return None;
+    }
+    find_program(OsStr::new("systemd-run"), path_var).ok()
 }
 
 /// The program to run: an absolute path to an executable file, or a name looked up on
@@ -170,7 +182,7 @@ mod tests {
     fn a_direct_command_has_no_wrapper() {
         let args = words(&["--", "-x", "a b", "'q'", "\"d\""]);
         assert_eq!(
-            command_words(Path::new("/usr/bin/touch"), &args, false),
+            command_words(Path::new("/usr/bin/touch"), &args, None),
             words(&["/usr/bin/touch", "--", "-x", "a b", "'q'", "\"d\""])
         );
     }
@@ -179,9 +191,13 @@ mod tests {
     fn a_systemd_command_runs_inside_an_app_scope() {
         let args = words(&["-x"]);
         assert_eq!(
-            command_words(Path::new("/usr/bin/touch"), &args, true),
+            command_words(
+                Path::new("/usr/bin/touch"),
+                &args,
+                Some(Path::new("/usr/bin/systemd-run"))
+            ),
             words(&[
-                "systemd-run",
+                "/usr/bin/systemd-run",
                 "--user",
                 "--scope",
                 "--collect",
@@ -196,18 +212,21 @@ mod tests {
 
     #[test]
     fn systemd_is_used_only_with_a_session_and_the_program() {
-        let _guard = crate::spawn_guard();
         let runtime = tempfile::tempdir().unwrap();
         let bin = tempfile::tempdir().unwrap();
         let no_session = Some(runtime.path().as_os_str());
-        assert!(!use_systemd(None, None));
-        assert!(!use_systemd(no_session, Some(bin.path().as_os_str())));
+        let path = Some(bin.path().as_os_str());
+        assert_eq!(systemd_run(None, None), None);
+        assert_eq!(systemd_run(no_session, path), None);
 
         std::fs::create_dir_all(runtime.path().join("systemd").join("private")).unwrap();
-        assert!(!use_systemd(no_session, Some(bin.path().as_os_str())));
+        assert_eq!(systemd_run(no_session, path), None);
 
         make_program(&bin.path().join("systemd-run"), "exit 0\n");
-        assert!(use_systemd(no_session, Some(bin.path().as_os_str())));
+        assert_eq!(
+            systemd_run(no_session, path),
+            Some(bin.path().join("systemd-run"))
+        );
     }
 
     #[test]
@@ -228,7 +247,7 @@ mod tests {
 
     #[test]
     fn an_empty_command_is_invalid() {
-        let err = spawn_with(&[], None, None, None).unwrap_err();
+        let err = start(&[], None, None, None).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
     }
 
@@ -238,27 +257,34 @@ mod tests {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
+    fn wait_for_file(path: &Path) {
+        let start = std::time::Instant::now();
+        while !path.exists() {
+            assert!(
+                start.elapsed().as_secs() < 20,
+                "{} never appeared",
+                path.display()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
     /// Starts `touch` directly, with no systemd, and checks that it made the file. The
     /// file name has spaces, quotes and a leading dash, and nothing is interpreted.
     #[test]
     fn a_program_is_started_directly_with_its_arguments_unchanged() {
         let _guard = crate::spawn_guard();
         let dir = tempfile::tempdir().unwrap();
-        let name = "-a b 'c' \"d\"";
-        let target = dir.path().join(name);
+        let target = dir.path().join("-a b 'c' \"d\"");
         let argv = vec![
             OsString::from("touch"),
             OsString::from("--"),
             target.as_os_str().to_owned(),
         ];
         let path = std::env::var_os("PATH");
-        spawn_with(&argv, Some(dir.path()), path.as_deref(), None).unwrap();
-
-        let start = std::time::Instant::now();
-        while !target.exists() {
-            assert!(start.elapsed().as_secs() < 20, "touch did not run");
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
+        let child = start(&argv, Some(dir.path()), path.as_deref(), None).unwrap();
+        reap(child);
+        wait_for_file(&target);
     }
 
     #[test]
@@ -269,11 +295,66 @@ mod tests {
         let argv = vec![OsString::from("touch"), target.as_os_str().to_owned()];
         let gone = dir.path().join("no-such-folder");
         let path = std::env::var_os("PATH");
-        spawn_with(&argv, Some(&gone), path.as_deref(), None).unwrap();
-        let start = std::time::Instant::now();
-        while !target.exists() {
-            assert!(start.elapsed().as_secs() < 20, "touch did not run");
+        let child = start(&argv, Some(&gone), path.as_deref(), None).unwrap();
+        reap(child);
+        wait_for_file(&target);
+    }
+
+    /// With a systemd session, the command goes through `systemd-run` with the exact words
+    /// expected. The fake `systemd-run` logs its arguments, so nothing real is started.
+    #[test]
+    fn with_a_systemd_session_the_program_runs_through_systemd_run() {
+        use std::os::unix::ffi::OsStrExt;
+        let _guard = crate::spawn_guard();
+        let bin = tempfile::tempdir().unwrap();
+        let runtime = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(runtime.path().join("systemd").join("private")).unwrap();
+        let log = bin.path().join("log");
+        make_program(
+            &bin.path().join("systemd-run"),
+            &format!(
+                "for a in \"$@\"; do printf '%s\\0' \"$a\" >> '{}'; done\n",
+                log.display()
+            ),
+        );
+        make_program(&bin.path().join("tool"), "exit 0\n");
+
+        let argv = vec![
+            OsString::from("tool"),
+            OsString::from("it's \"x\" -y"),
+            OsString::from("line\nbreak"),
+        ];
+        let path = Some(bin.path().as_os_str());
+        let child = start(&argv, None, path, Some(runtime.path().as_os_str())).unwrap();
+        reap(child);
+        wait_for_file(&log);
+        // Wait until the fake has written everything: the last argument is written last.
+        let start_time = std::time::Instant::now();
+        loop {
+            let bytes = std::fs::read(&log).unwrap();
+            if bytes.ends_with(b"line\nbreak\0") || start_time.elapsed().as_secs() > 20 {
+                break;
+            }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
+
+        let bytes = std::fs::read(&log).unwrap();
+        let logged: Vec<&[u8]> = bytes
+            .split(|b| *b == 0)
+            .filter(|part| !part.is_empty())
+            .collect();
+        let tool = bin.path().join("tool");
+        let expected: Vec<&[u8]> = vec![
+            b"--user",
+            b"--scope",
+            b"--collect",
+            b"--quiet",
+            b"--slice=app.slice",
+            b"--",
+            tool.as_os_str().as_bytes(),
+            b"it's \"x\" -y",
+            b"line\nbreak",
+        ];
+        assert_eq!(logged, expected);
     }
 }
