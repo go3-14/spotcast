@@ -48,28 +48,29 @@ pub(crate) fn read(shared: &Shared) -> Result<ReplyBody, ApiError> {
 }
 
 pub(crate) fn change(shared: &Shared, change: Change) -> Result<ReplyBody, ApiError> {
-    let mut current = lock(&shared.settings);
-    let chosen: Vec<String> = folders::list(&shared.db.reader()?)?
-        .into_iter()
-        .map(|f| f.path)
-        .collect();
-    let next = current.with_change(&change, &chosen)?;
-    shared.db.write(|tx| next.save(tx))?;
-    apply(shared, &current, &next)?;
-    *current = next.clone();
+    let (next, excluded_changed) = {
+        let mut current = lock(&shared.settings);
+        let chosen: Vec<String> = folders::list(&shared.db.reader()?)?
+            .into_iter()
+            .map(|f| f.path)
+            .collect();
+        let next = current.with_change(&change, &chosen)?;
+        shared.db.write(|tx| next.save(tx))?;
+        shared.queue.set_gates(disabled_kinds(&next), next.battery);
+        let excluded_changed = current.excluded != next.excluded;
+        if excluded_changed {
+            shared.scanner.set_excluded(excluded_paths(&next));
+        }
+        *current = next.clone();
+        (next, excluded_changed)
+    };
+    // The scan runs without the settings lock, so status and other reads are not held up.
+    if excluded_changed {
+        resync(shared)?;
+    }
     Ok(ReplyBody::Settings {
         settings: info(&next),
     })
-}
-
-/// Makes a saved change take effect. Runs under the settings lock, so two changes never mix.
-fn apply(shared: &Shared, before: &UserSettings, next: &UserSettings) -> Result<(), ApiError> {
-    shared.queue.set_gates(disabled_kinds(next), next.battery);
-    if before.excluded != next.excluded {
-        shared.scanner.set_excluded(excluded_paths(next));
-        resync(shared)?;
-    }
-    Ok(())
 }
 
 /// Scans every chosen folder now, then forgets the usage of files that are gone, as a
