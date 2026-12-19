@@ -1016,7 +1016,8 @@ mod tests {
 
     #[test]
     fn times_before_1970_do_not_panic() {
-        assert_eq!(system_time_ns(UNIX_EPOCH + Duration::from_nanos(7)), 7);
+        // Windows stores times in steps of 100 ns, so the test uses a multiple of 100.
+        assert_eq!(system_time_ns(UNIX_EPOCH + Duration::from_nanos(700)), 700);
         assert_eq!(
             system_time_ns(UNIX_EPOCH - Duration::from_secs(5)),
             -5_000_000_000

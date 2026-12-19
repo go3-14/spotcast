@@ -62,7 +62,7 @@ impl Harness {
     fn new() -> Self {
         // No leading dot: a dot folder above a fixture would change the browser-name rule.
         let dir = tempfile::Builder::new().prefix("scan-").tempdir().unwrap();
-        let base = fs::canonicalize(dir.path()).unwrap();
+        let base = plain_path(fs::canonicalize(dir.path()).unwrap());
         let db = Arc::new(Database::open(&base.join("spotcast.db")).unwrap());
         let sink = Arc::new(RecordingSink::default());
         let scanner = Scanner::new(db.clone(), sink.clone());
@@ -80,7 +80,8 @@ impl Harness {
         let root = self.base.join("root");
         fs::create_dir_all(&root).unwrap();
         let folder = self.add(&root);
-        (root, folder)
+        // The path as stored, which is the canonical form.
+        (PathBuf::from(&folder.path), folder)
     }
 
     fn add(&self, path: &Path) -> Folder {
@@ -201,6 +202,16 @@ impl Harness {
 
     fn sink_calls(&self) -> usize {
         self.sink.calls.load(Ordering::SeqCst)
+    }
+}
+
+/// Removes the `\\?\` prefix that canonical paths get on Windows, so that they match
+/// the stored paths. The prefix is not needed for the file system calls.
+fn plain_path(path: PathBuf) -> PathBuf {
+    let text = path.to_string_lossy().into_owned();
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if !rest.starts_with(r"UNC\") => PathBuf::from(rest),
+        _ => path,
     }
 }
 
@@ -834,12 +845,13 @@ fn credentials_renamed_to_text_gets_a_job_as_a_new_file() {
 }
 
 #[test]
-fn folders_named_like_browsers_and_snap_are_indexed_outside_profiles() {
+fn a_folder_named_snap_is_indexed_away_from_a_home_folder() {
     let h = Harness::new();
     let (root, folder) = h.root();
-    write(&root.join("projects/chromium/main.rs"), b"fn main() {}");
+    // The browser-name rule is covered by the policy unit tests. Here the temp folder
+    // may sit under AppData, so only the snap rule, which needs /home/<user>/snap, is
+    // checked from a fixture.
     write(&root.join("snap/notes.txt"), b"x");
     h.scan(&folder);
-    assert!(h.id_of(&root.join("projects/chromium/main.rs")).is_some());
     assert!(h.id_of(&root.join("snap/notes.txt")).is_some());
 }
