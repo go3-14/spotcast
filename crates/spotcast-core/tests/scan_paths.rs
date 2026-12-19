@@ -646,3 +646,52 @@ fn random_changes_long_run() {
         run_seed(seed, 150);
     }
 }
+
+#[test]
+fn an_excluded_folder_is_left_out_of_full_and_partial_scans() {
+    let mut h = Harness::new();
+    h.write("keep.txt", "k");
+    h.write("x/secret.txt", "s");
+    h.write("xy/kept.txt", "kept");
+    h.scanner.set_excluded(vec![h.path("x")]);
+    h.full();
+    assert_eq!(h.id_of("x/secret.txt"), None);
+    // Whole components only: "xy" is not inside "x".
+    assert!(h.id_of("xy/kept.txt").is_some());
+
+    // A new file inside the excluded folder is not found by a partial scan either.
+    h.write("x/new.txt", "n");
+    let report = h.partial(&["x/new.txt"]);
+    assert_eq!((report.added, report.changed), (0, 0));
+    assert_eq!(h.id_of("x/new.txt"), None);
+    assert_eq!(changes(&h.full()), 0);
+}
+
+#[test]
+fn excluding_the_only_contents_of_a_folder_is_not_an_empty_folder() {
+    let mut h = Harness::new();
+    h.write("x/secret.txt", "s");
+    h.full();
+    h.scanner.set_excluded(vec![h.path("x")]);
+    let report = h.full();
+    assert_eq!(report.outcome, ScanOutcome::Completed);
+    assert_eq!(h.current().state, FolderState::Ready);
+    assert_eq!(h.id_of("x/secret.txt"), None);
+    assert_eq!(h.id_of("x"), None);
+}
+
+#[test]
+fn excluding_a_folder_removes_what_was_indexed_below_it() {
+    let mut h = Harness::new();
+    h.write("d/e/f.txt", "f");
+    h.write("keep.txt", "k");
+    h.full();
+    h.scanner.set_excluded(vec![h.path("d")]);
+    let report = h.full();
+    assert_eq!(report.removed, 3);
+    assert_eq!(report.outcome, ScanOutcome::Completed);
+    // Brought back: a scan indexes it again.
+    h.scanner.set_excluded(Vec::new());
+    h.full();
+    assert!(h.id_of("d/e/f.txt").is_some());
+}
