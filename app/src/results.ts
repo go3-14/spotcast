@@ -1,0 +1,365 @@
+// The list of results and the two rules it exists for:
+//   1. The selected result never changes because new results arrive.
+//   2. Results of an older query are never shown as if they were the newest one's.
+// Everything here is a pure function of the state and an action, so both rules are tested
+// without a page.
+
+import { type Part, cleanParts } from "./format";
+
+export type Kind = "app" | "file" | "photo";
+export type View = "all" | "apps" | "files" | "photos";
+export const VIEWS: readonly View[] = ["all", "apps", "files", "photos"];
+
+/** The most rows of a section the All view shows. */
+export const ALL_LIMITS = { apps: 4, files: 6 } as const;
+/** Tiles in one row of the photo grid. */
+export const GRID_COLUMNS = 5;
+
+interface WirePart {
+  text: string;
+  hit?: boolean;
+}
+
+export interface WireApp {
+  id: string;
+  name: string;
+  comment?: string | null;
+  icon?: string | null;
+  name_parts?: WirePart[];
+}
+
+export interface WireFile {
+  id: number;
+  path: string;
+  name: string;
+  kind: string;
+  modified?: number;
+  name_parts?: WirePart[];
+  snippet_parts?: WirePart[];
+  line?: number | null;
+  page?: number | null;
+  reason: string;
+  score?: number | null;
+}
+
+/** What the program sends for each reply of the newest search. */
+export interface WireReply {
+  generation: number;
+  complete: boolean;
+  apps?: WireApp[];
+  items?: WireFile[];
+  photos?: WireFile[];
+}
+
+export interface AppItem {
+  key: string;
+  kind: "app";
+  id: string;
+  name: string;
+  comment: string;
+  nameParts: Part[];
+  sig: string;
+}
+
+export interface FileItem {
+  key: string;
+  kind: "file" | "photo";
+  id: number;
+  path: string;
+  name: string;
+  fileKind: string;
+  nameParts: Part[];
+  snippetParts: Part[];
+  line: number | null;
+  page: number | null;
+  reason: string;
+  sig: string;
+}
+
+/** A result, as handed to `onSelect` and `onActivate`. */
+export type Item = AppItem | FileItem;
+
+export interface Sections {
+  apps: Item[];
+  files: Item[];
+  photos: Item[];
+}
+
+export type Motion =
+  | "up"
+  | "down"
+  | "left"
+  | "right"
+  | "pageUp"
+  | "pageDown"
+  | "home"
+  | "end";
+
+export interface State {
+  query: string;
+  /** The newest query's number. Replies of any other are ignored. */
+  generation: number;
+  view: View;
+  /** The rows on screen. While `pending` they belong to an older query. */
+  sections: Sections;
+  selectedKey: string | null;
+  /** The newest query's last reply has come. */
+  complete: boolean;
+  /** No reply of the newest query has come yet. */
+  pending: boolean;
+  /** Enter was pressed while `pending`: activate the first reply's selection. */
+  enterPending: boolean;
+  /** An item to activate now. The page activates it and sends `activated`. */
+  toActivate: Item | null;
+  /** The photo model has been silent for a while. */
+  photosSlow: boolean;
+}
+
+export type Action =
+  | { type: "query"; query: string; generation: number }
+  | { type: "reply"; reply: WireReply }
+  | { type: "expire"; generation: number }
+  | { type: "slow"; generation: number }
+  | { type: "view"; view: View }
+  | { type: "select"; key: string }
+  | { type: "move"; motion: Motion; page: number }
+  | { type: "enter" }
+  | { type: "activated" }
+  | { type: "hide" };
+
+export const initialState: State = {
+  query: "",
+  generation: 0,
+  view: "all",
+  sections: { apps: [], files: [], photos: [] },
+  selectedKey: null,
+  complete: false,
+  pending: true,
+  enterPending: false,
+  toActivate: null,
+  photosSlow: false,
+};
+
+export function appItem(app: WireApp): AppItem {
+  return {
+    key: `app:${app.id}`,
+    kind: "app",
+    id: app.id,
+    name: cleanParts([{ text: app.name }]).map((p) => p.text).join(""),
+    comment: cleanParts([{ text: app.comment ?? "" }], true).map((p) => p.text).join(""),
+    nameParts: cleanParts(app.name_parts?.length ? app.name_parts : [{ text: app.name }]),
+    sig: JSON.stringify(app),
+  };
+}
+
+export function fileItem(file: WireFile, kind: "file" | "photo"): FileItem {
+  return {
+    key: `${kind}:${file.id}`,
+    kind,
+    id: file.id,
+    path: file.path,
+    name: cleanParts([{ text: file.name }]).map((p) => p.text).join(""),
+    fileKind: file.kind,
+    nameParts: cleanParts(file.name_parts?.length ? file.name_parts : [{ text: file.name }]),
+    snippetParts: cleanParts(file.snippet_parts ?? [], true),
+    line: file.line ?? null,
+    page: file.page ?? null,
+    reason: file.reason,
+    sig: JSON.stringify(file),
+  };
+}
+
+function unique(items: Item[]): Item[] {
+  const seen = new Set<string>();
+  return items.filter((item) => !seen.has(item.key) && !!seen.add(item.key));
+}
+
+function fresh(reply: WireReply): Sections {
+  return {
+    apps: unique((reply.apps ?? []).map(appItem)),
+    files: unique((reply.items ?? []).map((f) => fileItem(f, "file"))),
+    photos: unique((reply.photos ?? []).map((f) => fileItem(f, "photo"))),
+  };
+}
+
+/**
+ * Merges a later reply of the same query into the rows on screen. Rows keep their place and
+ * their order; a row the reply no longer has stays only if it is selected; changed content
+ * is replaced in place; new rows go to the end.
+ */
+export function mergeSection(shown: Item[], incoming: Item[], selectedKey: string | null): Item[] {
+  const byKey = new Map(incoming.map((item) => [item.key, item]));
+  const out: Item[] = [];
+  const seen = new Set<string>();
+  for (const old of shown) {
+    const next = byKey.get(old.key);
+    if (next) {
+      out.push(next.sig === old.sig ? old : next);
+      seen.add(old.key);
+    } else if (old.key === selectedKey) {
+      out.push(old);
+      seen.add(old.key);
+    }
+  }
+  for (const item of incoming) if (!seen.has(item.key)) out.push(item);
+  return out;
+}
+
+/** The rows the view shows, in order, section by section. */
+export function visibleSections(sections: Sections, view: View): Sections {
+  switch (view) {
+    case "all":
+      return {
+        apps: sections.apps.slice(0, ALL_LIMITS.apps),
+        files: sections.files.slice(0, ALL_LIMITS.files),
+        photos: sections.photos,
+      };
+    case "apps":
+      return { apps: sections.apps, files: [], photos: [] };
+    case "files":
+      return { apps: [], files: sections.files, photos: [] };
+    case "photos":
+      return { apps: [], files: [], photos: sections.photos };
+  }
+}
+
+export function visibleItems(state: Pick<State, "sections" | "view">): Item[] {
+  const v = visibleSections(state.sections, state.view);
+  return [...v.apps, ...v.files, ...v.photos];
+}
+
+export function counts(sections: Sections): Record<View, number> {
+  const apps = sections.apps.length;
+  const files = sections.files.length;
+  const photos = sections.photos.length;
+  return { all: apps + files + photos, apps, files, photos };
+}
+
+export function selectedItem(state: State): Item | null {
+  if (state.selectedKey === null) return null;
+  return visibleItems(state).find((item) => item.key === state.selectedKey) ?? null;
+}
+
+function firstKey(state: Pick<State, "sections" | "view">): string | null {
+  return visibleItems(state)[0]?.key ?? null;
+}
+
+/** The index to select after `motion`, in the visible rows (photos last, in a grid). */
+export function moveIndex(items: readonly Item[], current: number, motion: Motion, page: number): number {
+  if (items.length === 0) return -1;
+  const last = items.length - 1;
+  if (current < 0) return motion === "end" ? last : 0;
+  const listCount = items.findIndex((item) => item.kind === "photo");
+  const lists = listCount < 0 ? items.length : listCount;
+  const inGrid = current >= lists;
+  const p = current - lists;
+  const photos = items.length - lists;
+  const clamp = (n: number) => Math.max(0, Math.min(last, n));
+  switch (motion) {
+    case "home":
+      return 0;
+    case "end":
+      return last;
+    case "left":
+      return inGrid ? clamp(Math.max(current - 1, lists)) : current;
+    case "right":
+      return inGrid ? clamp(current + 1) : current;
+    case "down":
+      if (!inGrid) return clamp(current + 1);
+      if (p + GRID_COLUMNS < photos) return current + GRID_COLUMNS;
+      // Below a shorter last row: its end.
+      return Math.floor(p / GRID_COLUMNS) < Math.floor((photos - 1) / GRID_COLUMNS) ? last : current;
+    case "up":
+      if (!inGrid) return clamp(current - 1);
+      if (p >= GRID_COLUMNS) return current - GRID_COLUMNS;
+      return lists > 0 ? lists - 1 : current;
+    case "pageDown":
+      return clamp(current + (inGrid ? 2 * GRID_COLUMNS : page));
+    case "pageUp":
+      return clamp(current - (inGrid ? 2 * GRID_COLUMNS : page));
+  }
+}
+
+export function reduce(state: State, action: Action): State {
+  switch (action.type) {
+    case "query": {
+      if (action.generation <= state.generation) return state;
+      return {
+        ...state,
+        query: action.query,
+        generation: action.generation,
+        complete: false,
+        pending: true,
+        enterPending: false,
+        toActivate: null,
+        photosSlow: false,
+      };
+    }
+    case "reply": {
+      const reply = action.reply;
+      if (reply.generation !== state.generation) return state;
+      const incoming = fresh(reply);
+      if (state.pending) {
+        const next: State = {
+          ...state,
+          sections: incoming,
+          complete: reply.complete,
+          pending: false,
+          enterPending: false,
+        };
+        next.selectedKey = firstKey(next);
+        if (state.enterPending && next.selectedKey !== null) {
+          next.toActivate = selectedItem(next);
+        }
+        return next;
+      }
+      const sections: Sections = {
+        apps: mergeSection(state.sections.apps, incoming.apps, state.selectedKey),
+        files: mergeSection(state.sections.files, incoming.files, state.selectedKey),
+        photos: mergeSection(state.sections.photos, incoming.photos, state.selectedKey),
+      };
+      const next: State = { ...state, sections, complete: reply.complete };
+      // Nothing was selected, so there was nothing to keep: take the first row.
+      if (next.selectedKey === null) next.selectedKey = firstKey(next);
+      return next;
+    }
+    case "expire": {
+      if (action.generation !== state.generation || !state.pending) return state;
+      return { ...state, sections: { apps: [], files: [], photos: [] }, selectedKey: null };
+    }
+    case "slow": {
+      if (action.generation !== state.generation || state.complete || state.photosSlow) return state;
+      return { ...state, photosSlow: true };
+    }
+    case "view": {
+      if (action.view === state.view) return state;
+      const next: State = { ...state, view: action.view };
+      if (!visibleItems(next).some((item) => item.key === next.selectedKey)) {
+        next.selectedKey = firstKey(next);
+      }
+      return next;
+    }
+    case "select": {
+      if (state.pending || state.selectedKey === action.key) return state;
+      if (!visibleItems(state).some((item) => item.key === action.key)) return state;
+      return { ...state, selectedKey: action.key };
+    }
+    case "move": {
+      if (state.pending) return state;
+      const items = visibleItems(state);
+      const current = items.findIndex((item) => item.key === state.selectedKey);
+      const index = moveIndex(items, current, action.motion, action.page);
+      const key = items[index]?.key ?? null;
+      return key === null || key === state.selectedKey ? state : { ...state, selectedKey: key };
+    }
+    case "enter": {
+      if (state.pending) return { ...state, enterPending: true };
+      const item = selectedItem(state);
+      return item ? { ...state, toActivate: item } : state;
+    }
+    case "activated":
+      return state.toActivate ? { ...state, toActivate: null } : state;
+    case "hide":
+      return state.enterPending ? { ...state, enterPending: false } : state;
+  }
+}

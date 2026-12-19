@@ -1,7 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import type { WireReply } from "./results";
 
 // Every call to Tauri is here, so that the components can be tested without it.
+
+export interface EngineState {
+  connected: boolean;
+  message?: string;
+}
 
 export interface Backend {
   /** Calls `callback` each time the window has just been shown. Returns a way to stop. */
@@ -12,6 +18,18 @@ export interface Backend {
   pageReady(): Promise<void>;
   /** Tells the program that a frame was painted after the window was shown. */
   painted(): Promise<void>;
+  /** Starts a search. Every key press has its own, higher `generation`. */
+  search(query: string, generation: number): Promise<void>;
+  /** Replies of the newest search. */
+  onResults(callback: (reply: WireReply) => void): Promise<() => void>;
+  onEngineState(callback: (state: EngineState) => void): Promise<() => void>;
+  engineState(): Promise<EngineState>;
+  /** The home folder, for writing `~`. */
+  home(): Promise<string | null>;
+  /** One request on a connection of its own, for later commands. Rejects with a sentence. */
+  request(body: { type: string; [field: string]: unknown }): Promise<unknown>;
+  /** How long the first results of a search took from the key press to the paint. */
+  resultsPainted(generation: number, millis: number): Promise<void>;
 }
 
 export function tauriBackend(): Backend {
@@ -27,6 +45,28 @@ export function tauriBackend(): Backend {
     },
     async painted() {
       await invoke("painted");
+    },
+    async search(query, generation) {
+      await invoke("search", { query, generation });
+    },
+    async onResults(callback) {
+      return listen<WireReply>("results", (event) => callback(event.payload));
+    },
+    async onEngineState(callback) {
+      return listen<EngineState>("engine-state", (event) => callback(event.payload));
+    },
+    async engineState() {
+      return invoke<EngineState>("engine_state");
+    },
+    async home() {
+      const info = await invoke<{ home: string | null }>("launcher_info");
+      return info.home;
+    },
+    async request(body) {
+      return invoke("engine_request", { body });
+    },
+    async resultsPainted(generation, millis) {
+      await invoke("results_painted", { generation, millis });
     },
   };
 }
