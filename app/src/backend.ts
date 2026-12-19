@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { WireReply } from "./results";
+import type { CommonFolder } from "./engine";
 
 // Every call to Tauri is here, so that the components can be tested without it.
 
@@ -30,6 +31,8 @@ export interface Backend {
   request(body: { type: string; [field: string]: unknown }): Promise<unknown>;
   /** How long the first results of a search took from the key press to the paint. */
   resultsPainted(generation: number, millis: number): Promise<void>;
+  /** Folders suggested for searching (only those that exist). Optional: fakes may leave it out. */
+  commonFolders?(): Promise<CommonFolder[]>;
 }
 
 export function tauriBackend(): Backend {
@@ -67,6 +70,9 @@ export function tauriBackend(): Backend {
     },
     async resultsPainted(generation, millis) {
       await invoke("results_painted", { generation, millis });
+    },
+    async commonFolders() {
+      return invoke<CommonFolder[]>("common_folders");
     },
   };
 }
