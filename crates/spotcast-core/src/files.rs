@@ -169,6 +169,13 @@ pub fn get(conn: &Connection, id: i64) -> Result<Option<FileEntry>> {
     Ok(stmt.query_row([id], row_to_entry).optional()?)
 }
 
+/// The entry with this exact stored path, if it is in a chosen folder.
+pub fn by_path(conn: &Connection, path: &str) -> Result<Option<FileEntry>> {
+    let sql = format!("{SELECT_ENTRY} WHERE path = ?1");
+    let mut stmt = conn.prepare_cached(&sql)?;
+    Ok(stmt.query_row([path], row_to_entry).optional()?)
+}
+
 pub fn for_each(conn: &Connection, mut f: impl FnMut(FileEntry)) -> Result<()> {
     let sql = format!("{SELECT_ENTRY} ORDER BY id");
     let mut stmt = conn.prepare_cached(&sql)?;
@@ -214,6 +221,30 @@ mod tests {
             .query_row("SELECT 'from-the-future'", [], |row| row.get(0))
             .unwrap();
         assert_eq!(kind, FileKind::Other);
+    }
+
+    #[test]
+    fn by_path_needs_the_exact_stored_path() {
+        let (_dir, db) = crate::db::test_support::temp_db();
+        db.write(|tx| {
+            tx.execute("INSERT INTO folders (path, added_at) VALUES ('/f', 0)", [])?;
+            tx.execute(
+                "INSERT INTO files (folder_id, path, name, kind, size, mtime_ns) \
+                 VALUES (1, '/f/a.jpg', 'a.jpg', 'image', 1, 1)",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let conn = db.reader().unwrap();
+        let found = by_path(&conn, "/f/a.jpg").unwrap().unwrap();
+        assert_eq!(
+            (found.name.as_str(), found.kind),
+            ("a.jpg", FileKind::Image)
+        );
+        assert!(by_path(&conn, "/f/A.jpg").unwrap().is_none());
+        assert!(by_path(&conn, "/f/a.jpg/").unwrap().is_none());
+        assert!(by_path(&conn, "/f/b.jpg").unwrap().is_none());
     }
 
     #[test]

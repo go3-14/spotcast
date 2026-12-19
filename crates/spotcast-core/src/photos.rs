@@ -163,6 +163,15 @@ pub struct VectorRow {
     pub bytes: Vec<u8>,
 }
 
+fn row_to_vector(row: &rusqlite::Row<'_>) -> rusqlite::Result<VectorRow> {
+    Ok(VectorRow {
+        file_id: row.get(0)?,
+        seq: row.get(1)?,
+        scale: row.get(2)?,
+        bytes: row.get(3)?,
+    })
+}
+
 /// Vectors of this model with a `seq` above `after_seq`, oldest first, at most `limit`.
 pub fn vectors_after(
     conn: &Connection,
@@ -174,15 +183,27 @@ pub fn vectors_after(
         "SELECT file_id, seq, scale, vector FROM image_vectors \
          WHERE model = ?1 AND seq > ?2 ORDER BY seq LIMIT ?3",
     )?;
-    let rows = stmt.query_map(params![model, after_seq, limit as i64], |row| {
-        Ok(VectorRow {
-            file_id: row.get(0)?,
-            seq: row.get(1)?,
-            scale: row.get(2)?,
-            bytes: row.get(3)?,
-        })
-    })?;
+    let rows = stmt.query_map(params![model, after_seq, limit as i64], row_to_vector)?;
     Ok(rows.collect::<std::result::Result<_, _>>()?)
+}
+
+/// The stored vector of one photo for this model, if it has one.
+pub fn vector_of(conn: &Connection, model: &str, file_id: i64) -> Result<Option<VectorRow>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT file_id, seq, scale, vector FROM image_vectors \
+         WHERE model = ?1 AND file_id = ?2",
+    )?;
+    Ok(stmt
+        .query_row(params![model, file_id], row_to_vector)
+        .optional()?)
+}
+
+/// The stored width and height of a photo, if its size is known.
+pub fn size_of(conn: &Connection, file_id: i64) -> Result<Option<(u32, u32)>> {
+    let mut stmt = conn.prepare_cached("SELECT width, height FROM images WHERE file_id = ?1")?;
+    Ok(stmt
+        .query_row([file_id], |row| Ok((row.get(0)?, row.get(1)?)))
+        .optional()?)
 }
 
 /// Looks up photos found in memory. A hit counts only if the database still has that
@@ -409,6 +430,22 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn a_photos_vector_and_size_can_be_read_alone() {
+        let (dir, db) = temp_db();
+        let id = add_photo(&db, dir.path(), "a.jpg");
+        let other = add_photo(&db, dir.path(), "b.jpg");
+        db.write(|tx| save(tx, id, MODEL, &data(300, 200, 1)))
+            .unwrap();
+        let conn = db.reader().unwrap();
+        let row = vector_of(&conn, MODEL, id).unwrap().unwrap();
+        assert_eq!((row.file_id, row.bytes.len()), (id, 2));
+        assert!(vector_of(&conn, "other-model", id).unwrap().is_none());
+        assert!(vector_of(&conn, MODEL, other).unwrap().is_none());
+        assert_eq!(size_of(&conn, id).unwrap(), Some((300, 200)));
+        assert_eq!(size_of(&conn, other).unwrap(), None);
     }
 
     #[test]

@@ -280,7 +280,7 @@ fn search_photos(
     Some(Vec::new())
 }
 
-fn photo_item(hit: &PhotoHit) -> ResultItem {
+pub(crate) fn photo_item(hit: &PhotoHit) -> ResultItem {
     ResultItem {
         id: hit.file.id,
         path: hit.file.path.clone(),

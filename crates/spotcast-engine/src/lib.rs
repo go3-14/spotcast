@@ -12,6 +12,7 @@ pub mod query_model;
 mod requests;
 mod search;
 mod shared;
+mod similar;
 
 use std::fmt;
 use std::path::PathBuf;

@@ -7,13 +7,16 @@ use spotcast_core::folders::{self, Folder, FolderState};
 use spotcast_core::scan::{ScanOptions, ScanOutcome};
 use spotcast_core::{ChangeSink, Database, Error, FileChange};
 use spotcast_proto::{
-    Body, FailureInfo, FolderInfo, MAX_FAILURES_LIMIT, PROTOCOL, PhotoStatus, ReplyBody,
-    StatusInfo, error_code,
+    Body, FailureInfo, FolderInfo, MAX_FAILURES_LIMIT, MAX_SEARCH_LIMIT, PROTOCOL, PhotoStatus,
+    ReplyBody, StatusInfo, error_code,
 };
 
 use crate::photos::MODEL_KEY;
+use crate::search::photo_item;
 use crate::shared::Shared;
+use crate::similar;
 
+#[derive(Debug)]
 pub(crate) struct ApiError {
     pub code: &'static str,
     pub message: String,
@@ -63,6 +66,7 @@ pub(crate) fn handle(shared: &Shared, body: Body) -> Reply {
             protocol: PROTOCOL,
             version: env!("CARGO_PKG_VERSION").to_string(),
         }),
+        Body::Similar { path, limit } => similar(shared, &path, limit),
         Body::Status => status(shared),
         Body::Folders => Ok(ReplyBody::Folders {
             folders: folders::list(&shared.db.reader()?)?
@@ -201,6 +205,27 @@ fn rescan(shared: &Shared, accept_empty: Option<&str>) -> Reply {
     }
     shared.rescan();
     Ok(done())
+}
+
+fn similar(shared: &Shared, path: &str, limit: u32) -> Reply {
+    if !(1..=MAX_SEARCH_LIMIT).contains(&limit) {
+        return Err(ApiError::new(
+            error_code::INVALID,
+            format!("the limit must be from 1 to {MAX_SEARCH_LIMIT}"),
+        ));
+    }
+    if !Path::new(path).is_absolute() {
+        return Err(ApiError::new(
+            error_code::INVALID,
+            "the photo path must be absolute",
+        ));
+    }
+    let hits = similar::find(&shared.db, &shared.photo_index, path, limit as usize)?;
+    Ok(ReplyBody::Results {
+        complete: true,
+        items: Vec::new(),
+        photos: hits.iter().map(photo_item).collect(),
+    })
 }
 
 fn failures(shared: &Shared, limit: u32) -> Reply {
