@@ -72,6 +72,7 @@ fn timed_search(client: &mut Client, query: &str) -> (Duration, Duration) {
         query: query.to_string(),
         limit: 50,
         photos: true,
+        apps: false,
     });
     let first = client.read();
     let first_at = started.elapsed();

@@ -120,6 +120,7 @@ fn start_in(home: &Home, text: &Arc<TextControl>, home_dir: Option<std::path::Pa
         Box::new(spotcast_core::watch::system_backend),
         Arc::new(FakeImages),
         Arc::new(query_model),
+        spotcast_engine::apps::fixed_apps(Vec::new()),
     )
     .unwrap()
 }
@@ -148,6 +149,7 @@ fn search(client: &mut Client, query: &str, photos: bool) -> Vec<Reply> {
         query: query.to_string(),
         limit: 50,
         photos,
+        apps: false,
     })
 }
 
@@ -307,6 +309,7 @@ fn names_and_contents_do_not_wait_for_the_model_to_load() {
         query: "bright".into(),
         limit: 50,
         photos: true,
+        apps: false,
     });
     // Both early replies arrive while the model is still loading.
     for _ in 0..2 {
@@ -347,6 +350,7 @@ fn a_newer_search_ends_one_that_waits_for_the_model() {
         query: "bright".into(),
         limit: 50,
         photos: true,
+        apps: false,
     });
     // Wait for its early replies, then replace it with a search that needs no model.
     for _ in 0..2 {
@@ -356,6 +360,7 @@ fn a_newer_search_ends_one_that_waits_for_the_model() {
         query: "bright".into(),
         limit: 50,
         photos: false,
+        apps: false,
     });
     let mut seen = Vec::new();
     while seen.len() < 3 {
@@ -443,6 +448,7 @@ fn deleted_replaced_and_renamed_photos_are_never_shown_afterwards() {
                         query: "bright".into(),
                         limit: 50,
                         photos: true,
+                        apps: false,
                     });
                     let ReplyBody::Results {
                         complete: true,

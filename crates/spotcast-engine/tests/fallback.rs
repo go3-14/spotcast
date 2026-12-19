@@ -20,6 +20,7 @@ fn failing_engine(home: &Home) -> Engine {
         },
         ShutdownHandle::new(),
         Box::new(|_sink| Err(spotcast_core::Error::Invalid("no watches left".into()))),
+        spotcast_engine::apps::fixed_apps(Vec::new()),
     )
     .unwrap()
 }

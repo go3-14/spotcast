@@ -96,6 +96,7 @@ fn a_copy_and_a_crop_of_a_photo_are_its_nearest_neighbours() {
         Box::new(spotcast_core::watch::system_backend),
         Arc::new(SiglipSource::new(None)),
         query_model,
+        spotcast_engine::apps::fixed_apps(Vec::new()),
     )
     .unwrap();
     let mut client = Client::connect(&home.socket());
