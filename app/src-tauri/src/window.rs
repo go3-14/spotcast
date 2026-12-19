@@ -13,6 +13,7 @@ use crate::bridge;
 use crate::control::{self, CONNECTION_TIME};
 use crate::engine::Engine;
 use crate::machine::{Action, Input, Machine};
+use crate::media::{self, Media};
 use crate::start::{Options, timing_enabled};
 
 const WINDOW: &str = "launcher";
@@ -68,6 +69,10 @@ impl Shared {
         if let Some(engine) = app.try_state::<Engine>() {
             engine.on_show();
         }
+        // Pictures may have changed while the launcher was hidden.
+        if let Some(media) = app.try_state::<Media>() {
+            media.clear_cache();
+        }
         let _ = app.emit_to(WINDOW, SHOWN_EVENT, ());
     }
 
@@ -118,9 +123,15 @@ pub fn run(options: Options, listener: Listener) -> Result<()> {
     let for_events = shared.clone();
     let for_setup = shared.clone();
     let listener = Arc::new(listener);
+    let media = Media::start(bridge::engine_socket());
+    let for_protocol = media.clone();
 
     let app = tauri::Builder::default()
         .manage(shared)
+        .manage(media)
+        .register_asynchronous_uri_scheme_protocol("thumb", move |_context, request, responder| {
+            for_protocol.protocol(request, responder);
+        })
         .invoke_handler(tauri::generate_handler![
             page_ready,
             hide_launcher,
@@ -129,7 +140,8 @@ pub fn run(options: Options, listener: Listener) -> Result<()> {
             bridge::engine_state,
             bridge::launcher_info,
             bridge::engine_request,
-            bridge::results_painted
+            bridge::results_painted,
+            media::preview
         ])
         .on_window_event(move |window, event| {
             if window.label() != WINDOW {

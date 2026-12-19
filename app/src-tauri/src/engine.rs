@@ -31,7 +31,7 @@ const WRITE_TIME: Duration = Duration::from_secs(2);
 /// How long `request` may take in all.
 pub const REQUEST_TIME: Duration = Duration::from_secs(5);
 /// The biggest reply line we accept. 200 files with snippets are well below this.
-const MAX_REPLY_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_REPLY_BYTES: usize = 8 * 1024 * 1024;
 /// How many results of each kind the launcher asks for.
 const SEARCH_LIMIT: u32 = spotcast_proto::MAX_SEARCH_LIMIT;
 
@@ -303,39 +303,7 @@ impl Link {
 
     /// Connects, says hello, and starts the reader of this connection.
     fn connect(&self, number: u64) -> Result<Connection, String> {
-        let mut stream = Stream::connect(&self.socket).map_err(|e| e.to_string())?;
-        stream
-            .set_write_timeout(Some(WRITE_TIME))
-            .map_err(|e| e.to_string())?;
-        stream
-            .set_read_timeout(Some(HELLO_TIME))
-            .map_err(|e| e.to_string())?;
-        let hello = Request {
-            id: 0,
-            body: Body::Hello { protocol: PROTOCOL },
-        };
-        stream
-            .write_all(&encode_line(&hello))
-            .map_err(|e| e.to_string())?;
-        let writer = stream.try_clone().map_err(|e| e.to_string())?;
-        let mut reader = BufReader::new(stream);
-        let mut buf = Vec::new();
-        match read_line(&mut reader, &mut buf, MAX_REPLY_BYTES) {
-            Ok(Line::Data) => {}
-            _ => return Err("the engine did not say hello".into()),
-        }
-        match parse_reply(&buf) {
-            Ok(Reply {
-                body: ReplyBody::Hello { .. },
-                ..
-            }) => {}
-            _ => return Err("the engine did not say hello".into()),
-        }
-        // From here on the reader waits as long as it takes.
-        reader
-            .get_ref()
-            .set_read_timeout(None)
-            .map_err(|e| e.to_string())?;
+        let Greeted { writer, reader } = hello(&self.socket)?;
         let current = self.current.clone();
         let sink = self.sink.clone();
         let tx = self.tx.clone();
@@ -391,6 +359,52 @@ impl Link {
             }
         }
     }
+}
+
+/// A connection that has said hello. `reader` reads the same socket as `writer`, and waits
+/// as long as it takes for a reply (the caller sets any limit it needs).
+pub struct Greeted {
+    pub writer: Stream,
+    pub reader: BufReader<Stream>,
+}
+
+/// Connects to the engine at `socket` and says hello. Shared by the search link and the
+/// media pool, so both speak the same protocol the same way.
+pub fn hello(socket: &Path) -> Result<Greeted, String> {
+    let mut stream = Stream::connect(socket).map_err(|e| e.to_string())?;
+    stream
+        .set_write_timeout(Some(WRITE_TIME))
+        .map_err(|e| e.to_string())?;
+    stream
+        .set_read_timeout(Some(HELLO_TIME))
+        .map_err(|e| e.to_string())?;
+    let hello = Request {
+        id: 0,
+        body: Body::Hello { protocol: PROTOCOL },
+    };
+    stream
+        .write_all(&encode_line(&hello))
+        .map_err(|e| e.to_string())?;
+    let writer = stream.try_clone().map_err(|e| e.to_string())?;
+    let mut reader = BufReader::new(stream);
+    let mut buf = Vec::new();
+    match read_line(&mut reader, &mut buf, MAX_REPLY_BYTES) {
+        Ok(Line::Data) => {}
+        _ => return Err("the engine did not say hello".into()),
+    }
+    match parse_reply(&buf) {
+        Ok(Reply {
+            body: ReplyBody::Hello { .. },
+            ..
+        }) => {}
+        _ => return Err("the engine did not say hello".into()),
+    }
+    // From here on the reader waits as long as it takes.
+    reader
+        .get_ref()
+        .set_read_timeout(None)
+        .map_err(|e| e.to_string())?;
+    Ok(Greeted { writer, reader })
 }
 
 fn search_request(id: u64, query: String) -> Request {
