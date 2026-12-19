@@ -30,6 +30,19 @@ pub struct SearchArgs {
 }
 
 #[derive(Args)]
+pub struct SimilarArgs {
+    /// The photo to compare with. Its folder must be searched.
+    #[arg(value_name = "PHOTO")]
+    pub photo: PathBuf,
+    /// Most photos to show.
+    #[arg(long, default_value_t = DEFAULT_LIMIT, value_parser = clap::value_parser!(u32).range(1..=i64::from(MAX_SEARCH_LIMIT)))]
+    pub limit: u32,
+    /// Print the photos as a JSON array.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Args)]
 pub struct StatusArgs {
     /// Print the status as JSON.
     #[arg(long)]
@@ -112,6 +125,25 @@ pub fn search(args: SearchArgs) -> Result<()> {
         home().as_deref(),
         bold,
     ))
+}
+
+pub fn similar(args: SimilarArgs) -> Result<()> {
+    let path = absolute(&args.photo)?;
+    let body = Client::connect()?.call(Body::Similar {
+        path,
+        limit: args.limit,
+    })?;
+    let ReplyBody::Results { photos, .. } = body else {
+        bail!("the engine gave an unexpected answer");
+    };
+    if args.json {
+        return say([serde_json::to_string(&photos)?]);
+    }
+    if photos.is_empty() {
+        return say(["No similar photos.".to_string()]);
+    }
+    let bold = std::io::stdout().is_terminal();
+    say(render::photo_lines(&photos, home().as_deref(), bold))
 }
 
 pub fn status(args: StatusArgs) -> Result<()> {
