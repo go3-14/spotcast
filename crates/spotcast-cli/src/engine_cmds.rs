@@ -19,9 +19,13 @@ pub struct SearchArgs {
     /// Most results to show.
     #[arg(long, default_value_t = DEFAULT_LIMIT, value_parser = clap::value_parser!(u32).range(1..=i64::from(MAX_SEARCH_LIMIT)))]
     pub limit: u32,
-    /// Print the results as JSON.
+    /// Print the results as JSON: files first, then photos, which have the reason
+    /// "looks_like" and a score.
     #[arg(long)]
     pub json: bool,
+    /// Do not look for photos that match the text.
+    #[arg(long)]
+    pub no_photos: bool,
 }
 
 #[derive(Args)]
@@ -88,27 +92,25 @@ pub fn search(args: SearchArgs) -> Result<()> {
     let body = Client::connect()?.call(Body::Search {
         query,
         limit: args.limit,
-        photos: true,
+        photos: !args.no_photos,
     })?;
-    let ReplyBody::Results { items, .. } = body else {
+    let ReplyBody::Results { items, photos, .. } = body else {
         bail!("the engine gave an unexpected answer");
     };
     if args.json {
-        return say([serde_json::to_string(&items)?]);
+        let all: Vec<_> = items.iter().chain(&photos).collect();
+        return say([serde_json::to_string(&all)?]);
     }
-    if items.is_empty() {
+    if items.is_empty() && photos.is_empty() {
         return say(["No matches.".to_string()]);
     }
     let bold = std::io::stdout().is_terminal();
-    let home = home();
-    for (n, item) in items.iter().enumerate() {
-        let mut lines = render::result_lines(item, home.as_deref(), bold);
-        if n > 0 {
-            lines.insert(0, String::new());
-        }
-        say(lines)?;
-    }
-    Ok(())
+    say(render::search_lines(
+        &items,
+        &photos,
+        home().as_deref(),
+        bold,
+    ))
 }
 
 pub fn status(args: StatusArgs) -> Result<()> {
