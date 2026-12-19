@@ -3,7 +3,6 @@
 
 mod conn;
 mod engine;
-mod instance;
 mod merge;
 pub mod photo_index;
 mod photo_query;
@@ -70,6 +69,15 @@ impl std::error::Error for StartError {}
 impl From<std::io::Error> for StartError {
     fn from(e: std::io::Error) -> Self {
         StartError::Other(e.to_string())
+    }
+}
+
+impl From<spotcast_platform::instance::LockError> for StartError {
+    fn from(e: spotcast_platform::instance::LockError) -> Self {
+        match e {
+            spotcast_platform::instance::LockError::AlreadyRunning => StartError::AlreadyRunning,
+            spotcast_platform::instance::LockError::Other(text) => StartError::Other(text),
+        }
     }
 }
 

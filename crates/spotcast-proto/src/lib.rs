@@ -4,9 +4,12 @@
 //! The client picks the `id` of a request, and every reply to it carries the same `id`.
 //! Fields this version does not know are ignored, so old and new versions can talk.
 
+pub mod launcher;
+mod lines;
 mod reply;
 mod request;
 
+pub use lines::{Line, read_line};
 pub use reply::{
     FailureInfo, FolderInfo, Part, PhotoStatus, Reason, Reply, ReplyBody, ResultItem, StatusInfo,
     error_code,
