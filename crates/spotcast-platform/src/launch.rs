@@ -18,27 +18,103 @@ use std::process::Child;
 /// it. `argv[0]` must be an absolute path to a program, or a program name found on `PATH`.
 /// A missing program is an error, not a silent failure.
 pub fn spawn_detached(argv: &[OsString], working_dir: Option<&Path>) -> io::Result<()> {
+    spawn_detached_with_env(argv, working_dir, &[])
+}
+
+/// `spawn_detached` with some environment variables changed for the program only. Each
+/// entry sets the variable to the value, or removes it when the value is `None`. The
+/// program's own environment is otherwise the one of this process.
+pub fn spawn_detached_with_env(
+    argv: &[OsString],
+    working_dir: Option<&Path>,
+    env: &[(OsString, Option<OsString>)],
+) -> io::Result<()> {
     #[cfg(unix)]
     {
         let path_var = std::env::var_os("PATH");
         let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR");
-        let child = start(
+        let child = start_with_env(
             argv,
             working_dir,
             path_var.as_deref(),
             runtime_dir.as_deref(),
+            env,
         )?;
         reap(child);
         Ok(())
     }
     #[cfg(not(unix))]
     {
-        let _ = (argv, working_dir);
+        let _ = (argv, working_dir, env);
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "starting programs in the background is not supported on this system yet",
         ))
     }
+}
+
+/// Whether a program of this name is on the search path of this process. Only the name is
+/// checked: a name with folders in it is never on the path.
+pub fn on_path(name: &str) -> bool {
+    #[cfg(unix)]
+    {
+        let path_var = std::env::var_os("PATH");
+        find_program(OsStr::new(name), path_var.as_deref()).is_ok()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = name;
+        false
+    }
+}
+
+/// The words that run a program in a terminal, before the program and its arguments. The
+/// first terminal found wins, in this order: `xdg-terminal-exec` on the search path, then
+/// the program named by `$TERMINAL`, then the common ones. `has` says whether a program
+/// is on the search path. Returns `None` when there is none.
+pub fn terminal_prefix(
+    terminal_var: Option<&str>,
+    has: impl Fn(&str) -> bool,
+) -> Option<Vec<String>> {
+    if has("xdg-terminal-exec") {
+        return Some(vec!["xdg-terminal-exec".to_string()]);
+    }
+    // `$TERMINAL` names one program. A value with spaces is not a program name, so it is skipped.
+    if let Some(name) = terminal_var.map(str::trim).filter(|v| !v.is_empty()) {
+        if !name.contains(char::is_whitespace) && has(name) {
+            return Some(vec![name.to_string(), "-e".to_string()]);
+        }
+    }
+    for (name, flag) in TERMINALS {
+        if has(name) {
+            let mut words = vec![(*name).to_string()];
+            words.extend(flag.iter().map(|f| (*f).to_string()));
+            return Some(words);
+        }
+    }
+    None
+}
+
+/// The terminal programs we know, each with the argument that comes before the command.
+/// `kitty` takes the command straight after its name.
+const TERMINALS: &[(&str, &[&str])] = &[
+    ("foot", &["-e"]),
+    ("alacritty", &["-e"]),
+    ("ghostty", &["-e"]),
+    ("kitty", &[]),
+    ("konsole", &["-e"]),
+    ("gnome-terminal", &["--"]),
+    ("xterm", &["-e"]),
+];
+
+/// The full command that runs `argv` in a terminal: the terminal's words, then `argv`
+/// unchanged, one argument each.
+pub fn in_terminal(prefix: &[String], argv: &[OsString]) -> Vec<OsString> {
+    prefix
+        .iter()
+        .map(OsString::from)
+        .chain(argv.iter().cloned())
+        .collect()
 }
 
 /// Starts the program and returns its child process. Callers either wait for it briefly and
@@ -50,6 +126,18 @@ pub(crate) fn start(
     working_dir: Option<&Path>,
     path_var: Option<&OsStr>,
     runtime_dir: Option<&OsStr>,
+) -> io::Result<Child> {
+    start_with_env(argv, working_dir, path_var, runtime_dir, &[])
+}
+
+/// `start` with environment changes for the program (see `spawn_detached_with_env`).
+#[cfg(unix)]
+pub(crate) fn start_with_env(
+    argv: &[OsString],
+    working_dir: Option<&Path>,
+    path_var: Option<&OsStr>,
+    runtime_dir: Option<&OsStr>,
+    env: &[(OsString, Option<OsString>)],
 ) -> io::Result<Child> {
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
@@ -72,6 +160,12 @@ pub(crate) fn start(
         .stderr(Stdio::null())
         // Its own process group, so a signal sent to ours does not reach it.
         .process_group(0);
+    for (name, value) in env {
+        match value {
+            Some(value) => command.env(name, value),
+            None => command.env_remove(name),
+        };
+    }
     if let Some(dir) = working_dir.filter(|dir| dir.is_dir()) {
         command.current_dir(dir);
     }
@@ -356,5 +450,81 @@ mod tests {
             b"line\nbreak",
         ];
         assert_eq!(logged, expected);
+    }
+}
+
+#[cfg(test)]
+mod terminal_tests {
+    use super::*;
+
+    /// A search path that has exactly the given programs.
+    fn only(programs: &'static [&'static str]) -> impl Fn(&str) -> bool {
+        move |name| programs.contains(&name)
+    }
+
+    fn words(list: &[&str]) -> Option<Vec<String>> {
+        Some(list.iter().map(|w| (*w).to_string()).collect())
+    }
+
+    #[test]
+    fn xdg_terminal_exec_is_preferred_to_everything() {
+        let has = only(&["xdg-terminal-exec", "foot", "xterm"]);
+        assert_eq!(
+            terminal_prefix(Some("xterm"), has),
+            words(&["xdg-terminal-exec"])
+        );
+    }
+
+    #[test]
+    fn the_terminal_variable_comes_before_the_known_terminals() {
+        let has = only(&["foot", "mything"]);
+        assert_eq!(
+            terminal_prefix(Some("mything"), &has),
+            words(&["mything", "-e"])
+        );
+        assert_eq!(terminal_prefix(Some("missing"), &has), words(&["foot", "-e"]));
+    }
+
+    #[test]
+    fn a_terminal_variable_with_spaces_is_not_a_program_name() {
+        let has = only(&["xterm"]);
+        assert_eq!(terminal_prefix(Some("my term -x"), &has), words(&["xterm", "-e"]));
+        assert_eq!(terminal_prefix(Some("  "), &has), words(&["xterm", "-e"]));
+    }
+
+    #[test]
+    fn each_known_terminal_gets_its_execute_argument() {
+        let cases: &[(&str, &[&str])] = &[
+            ("alacritty", &["alacritty", "-e"]),
+            ("ghostty", &["ghostty", "-e"]),
+            ("kitty", &["kitty"]),
+            ("konsole", &["konsole", "-e"]),
+            ("gnome-terminal", &["gnome-terminal", "--"]),
+            ("xterm", &["xterm", "-e"]),
+        ];
+        for (name, expected) in cases {
+            let only_this = move |n: &str| n == *name;
+            assert_eq!(terminal_prefix(None, only_this), words(expected), "{name}");
+        }
+    }
+
+    #[test]
+    fn no_terminal_means_none() {
+        assert_eq!(terminal_prefix(None, |_| false), None);
+    }
+
+    #[test]
+    fn the_command_follows_the_terminal_words_unchanged() {
+        let prefix = words(&["gnome-terminal", "--"]).unwrap();
+        let argv = vec![OsString::from("-a b"), OsString::from("'q'")];
+        assert_eq!(
+            in_terminal(&prefix, &argv),
+            vec![
+                OsString::from("gnome-terminal"),
+                OsString::from("--"),
+                OsString::from("-a b"),
+                OsString::from("'q'"),
+            ]
+        );
     }
 }
