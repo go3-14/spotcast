@@ -33,3 +33,8 @@ tempfile.workspace = true
 
 [lints]
 workspace = true
+
+# The clipboard and icon themes are GTK's. Tauri already builds GTK on Linux; this names the
+# same version so the launcher can call it.
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.19"
