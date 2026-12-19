@@ -255,7 +255,8 @@ impl JobHandler for PhotoHandler {
         let mut slot = lock(&self.model);
         slot.as_ref()?;
         if idle_for >= self.unload_after {
-            *slot = None;
+            drop(slot.take());
+            spotcast_platform::memory::trim_heap();
             return None;
         }
         Some(self.unload_after - idle_for)

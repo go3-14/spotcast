@@ -1,4 +1,4 @@
-//! Merging name matches and keyword matches into one list. Issue #16 will extend this.
+//! Merging name matches and keyword matches into one list. Photos are a list of their own.
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;

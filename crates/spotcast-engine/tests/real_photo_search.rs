@@ -174,6 +174,9 @@ fn recall_speed_and_memory_with_the_real_models() {
         "memory: before loading {rss_before:.0} MB, text model loaded {rss_loaded:.0} MB, \
          after unloading {rss_after:.0} MB"
     );
+    if cfg!(target_env = "gnu") {
+        assert!(rss_after < 150.0, "{rss_after:.0} MB left after unloading");
+    }
 
     // Recall at 10 through the socket, with the minimum score.
     let mut hit10 = 0;

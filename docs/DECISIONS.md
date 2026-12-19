@@ -83,7 +83,9 @@ One short entry per major decision. Newer entries replace older ones rather than
 
 The real-model test asserts under 150 MB after unloading on Linux with glibc.
 
-**Costs:** one `unsafe` call, the only one in the workspace, with a safety note. It needs the `libc` crate on that target only. Failure is ignored, which costs memory but no correctness.
+**Small blocks:** loading the tokenizer makes many small allocations, which the threshold does not cover. After the text model was unloaded, 217 MB stayed. So after either model is unloaded, the engine also calls `malloc_trim` (`trim_heap`), which brings that down to about 40 MB, the same as before loading.
+
+**Costs:** two `unsafe` calls, the only ones in the workspace, each with a safety note. It needs the `libc` crate on that target only. Failure is ignored, which costs memory but no correctness.
 
 ## 12. Photos need a score of 0.09
 

@@ -290,8 +290,10 @@ impl Shared {
             let work = match self.next_work(model.is_some()) {
                 Work::Stop => break,
                 Work::Unload => {
-                    model = None;
+                    // Dropped here, not only replaced, so that the trim finds it free.
+                    drop(model.take());
                     self.set_loaded(false);
+                    spotcast_platform::memory::trim_heap();
                     continue;
                 }
                 work => work,
