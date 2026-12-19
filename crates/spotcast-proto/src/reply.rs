@@ -36,6 +36,10 @@ pub enum ReplyBody {
         file: FileRef,
     },
     Status(StatusInfo),
+    /// The settings, as they are after a change.
+    Settings {
+        settings: SettingsInfo,
+    },
     Folders {
         folders: Vec<FolderInfo>,
     },
@@ -198,6 +202,42 @@ pub struct StatusInfo {
     pub photos: PhotoStatus,
     /// Plain sentences about things the user may want to fix.
     pub problems: Vec<String>,
+    /// How far text and photo work has got. Older engines do not send it.
+    #[serde(default)]
+    pub progress: ProgressInfo,
+}
+
+/// The user's settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettingsInfo {
+    /// Whether the text of files is read.
+    pub contents: bool,
+    /// Whether photos are indexed.
+    pub photos: bool,
+    /// "slow", "pause" or "normal".
+    pub battery: String,
+    /// Absolute folder paths that are left out.
+    pub excluded: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ProgressInfo {
+    pub text: KindProgress,
+    pub photos: KindProgress,
+}
+
+/// Progress of one kind of work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct KindProgress {
+    /// Jobs that finished a try since the engine started.
+    #[serde(default)]
+    pub done: u64,
+    /// Jobs queued or running now. Switched-off and blocked work is not counted.
+    #[serde(default)]
+    pub left: u64,
+    /// Seconds until done, from the speed measured so far. Absent when not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seconds_left: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -340,8 +380,28 @@ mod tests {
                     model: "ready".into(),
                 },
                 problems: vec!["The folder /mnt/usb cannot be read right now.".into()],
+                progress: ProgressInfo {
+                    text: KindProgress {
+                        done: 900,
+                        left: 1205,
+                        seconds_left: Some(240),
+                    },
+                    photos: KindProgress::default(),
+                },
             }),
-            r#"{"id":4,"type":"status","version":"0.1.0","files":98112,"folders":2,"waiting":1204,"retrying":1,"running":0,"failed":3,"paused":false,"on_battery":false,"scanning":false,"watched":40,"unwatched":0,"photos":{"indexed":120,"waiting":492,"model":"ready"},"problems":["The folder /mnt/usb cannot be read right now."]}"#,
+            r#"{"id":4,"type":"status","version":"0.1.0","files":98112,"folders":2,"waiting":1204,"retrying":1,"running":0,"failed":3,"paused":false,"on_battery":false,"scanning":false,"watched":40,"unwatched":0,"photos":{"indexed":120,"waiting":492,"model":"ready"},"problems":["The folder /mnt/usb cannot be read right now."],"progress":{"text":{"done":900,"left":1205,"seconds_left":240},"photos":{"done":0,"left":0}}}"#,
+        );
+        check(
+            6,
+            ReplyBody::Settings {
+                settings: SettingsInfo {
+                    contents: false,
+                    photos: true,
+                    battery: "pause".into(),
+                    excluded: vec!["/data/docs/a".into()],
+                },
+            },
+            r#"{"id":6,"type":"settings","settings":{"contents":false,"photos":true,"battery":"pause","excluded":["/data/docs/a"]}}"#,
         );
         check(
             5,
@@ -387,6 +447,19 @@ mod tests {
             r#"{"id":0,"type":"error","code":"bad_request","message":"the request is not valid JSON"}"#,
         );
     }
+    #[test]
+    fn a_status_from_an_older_engine_still_parses() {
+        // No progress, and no seconds_left: the fields take their defaults.
+        let old = br#"{"id":9,"type":"status","version":"0.1.0","files":3,"folders":1,"waiting":2,"retrying":0,"running":0,"failed":0,"paused":false,"on_battery":false,"scanning":false,"watched":1,"unwatched":0,"photos":{"indexed":0,"waiting":0,"model":"missing"},"problems":[]}"#;
+        let reply = parse_reply(old).unwrap();
+        let ReplyBody::Status(status) = reply.body else {
+            panic!("not a status reply");
+        };
+        assert_eq!(status.files, 3);
+        assert_eq!(status.progress, ProgressInfo::default());
+        assert_eq!(status.progress.text.seconds_left, None);
+    }
+
     #[test]
     fn applications_are_sent_only_when_there_are_some() {
         check(

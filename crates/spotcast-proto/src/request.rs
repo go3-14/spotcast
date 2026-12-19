@@ -59,6 +59,21 @@ pub enum Body {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         accept_empty: Option<String>,
     },
+    /// Replies `settings` with the settings as they are now.
+    Settings,
+    /// Changes only the fields given. `excluded` is the whole new list of excluded folders.
+    /// Replies `settings` with the state after the change. A bad value replies `invalid`
+    /// and changes nothing.
+    ChangeSettings {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        contents: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        photos: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        battery: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        excluded: Option<Vec<String>>,
+    },
     Pause,
     Resume,
     RetryFailed,
@@ -228,6 +243,25 @@ mod tests {
             r#"{"id":7,"type":"rescan","accept_empty":"/data/docs"}"#,
             Body::Rescan {
                 accept_empty: Some("/data/docs".into()),
+            },
+        );
+        roundtrip(r#"{"id":7,"type":"settings"}"#, Body::Settings);
+        roundtrip(
+            r#"{"id":7,"type":"change_settings","contents":false}"#,
+            Body::ChangeSettings {
+                contents: Some(false),
+                photos: None,
+                battery: None,
+                excluded: None,
+            },
+        );
+        roundtrip(
+            r#"{"id":7,"type":"change_settings","photos":true,"battery":"pause","excluded":["/data/docs/a"]}"#,
+            Body::ChangeSettings {
+                contents: None,
+                photos: Some(true),
+                battery: Some("pause".into()),
+                excluded: Some(vec!["/data/docs/a".into()]),
             },
         );
         roundtrip(r#"{"id":7,"type":"pause"}"#, Body::Pause);
