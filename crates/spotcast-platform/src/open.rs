@@ -52,10 +52,7 @@ pub fn open(path: &Path) -> Result<(), OpenError> {
 /// `open` with environment changes for the opener, as in `launch::spawn_detached_with_env`.
 /// The launcher passes the variables it set itself back to their values at start, so a
 /// program opened from it does not inherit them.
-pub fn open_with_env(
-    path: &Path,
-    env: &[(OsString, Option<OsString>)],
-) -> Result<(), OpenError> {
+pub fn open_with_env(path: &Path, env: &[(OsString, Option<OsString>)]) -> Result<(), OpenError> {
     #[cfg(unix)]
     {
         let path_var = std::env::var_os("PATH");
@@ -79,10 +76,7 @@ pub fn reveal(path: &Path) -> Result<(), OpenError> {
 }
 
 /// `reveal` with environment changes for the programs it starts (see `open_with_env`).
-pub fn reveal_with_env(
-    path: &Path,
-    env: &[(OsString, Option<OsString>)],
-) -> Result<(), OpenError> {
+pub fn reveal_with_env(path: &Path, env: &[(OsString, Option<OsString>)]) -> Result<(), OpenError> {
     #[cfg(unix)]
     {
         let path_var = std::env::var_os("PATH");

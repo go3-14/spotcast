@@ -7,6 +7,15 @@ use std::time::Duration;
 /// How long a worker waits for the main thread to answer.
 const MAIN_THREAD_WAIT: Duration = Duration::from_secs(2);
 
+/// The answer for one icon. `TryAgain` means the main thread did not answer in time, which
+/// says nothing about the icon, so it must not be remembered.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Lookup {
+    Png(Vec<u8>),
+    NoIcon,
+    TryAgain,
+}
+
 #[cfg(target_os = "linux")]
 mod linux {
     use std::fs;
@@ -16,7 +25,7 @@ mod linux {
     use gtk::prelude::IconThemeExt;
     use tauri::AppHandle;
 
-    use super::MAIN_THREAD_WAIT;
+    use super::{Lookup, MAIN_THREAD_WAIT};
 
     /// The largest icon file that is read. Real icons are a few kilobytes.
     const MAX_ICON_FILE_BYTES: u64 = 2 * 1024 * 1024;
@@ -40,18 +49,26 @@ mod linux {
 
     /// The PNG for an icon, at `ICON_PX` times `scale`. An absolute path to a small png, svg
     /// or xpm file is read directly; anything else is looked up in the icon theme.
-    pub fn icon_png(app: &AppHandle, icon: &str, scale: i32) -> Option<Vec<u8>> {
+    pub fn icon_png(app: &AppHandle, icon: &str, scale: i32) -> Lookup {
         let px = ICON_PX * scale.max(1);
         if let Some(png) = file_png(Path::new(icon), px) {
-            return Some(png);
+            return Lookup::Png(png);
         }
         let (done, answer) = mpsc::channel();
         let name = icon.to_string();
-        app.run_on_main_thread(move || {
-            let _ = done.send(theme_png(&name, ICON_PX, scale));
-        })
-        .ok()?;
-        answer.recv_timeout(MAIN_THREAD_WAIT).ok().flatten()
+        if app
+            .run_on_main_thread(move || {
+                let _ = done.send(theme_png(&name, ICON_PX, scale));
+            })
+            .is_err()
+        {
+            return Lookup::TryAgain;
+        }
+        match answer.recv_timeout(MAIN_THREAD_WAIT) {
+            Ok(Some(png)) => Lookup::Png(png),
+            Ok(None) => Lookup::NoIcon,
+            Err(_) => Lookup::TryAgain,
+        }
     }
 
     /// A regular file of a picture kind, under the size limit, rendered by GTK's pixbuf.
@@ -94,6 +111,6 @@ pub fn copy_text(_app: &AppHandle, _text: &str) -> Result<(), String> {
 
 /// Not on this system yet: applications have no icons here.
 #[cfg(not(target_os = "linux"))]
-pub fn icon_png(_app: &AppHandle, _icon: &str, _scale: i32) -> Option<Vec<u8>> {
-    None
+pub fn icon_png(_app: &AppHandle, _icon: &str, _scale: i32) -> Lookup {
+    Lookup::NoIcon
 }

@@ -135,19 +135,9 @@ pub fn in_terminal(prefix: &[String], argv: &[OsString]) -> Vec<OsString> {
 }
 
 /// Starts the program and returns its child process. Callers either wait for it briefly and
-/// then `reap` it, or let it run. The search path and runtime folder are parameters, so
-/// tests choose them and never touch the real systemd.
-#[cfg(unix)]
-pub(crate) fn start(
-    argv: &[OsString],
-    working_dir: Option<&Path>,
-    path_var: Option<&OsStr>,
-    runtime_dir: Option<&OsStr>,
-) -> io::Result<Child> {
-    start_with_env(argv, working_dir, path_var, runtime_dir, &[])
-}
-
-/// `start` with environment changes for the program (see `spawn_detached_with_env`).
+/// then `reap` it, or let it run. The search path, runtime folder and environment changes are
+/// parameters, so tests choose them and never touch the real systemd. The changes are applied
+/// as in `spawn_detached_with_env`.
 #[cfg(unix)]
 pub(crate) fn start_with_env(
     argv: &[OsString],
@@ -358,7 +348,7 @@ mod tests {
 
     #[test]
     fn an_empty_command_is_invalid() {
-        let err = start(&[], None, None, None).unwrap_err();
+        let err = start_with_env(&[], None, None, None, &[]).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
     }
 
@@ -393,7 +383,7 @@ mod tests {
             target.as_os_str().to_owned(),
         ];
         let path = std::env::var_os("PATH");
-        let child = start(&argv, Some(dir.path()), path.as_deref(), None).unwrap();
+        let child = start_with_env(&argv, Some(dir.path()), path.as_deref(), None, &[]).unwrap();
         reap(child);
         wait_for_file(&target);
     }
@@ -406,7 +396,7 @@ mod tests {
         let argv = vec![OsString::from("touch"), target.as_os_str().to_owned()];
         let gone = dir.path().join("no-such-folder");
         let path = std::env::var_os("PATH");
-        let child = start(&argv, Some(&gone), path.as_deref(), None).unwrap();
+        let child = start_with_env(&argv, Some(&gone), path.as_deref(), None, &[]).unwrap();
         reap(child);
         wait_for_file(&target);
     }
@@ -436,7 +426,8 @@ mod tests {
             OsString::from("line\nbreak"),
         ];
         let path = Some(bin.path().as_os_str());
-        let child = start(&argv, None, path, Some(runtime.path().as_os_str())).unwrap();
+        let child =
+            start_with_env(&argv, None, path, Some(runtime.path().as_os_str()), &[]).unwrap();
         reap(child);
         wait_for_file(&log);
         // Wait until the fake has written everything: the last argument is written last.
@@ -539,10 +530,16 @@ mod terminal_tests {
     #[test]
     fn a_named_terminal_gets_its_own_argument_not_the_default() {
         let has = |name: &str| name != "xdg-terminal-exec";
-        assert_eq!(terminal_prefix(Some("gnome-terminal"), has), words(&["gnome-terminal", "--"]));
+        assert_eq!(
+            terminal_prefix(Some("gnome-terminal"), has),
+            words(&["gnome-terminal", "--"])
+        );
         assert_eq!(terminal_prefix(Some("kitty"), has), words(&["kitty"]));
         assert_eq!(terminal_prefix(Some("foot"), has), words(&["foot", "-e"]));
-        assert_eq!(terminal_prefix(Some("mything"), has), words(&["mything", "-e"]));
+        assert_eq!(
+            terminal_prefix(Some("mything"), has),
+            words(&["mything", "-e"])
+        );
     }
 
     #[test]
@@ -553,7 +550,10 @@ mod terminal_tests {
             words(&["/usr/bin/gnome-terminal", "--"])
         );
         // Not an executable file, so the known list is tried instead.
-        assert_eq!(terminal_prefix(Some("/no/such/kitty"), |n| n == "xterm"), words(&["xterm", "-e"]));
+        assert_eq!(
+            terminal_prefix(Some("/no/such/kitty"), |n| n == "xterm"),
+            words(&["xterm", "-e"])
+        );
     }
 
     #[test]

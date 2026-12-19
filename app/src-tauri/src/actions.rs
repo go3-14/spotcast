@@ -128,7 +128,7 @@ pub fn file_copy(deps: &Deps, file_id: i64, path: &str) -> Result<(), String> {
 /// Starts an application by its id. The id is checked first, so no path can come in. The
 /// application runs in a terminal when its entry asks for one.
 pub fn app_launch(deps: &Deps, id: &str, accepted: &dyn Fn()) -> Result<(), String> {
-    if !plain_app_id(id) {
+    if !apps::plain_id(id) {
         return Err(BAD_APP.to_string());
     }
     let command = (deps.lookup)(id).map_err(|e| e.to_string())?;
@@ -149,15 +149,6 @@ pub fn app_launch(deps: &Deps, id: &str, accepted: &dyn Fn()) -> Result<(), Stri
         key: id.to_string(),
     });
     Ok(())
-}
-
-/// An application id is the name of a desktop file in one folder: no folders, no control
-/// characters, and the `.desktop` ending. Anything else is refused before the list is read.
-pub fn plain_app_id(id: &str) -> bool {
-    id.len() > ".desktop".len()
-        && id.ends_with(".desktop")
-        && !id.starts_with('.')
-        && !id.chars().any(|c| c == '/' || c == '\\' || c.is_control())
 }
 
 /// The environment as this program was started with it. Taken first thing in `main`, before
@@ -736,15 +727,6 @@ mod tests {
         });
         assert_eq!(result, Err(AppError::NotFound.to_string()));
         assert!(spawner.calls.borrow().is_empty());
-    }
-
-    #[test]
-    fn a_plain_id_is_a_desktop_file_name() {
-        assert!(plain_app_id("org.gnome.Calculator.desktop"));
-        assert!(plain_app_id("kde-foo bar.desktop"));
-        assert!(!plain_app_id("../x.desktop"));
-        assert!(!plain_app_id("x.desktop/"));
-        assert!(!plain_app_id(".desktop"));
     }
 
     #[test]
