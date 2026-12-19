@@ -42,6 +42,11 @@ impl Home {
         self.data().join("run").join("engine.sock")
     }
 
+    /// A folder for models that does not exist, so no model is installed.
+    pub fn models(&self) -> PathBuf {
+        self.dir.path().join("models")
+    }
+
     /// A folder of files to index.
     pub fn docs(&self) -> PathBuf {
         let docs = self.dir.path().join("docs");
@@ -53,6 +58,7 @@ impl Home {
         let mut command = Command::new(env!("CARGO_BIN_EXE_spotcastd"));
         command
             .env("SPOTCAST_DATA_DIR", self.data())
+            .env("SPOTCAST_MODELS_DIR", self.models())
             .env_remove("SPOTCAST_SOCKET")
             .env_remove("XDG_RUNTIME_DIR")
             .stdin(Stdio::null())

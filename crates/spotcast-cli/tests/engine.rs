@@ -39,6 +39,7 @@ impl Setup {
                 data_dir: self.home().join("data"),
                 socket_path: self.socket(),
                 private_socket_dir: true,
+                models_dir: Some(self.home().join("models")),
             },
             ShutdownHandle::new(),
         )
@@ -54,6 +55,7 @@ impl Setup {
             .env("HOME", self.home())
             .env("SPOTCAST_SOCKET", self.socket())
             .env("SPOTCAST_DATA_DIR", self.home().join("data"))
+            .env("SPOTCAST_MODELS_DIR", self.home().join("models"))
             .env_remove("XDG_RUNTIME_DIR");
         command
     }

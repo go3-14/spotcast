@@ -15,10 +15,14 @@ mod store;
 use std::fmt;
 use std::str::FromStr;
 
-pub use decode::{MAX_ALLOC, MAX_DIMENSION, MAX_FILE_BYTES, decode_photo};
+pub use decode::{
+    MAX_ALLOC, MAX_DIMENSION, MAX_FILE_BYTES, THUMBNAIL_QUALITY, decode_photo, decode_photo_bytes,
+    make_thumbnail, read_photo,
+};
 pub use embedding::Embedding;
 pub use encoder::{ImageEncoder, TextEncoder, preferred_batch_size};
 pub use error::{Error, Result};
+pub use image;
 pub use image::RgbImage;
 pub use preprocess::{INPUT_SIZE, preprocess_image};
 pub use store::{ImageFiles, ModelStore, Phase, Progress, TextFiles};

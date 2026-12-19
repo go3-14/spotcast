@@ -280,3 +280,35 @@ fn decompression_bombs_are_refused() {
     assert!(decode_photo(&zero).is_err());
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn thumbnails_keep_the_aspect_ratio_and_are_never_enlarged() {
+    let big = gradient(1000, 500);
+    let jpeg = spotcast_models::make_thumbnail(&big, 256).unwrap();
+    let back = image::load_from_memory(&jpeg).unwrap();
+    assert_eq!((back.width(), back.height()), (256, 128));
+
+    let small = gradient(100, 50);
+    let jpeg = spotcast_models::make_thumbnail(&small, 256).unwrap();
+    let back = image::load_from_memory(&jpeg).unwrap();
+    assert_eq!((back.width(), back.height()), (100, 50));
+
+    let thin = gradient(1, 1000);
+    let jpeg = spotcast_models::make_thumbnail(&thin, 256).unwrap();
+    let back = image::load_from_memory(&jpeg).unwrap();
+    assert_eq!((back.width(), back.height()), (1, 256));
+}
+
+#[test]
+fn bytes_decode_like_the_file_does() {
+    let dir = temp_dir("bytes");
+    let path = dir.join("a.png");
+    let img = DynamicImage::ImageRgb8(gradient(40, 30));
+    let bytes = encode(&img, ImageFormat::Png);
+    std::fs::write(&path, &bytes).unwrap();
+    let from_file = spotcast_models::decode_photo(&path).unwrap();
+    let read = spotcast_models::read_photo(&path).unwrap();
+    assert_eq!(read, bytes);
+    let from_bytes = spotcast_models::decode_photo_bytes(&read, &path).unwrap();
+    assert_eq!(from_file, from_bytes);
+}

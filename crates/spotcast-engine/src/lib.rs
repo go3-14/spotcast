@@ -5,6 +5,7 @@ mod conn;
 mod engine;
 mod instance;
 mod merge;
+pub mod photos;
 mod requests;
 mod search;
 mod shared;
@@ -24,6 +25,9 @@ pub struct Config {
     /// Make the socket's folder private (mode 0700). Off when the user chose the socket
     /// path, because that folder may be shared with other things.
     pub private_socket_dir: bool,
+    /// Where the models are. None means the default location. Tests must give an empty
+    /// folder, so that a developer's installed models do not change their results.
+    pub models_dir: Option<PathBuf>,
 }
 
 impl Config {
@@ -33,6 +37,7 @@ impl Config {
             data_dir: spotcast_platform::paths::data_dir()?,
             socket_path: spotcast_platform::paths::socket_path()?,
             private_socket_dir: spotcast_platform::paths::socket_is_default(),
+            models_dir: None,
         })
     }
 }

@@ -7,6 +7,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use spotcast_core::names::NameIndex;
+use spotcast_core::photos as core_photos;
 use spotcast_core::scan::{ScanOutcome, ScanReport, Scanner};
 use spotcast_core::text::TextHandler;
 use spotcast_core::watch::{
@@ -18,6 +19,7 @@ use spotcast_platform::ipc::{Listener, ListenerCloser, Stream};
 use spotcast_platform::private::{private_dir, private_file};
 use spotcast_proto::{Reply, ReplyBody, encode_line, error_code};
 
+use crate::photos::{self, ImageModelSource, PhotoHandler, SiglipSource};
 use crate::shared::{Admission, Registry, Shared, ShutdownHandle, lock};
 use crate::{Config, StartError, conn, instance};
 
@@ -56,21 +58,34 @@ impl Engine {
         shutdown: ShutdownHandle,
         backend: BackendFactory,
     ) -> Result<Self, StartError> {
+        let models = Arc::new(SiglipSource::new(config.models_dir.clone()));
+        Self::start_with_models(config, shutdown, backend, models)
+    }
+
+    /// Like `start_with_backend`, with another photo model source. Tests use a fake.
+    pub fn start_with_models(
+        config: Config,
+        shutdown: ShutdownHandle,
+        backend: BackendFactory,
+        models: Arc<dyn ImageModelSource>,
+    ) -> Result<Self, StartError> {
         private_dir(&config.data_dir)?;
         let lock_file = instance::take_lock(&config.data_dir.join("engine.lock"))?;
         prepare_socket_dir(&config)?;
         instance::clear_stale_socket(&config.socket_path)?;
 
         let db = open_database(&config.data_dir)?;
+        db.write(|tx| core_photos::enqueue_missing(tx, photos::MODEL_KEY))?;
         // The name index is loaded before the first scan, so that the scan misses nothing.
         let names = Arc::new(NameIndex::load(&db.reader()?)?);
         let scanner = Arc::new(Scanner::new(
             db.clone(),
             names.clone() as Arc<dyn ChangeSink>,
         ));
+        let photo_handler = PhotoHandler::new(db.clone(), models, photos::UNLOAD_AFTER);
         let queue = Arc::new(Queue::new(
             db.clone(),
-            vec![Arc::new(TextHandler)],
+            vec![Arc::new(TextHandler), Arc::new(photo_handler)],
             Arc::new(SystemPower),
             Arc::new(SystemClock),
         )?);
@@ -355,6 +370,7 @@ mod tests {
                 data_dir: dir.path().join("data"),
                 socket_path: socket.clone(),
                 private_socket_dir: false,
+                models_dir: Some(dir.path().join("models")),
             },
             ShutdownHandle::new(),
         )
