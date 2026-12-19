@@ -14,9 +14,7 @@ fn change_delays(limit: Duration) -> Vec<(&'static str, Duration)> {
     let h = Harness::new();
     h.write("sub/keep.txt", "keep");
     let watcher = h.start(WatchOptions::default());
-    wait_for("the first scan and the watches", || {
-        h.has("sub/keep.txt") && watcher.status().watched >= 2
-    });
+    h.wait_started(&watcher, 2);
     let mut delays = Vec::new();
     let mut step = |name: &'static str, act: &dyn Fn(), done: &dyn Fn() -> bool| {
         act();
@@ -70,9 +68,7 @@ fn a_thousand_files_created_in_a_burst() {
     let h = Harness::new();
     h.write("keep.txt", "k");
     let watcher = h.start(WatchOptions::default());
-    wait_for("watches", || {
-        watcher.status().watched >= 1 && h.has("keep.txt")
-    });
+    h.wait_started(&watcher, 1);
     let start = Instant::now();
     for i in 0..1_000 {
         h.write(&format!("burst/f{}/n{i}.txt", i % 10), "x");
@@ -93,9 +89,7 @@ fn a_folder_tree_moved_in_from_outside() {
         fs::write(dir.join(format!("f{i}.txt")), "x").unwrap();
     }
     let watcher = h.start(WatchOptions::default());
-    wait_for("watches", || {
-        watcher.status().watched >= 1 && h.has("keep.txt")
-    });
+    h.wait_started(&watcher, 1);
     fs::rename(&outside, h.path("arrived")).unwrap();
     wait_for("the whole tree", || {
         h.has("arrived/a2/b4/f29.txt") && h.has("arrived/a0/b0/f0.txt")
@@ -111,7 +105,7 @@ fn a_renamed_folder_still_reports_changes_inside_it() {
     let h = Harness::new();
     h.write("before/inner/f.txt", "f");
     let watcher = h.start(WatchOptions::default());
-    wait_for("watches", || watcher.status().watched >= 3);
+    h.wait_started(&watcher, 3);
     let id = h.id_of("before/inner/f.txt").unwrap();
     fs::rename(h.path("before"), h.path("after")).unwrap();
     wait_for("the rename", || h.has("after/inner/f.txt"));
@@ -135,7 +129,7 @@ fn a_folder_deleted_and_made_again_keeps_working() {
     // A chosen folder that turns empty is kept as it was, so something stays in it.
     h.write("keep.txt", "k");
     let watcher = h.start(WatchOptions::default());
-    wait_for("watches", || watcher.status().watched >= 2);
+    h.wait_started(&watcher, 2);
     fs::remove_dir_all(h.path("d")).unwrap();
     wait_for("removal", || !h.has("d"));
     fs::create_dir_all(h.path("d")).unwrap();
@@ -150,9 +144,7 @@ fn reading_files_does_not_start_scans() {
     let h = Harness::new();
     h.write("a.txt", "some text");
     let watcher = h.start(WatchOptions::default());
-    wait_for("watches", || {
-        h.has("a.txt") && watcher.status().watched >= 1
-    });
+    h.wait_started(&watcher, 1);
     std::thread::sleep(Duration::from_millis(300));
     let before = h.scans.load(std::sync::atomic::Ordering::SeqCst);
     for _ in 0..20 {

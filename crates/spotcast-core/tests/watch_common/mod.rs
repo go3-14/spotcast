@@ -106,6 +106,20 @@ impl Harness {
         .unwrap()
     }
 
+    /// Waits until the first scan is in the database and the watches are placed. With
+    /// one watch per folder that is `per_folder` of them. Where a chosen folder is
+    /// watched as a whole, one.
+    pub fn wait_started(&self, watcher: &FolderWatcher, per_folder: u64) {
+        let wanted = if cfg!(target_os = "linux") {
+            per_folder
+        } else {
+            1
+        };
+        wait_for("the first scan and the watches", || {
+            self.count() > 0 && watcher.status().watched >= wanted
+        });
+    }
+
     pub fn has(&self, rel: &str) -> bool {
         self.has_path(&self.path(rel))
     }
@@ -196,6 +210,7 @@ pub struct FakeState {
     pub watched: Mutex<BTreeSet<PathBuf>>,
     pub limit: AtomicUsize,
     pub swallow: AtomicBool,
+    pub per_folder: AtomicBool,
     pub on_watch: Mutex<Option<WatchHook>>,
 }
 
@@ -210,6 +225,7 @@ impl Fake {
             watched: Mutex::new(BTreeSet::new()),
             limit: AtomicUsize::new(usize::MAX),
             swallow: AtomicBool::new(false),
+            per_folder: AtomicBool::new(true),
             on_watch: Mutex::new(None),
         }))
     }
@@ -259,7 +275,7 @@ struct FakeBackend(Arc<FakeState>);
 
 impl WatchBackend for FakeBackend {
     fn per_folder(&self) -> bool {
-        true
+        self.0.per_folder.load(Ordering::SeqCst)
     }
 
     fn watch(&mut self, path: &Path) -> Result<(), WatchFailure> {

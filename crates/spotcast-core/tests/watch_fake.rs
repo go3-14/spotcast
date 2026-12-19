@@ -219,6 +219,9 @@ fn a_burst_of_events_is_one_scan() {
     let before = h.scans.load(Ordering::SeqCst);
     for i in 0..300 {
         h.write(&format!("burst/f{i}.txt"), "x");
+    }
+    // All events at once, so a slow machine cannot split the burst.
+    for i in 0..300 {
         fake.changed(&h.path(&format!("burst/f{i}.txt")));
         fake.changed(&h.path(&format!("burst/f{i}.txt")));
     }
@@ -404,7 +407,8 @@ fn folders_added_and_removed_are_taken_up() {
         h.db.write(|tx| spotcast_core::folders::add(tx, &second))
             .unwrap();
     watcher.folders_changed();
-    let second_file = std::path::PathBuf::from(&added.path).join("s.txt");
+    let second = std::path::PathBuf::from(&added.path);
+    let second_file = second.join("s.txt");
     wait_for("the new chosen folder", || h.has_path(&second_file));
     wait_for("its watch", || fake.is_watched(&second));
 
@@ -412,5 +416,89 @@ fn folders_added_and_removed_are_taken_up() {
         .unwrap();
     watcher.folders_changed();
     wait_for("its watch to go", || !fake.is_watched(&second));
+    watcher.stop();
+}
+
+fn whole_folder_fake() -> Fake {
+    let fake = Fake::new();
+    fake.0.per_folder.store(false, Ordering::SeqCst);
+    fake
+}
+
+#[test]
+fn whole_folder_watching_places_one_watch_for_the_chosen_folder() {
+    let h = Harness::new();
+    h.write("a/b/c/f.txt", "f");
+    let fake = whole_folder_fake();
+    let watcher = h.start_fake(quick(), &fake);
+    wait_for("the first scan", || h.has("a/b/c/f.txt"));
+    wait_for("the watch", || fake.is_watched(&h.root));
+    assert_eq!(fake.watch_count(), 1);
+
+    // Changes deep in the tree, in new folders too, need no more watches.
+    h.write("a/b/c/new.txt", "n");
+    fake.changed(&h.path("a/b/c/new.txt"));
+    wait_for("create", || h.has("a/b/c/new.txt"));
+    h.write("a/b/c/new.txt", "longer text");
+    fake.changed(&h.path("a/b/c/new.txt"));
+    wait_for("edit", || h.size_of("a/b/c/new.txt") == Some(11));
+    fs::rename(h.path("a/b/c/new.txt"), h.path("a/b/moved.txt")).unwrap();
+    fake.gone(&h.path("a/b/c/new.txt"));
+    fake.changed(&h.path("a/b/moved.txt"));
+    wait_for("rename", || {
+        h.has("a/b/moved.txt") && !h.has("a/b/c/new.txt")
+    });
+    h.write("x/y/z/deep.txt", "d");
+    fake.changed(&h.path("x"));
+    wait_for("new folders", || h.has("x/y/z/deep.txt"));
+    fs::remove_file(h.path("a/b/moved.txt")).unwrap();
+    fake.gone(&h.path("a/b/moved.txt"));
+    wait_for("delete", || !h.has("a/b/moved.txt"));
+    assert_eq!(fake.watch_count(), 1);
+    assert_eq!(fake.ops(), vec![Op::Watch(h.root.clone())]);
+    assert_eq!(watcher.status().unwatched, 0);
+    watcher.stop();
+}
+
+#[test]
+fn a_gone_event_inside_does_not_remove_the_chosen_folders_watch() {
+    let h = Harness::new();
+    h.write("a/b/f.txt", "f");
+    h.write("keep.txt", "k");
+    let fake = whole_folder_fake();
+    let watcher = h.start_fake(quick(), &fake);
+    wait_for("the watch", || fake.is_watched(&h.root));
+    fs::remove_dir_all(h.path("a")).unwrap();
+    fake.gone(&h.path("a/b"));
+    fake.gone(&h.path("a"));
+    wait_for("rows removed", || !h.has("a/b/f.txt") && !h.has("a"));
+    assert!(fake.is_watched(&h.root));
+    assert_eq!(fake.ops(), vec![Op::Watch(h.root.clone())]);
+    watcher.stop();
+}
+
+#[test]
+fn a_chosen_folder_that_goes_away_and_comes_back_is_watched_again() {
+    let h = Harness::new();
+    h.write("a/x.txt", "x");
+    let fake = whole_folder_fake();
+    let options = WatchOptions {
+        retry_unavailable: Duration::from_millis(150),
+        ..quick()
+    };
+    let watcher = h.start_fake(options, &fake);
+    wait_for("the watch", || fake.is_watched(&h.root));
+    let away = h.base.join("away");
+    fs::rename(&h.root, &away).unwrap();
+    watcher.rescan();
+    wait_for("unavailable", || h.state() == FolderState::Unavailable);
+    wait_for("the watch dropped", || fake.watch_count() == 0);
+
+    fs::rename(&away, &h.root).unwrap();
+    h.write("a/back.txt", "b");
+    wait_for("ready again", || h.state() == FolderState::Ready);
+    wait_for("the new file", || h.has("a/back.txt"));
+    wait_for("watched again", || fake.is_watched(&h.root));
+    assert_eq!(fake.watch_count(), 1);
     watcher.stop();
 }
