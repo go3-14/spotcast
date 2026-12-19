@@ -24,7 +24,7 @@ use crate::photo_index::{PhotoIndex, Sinks};
 use crate::photos::{self, ImageModelSource, PhotoHandler, SiglipSource};
 use crate::query_model::{QueryModel, SiglipTextSource};
 use crate::shared::{Admission, Registry, Shared, ShutdownHandle, lock};
-use crate::{Config, StartError, conn, instance};
+use crate::{Config, StartError, conn};
 
 const STOP_WAIT: Duration = Duration::from_secs(3);
 /// The text model is freed this long after the last search.

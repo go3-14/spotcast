@@ -4,7 +4,7 @@
 //! the search thread, replacing any search still waiting there. Every search gets exactly
 //! one final reply, either complete results or `cancelled`.
 
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{BufReader, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
