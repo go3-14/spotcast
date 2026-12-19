@@ -143,7 +143,7 @@ impl Harness {
             .unwrap()
             .query_row(
                 "SELECT id FROM files WHERE path = ?1",
-                [path.to_str().unwrap()],
+                [native(path)],
                 |row| row.get(0),
             )
             .optional()
@@ -156,7 +156,7 @@ impl Harness {
             .unwrap()
             .query_row(
                 "SELECT parent_id FROM files WHERE path = ?1",
-                [path.to_str().unwrap()],
+                [native(path)],
                 |row| row.get(0),
             )
             .unwrap()
@@ -213,6 +213,16 @@ fn plain_path(path: PathBuf) -> PathBuf {
         Some(rest) if !rest.starts_with(r"UNC\") => PathBuf::from(rest),
         _ => path,
     }
+}
+
+/// The path as the database stores it. Rebuilt from its components, so the separator
+/// is the system's own, whatever the test joined it with.
+fn native(path: &Path) -> String {
+    path.components()
+        .collect::<PathBuf>()
+        .to_str()
+        .unwrap()
+        .to_string()
 }
 
 fn write(path: &Path, contents: &[u8]) {
