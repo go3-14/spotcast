@@ -12,6 +12,7 @@ pub mod queue;
 pub mod scan;
 pub mod settings;
 pub mod text;
+pub mod watch;
 
 pub use db::Database;
 pub use error::{Error, Result};

@@ -10,6 +10,7 @@ description = "Storage, scanning, extraction, search and ranking."
 [dependencies]
 ignore.workspace = true
 nucleo-matcher.workspace = true
+notify.workspace = true
 rusqlite.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
