@@ -4,6 +4,7 @@
 //! and every hit is checked against the database before it is shown, so a photo that
 //! was deleted or replaced is never returned.
 
+use std::collections::HashSet;
 use std::sync::{Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use rusqlite::Connection;
@@ -96,10 +97,12 @@ impl PhotoIndex {
         }
     }
 
-    /// The best photos for a query vector, best first. Each one is checked against the
-    /// database. Photos that are gone are dropped from memory and the search is repeated,
-    /// so the list is full again if there were more good ones.
+    /// The best photos for a query vector, best first. Only the files in `only` are
+    /// looked at, if it is given. Each one is checked against the database. Photos that
+    /// are gone are dropped from memory and the search is repeated, so the list is full
+    /// again if there were more good ones.
     /// Returns what it has if `cancelled` becomes true.
+    #[allow(clippy::too_many_arguments)]
     pub fn search(
         &self,
         conn: &Connection,
@@ -107,12 +110,13 @@ impl PhotoIndex {
         limit: usize,
         min_score: f32,
         skip: Option<i64>,
+        only: Option<&HashSet<i64>>,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Vec<PhotoHit>> {
         let mut good = Vec::new();
         for _ in 0..MAX_ROUNDS {
             let hits = match &self.read().vectors {
-                Some(vectors) => vectors.search(query, limit, min_score, skip),
+                Some(vectors) => vectors.search(query, limit, min_score, skip, only),
                 None => return Ok(Vec::new()),
             };
             if hits.is_empty() || cancelled() {
@@ -255,7 +259,9 @@ mod tests {
     fn search(index: &PhotoIndex, f: &Fixture, query: &[f32], limit: usize) -> Vec<String> {
         let conn = f.db.reader().unwrap();
         index.refresh(&conn).unwrap();
-        let hits = index.search(&conn, query, limit, 0.5, None, NEVER).unwrap();
+        let hits = index
+            .search(&conn, query, limit, 0.5, None, None, NEVER)
+            .unwrap();
         hits.into_iter().map(|h| h.file.name).collect()
     }
 
@@ -291,6 +297,26 @@ mod tests {
     }
 
     #[test]
+    fn only_the_photos_in_the_set_are_looked_at_before_the_limit() {
+        let f = fixture();
+        let index = PhotoIndex::new(MODEL);
+        for i in 0..300 {
+            f.add(&format!("good{i}.jpg"), &[1.0, 0.0]);
+        }
+        let weaker: Vec<i64> = (0..3)
+            .map(|j| f.add(&format!("weak{j}.jpg"), &[0.6, 0.8]))
+            .collect();
+        let conn = f.db.reader().unwrap();
+        index.refresh(&conn).unwrap();
+        let only: HashSet<i64> = weaker.into_iter().collect();
+        let hits = index
+            .search(&conn, &[1.0, 0.0], 5, 0.5, None, Some(&only), NEVER)
+            .unwrap();
+        let names: Vec<String> = hits.into_iter().map(|h| h.file.name).collect();
+        assert_eq!(names, ["weak0.jpg", "weak1.jpg", "weak2.jpg"]);
+    }
+
+    #[test]
     fn a_replaced_photo_shows_only_its_new_vector() {
         let f = fixture();
         let index = PhotoIndex::new(MODEL);
@@ -315,7 +341,7 @@ mod tests {
         f.save(a, &[0.0, 1.0]);
         let conn = f.db.reader().unwrap();
         let hits = index
-            .search(&conn, &[1.0, 0.0], 5, 0.5, None, NEVER)
+            .search(&conn, &[1.0, 0.0], 5, 0.5, None, None, NEVER)
             .unwrap();
         assert!(hits.is_empty());
         // The next refresh brings the new vector.
@@ -343,7 +369,7 @@ mod tests {
         let conn = f.db.reader().unwrap();
         index.refresh(&conn).unwrap();
         let hits = index
-            .search(&conn, &[1.0, 0.0], 5, -1.0, Some(a), NEVER)
+            .search(&conn, &[1.0, 0.0], 5, -1.0, Some(a), None, NEVER)
             .unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].file.name, "b.jpg");
@@ -401,7 +427,7 @@ mod tests {
             let start = std::time::Instant::now();
             index.refresh(&conn).unwrap();
             let hits = index
-                .search(&conn, &query, 24, f32::MIN, None, NEVER)
+                .search(&conn, &query, 24, f32::MIN, None, None, NEVER)
                 .unwrap();
             times.push(start.elapsed());
             assert_eq!(hits.len(), 24);

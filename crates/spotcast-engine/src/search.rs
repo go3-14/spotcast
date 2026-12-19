@@ -170,7 +170,7 @@ fn search_photos(
     for _ in 0..PHOTO_ATTEMPTS {
         match photos
             .index
-            .search(conn, &vector, count, MIN_PHOTO_SCORE, None, cancelled)
+            .search(conn, &vector, count, MIN_PHOTO_SCORE, None, None, cancelled)
         {
             Ok(hits) => {
                 return if cancelled() {

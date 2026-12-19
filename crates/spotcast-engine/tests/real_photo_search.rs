@@ -237,7 +237,7 @@ fn recall_speed_and_memory_with_the_real_models() {
     for (image, caption) in &captions {
         let vector = query_model.embed(caption, &|| false).unwrap().unwrap();
         let hits = index
-            .search(&conn, &vector, 10, f32::MIN, None, &|| false)
+            .search(&conn, &vector, 10, f32::MIN, None, None, &|| false)
             .unwrap();
         if hits.iter().any(|h| names.get(&h.file.id) == Some(image)) {
             hit10_all += 1;
