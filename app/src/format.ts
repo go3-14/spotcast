@@ -1,0 +1,108 @@
+// Turning what the engine sends into what is shown. All of it is pure, and all of it works on
+// text: names and snippets come from files the user did not write, so they are never HTML.
+
+export interface Part {
+  text: string;
+  hit: boolean;
+}
+
+// Control characters and the bidirectional overrides and isolates (U+202A..202E, U+2066..2069)
+// can hide or reorder what a name says. They are shown as a visible replacement character.
+// eslint-disable-next-line no-control-regex
+const UNSAFE = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g;
+// eslint-disable-next-line no-control-regex
+const SPACING = /[\t\n\r\u000b\u000c]/g;
+export const REPLACEMENT = "\ufffd";
+
+/** Text that is safe to show. With `spacing`, tabs and line breaks become a space (snippets). */
+export function clean(text: string, spacing = false): string {
+  const base = spacing ? text.replace(SPACING, " ") : text;
+  return base.replace(UNSAFE, REPLACEMENT);
+}
+
+export function cleanParts(parts: readonly { text: string; hit?: boolean }[], spacing = false): Part[] {
+  const out: Part[] = [];
+  for (const part of parts) {
+    const text = clean(part.text, spacing);
+    if (text === "") continue;
+    const hit = part.hit === true;
+    const last = out[out.length - 1];
+    if (last && last.hit === hit) last.text += text;
+    else out.push({ text, hit });
+  }
+  return out;
+}
+
+export function plainText(parts: readonly Part[]): string {
+  return parts.map((part) => part.text).join("");
+}
+
+/**
+ * Shortens text in the middle to at most `max` characters, keeping the start and the
+ * extension, and keeps which parts were hits. Counts code points, not UTF-16 units.
+ */
+export function shortenMiddle(parts: readonly Part[], max: number): Part[] {
+  const chars: { ch: string; hit: boolean }[] = [];
+  for (const part of parts) {
+    for (const ch of part.text) chars.push({ ch, hit: part.hit });
+  }
+  if (chars.length <= max || max < 8) return [...parts];
+  const text = chars.map((c) => c.ch).join("");
+  const dot = text.lastIndexOf(".");
+  const extension = dot > 0 ? Array.from(text.slice(dot)) : [];
+  // A long "extension" is not one.
+  const tailLength = extension.length > 0 && extension.length <= 8 ? extension.length : 0;
+  const tail = Math.max(tailLength + 3, Math.floor(max / 4));
+  const head = max - tail - 1;
+  const kept = [
+    ...chars.slice(0, head),
+    { ch: "\u2026", hit: false },
+    ...chars.slice(chars.length - tail),
+  ];
+  const out: Part[] = [];
+  for (const { ch, hit } of kept) {
+    const last = out[out.length - 1];
+    if (last && last.hit === hit) last.text += ch;
+    else out.push({ text: ch, hit });
+  }
+  return out;
+}
+
+/** The folder of a path, with the home folder written as `~` and a long one cut at the start. */
+export function folderLabel(path: string, home: string | null, max = 64): string {
+  const cut = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+  let folder = cut > 0 ? path.slice(0, cut) : cut === 0 ? "/" : "";
+  const base = home?.replace(/[\\/]+$/, "") ?? "";
+  if (base !== "" && (folder === base || folder.startsWith(base + "/") || folder.startsWith(base + "\\"))) {
+    folder = "~" + folder.slice(base.length);
+  }
+  const chars = Array.from(folder);
+  if (chars.length <= max) return folder;
+  const tail = chars.slice(chars.length - (max - 1)).join("");
+  // Start at a whole folder name when there is one.
+  const next = tail.search(/[\\/]/);
+  return "\u2026" + (next > 0 && next < tail.length / 2 ? tail.slice(next) : tail);
+}
+
+/** The quiet label at the right of a row. Nothing for a plain name match. */
+export function reasonLabel(reason: string): string | null {
+  switch (reason) {
+    case "contents":
+      return "Contents";
+    case "similar_name":
+      return "Similar name";
+    case "spelling":
+      return "Spelling";
+    case "path":
+      return "Path";
+    default:
+      return null;
+  }
+}
+
+/** The file extension in capitals, at most three letters, for the mark. */
+export function extensionMark(name: string): string {
+  const dot = name.lastIndexOf(".");
+  if (dot <= 0 || dot === name.length - 1) return "";
+  return Array.from(name.slice(dot + 1).toUpperCase()).slice(0, 3).join("");
+}

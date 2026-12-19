@@ -40,6 +40,11 @@ impl Options {
     }
 }
 
+/// Whether `SPOTCAST_LAUNCHER_TIMING=1` asks for timings on stderr.
+pub fn timing_enabled() -> bool {
+    std::env::var_os("SPOTCAST_LAUNCHER_TIMING").is_some_and(|v| v == "1")
+}
+
 pub fn run(options: Options) -> Result<()> {
     let socket = paths::launcher_socket_path()?;
     let folder = socket.parent().map(Path::to_path_buf);

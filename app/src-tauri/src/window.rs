@@ -9,9 +9,11 @@ use spotcast_platform::ipc::Listener;
 use spotcast_proto::launcher::{LauncherReply, LauncherRequest};
 use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 
+use crate::bridge;
 use crate::control::{self, CONNECTION_TIME};
+use crate::engine::Engine;
 use crate::machine::{Action, Input, Machine};
-use crate::start::Options;
+use crate::start::{Options, timing_enabled};
 
 const WINDOW: &str = "launcher";
 /// The size of the window, in logical pixels. The same as in `tauri.conf.json`.
@@ -62,6 +64,10 @@ impl Shared {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner) = Some(began);
         }
+        // Connect now if the engine was away, and have it load its text model.
+        if let Some(engine) = app.try_state::<Engine>() {
+            engine.on_show();
+        }
         let _ = app.emit_to(WINDOW, SHOWN_EVENT, ());
     }
 
@@ -106,7 +112,7 @@ pub fn run(options: Options, listener: Listener) -> Result<()> {
     let shared = Arc::new(Shared {
         machine: Mutex::new(Machine::new()),
         started: Instant::now(),
-        timing: std::env::var_os("SPOTCAST_LAUNCHER_TIMING").is_some_and(|v| v == "1"),
+        timing: timing_enabled(),
         show_began: Mutex::new(None),
     });
     let for_events = shared.clone();
@@ -115,7 +121,16 @@ pub fn run(options: Options, listener: Listener) -> Result<()> {
 
     let app = tauri::Builder::default()
         .manage(shared)
-        .invoke_handler(tauri::generate_handler![page_ready, hide_launcher, painted])
+        .invoke_handler(tauri::generate_handler![
+            page_ready,
+            hide_launcher,
+            painted,
+            bridge::search,
+            bridge::engine_state,
+            bridge::launcher_info,
+            bridge::engine_request,
+            bridge::results_painted
+        ])
         .on_window_event(move |window, event| {
             if window.label() != WINDOW {
                 return;
@@ -138,6 +153,9 @@ pub fn run(options: Options, listener: Listener) -> Result<()> {
         })
         .setup(move |app| {
             let handle = app.handle().clone();
+            // The link to the engine starts with the launcher, so it is connected long
+            // before the first search.
+            app.manage(bridge::start_engine(&handle));
             // Not resizable, and said in a way that is right on every window system. The
             // `resizable` setting of the configuration fixes the size to whatever the window
             // system happens to give first, which on Wayland is the size of a tile.

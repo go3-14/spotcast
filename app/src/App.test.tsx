@@ -1,10 +1,14 @@
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
-import type { Backend } from "./backend";
+import type { Backend, EngineState } from "./backend";
+import type { WireFile, WireReply } from "./results";
 
 function fakeBackend() {
+  let results: ((reply: WireReply) => void) | undefined;
+  let engine: ((state: EngineState) => void) | undefined;
+  const searches: { query: string; generation: number }[] = [];
   const calls: string[] = [];
   let shown: (() => void) | undefined;
   const backend: Backend = {
@@ -20,8 +24,30 @@ function fakeBackend() {
       calls.push("pageReady");
     }),
     painted: vi.fn(async () => {}),
+    search: vi.fn(async (query: string, generation: number) => {
+      searches.push({ query, generation });
+    }),
+    onResults: vi.fn(async (callback) => {
+      results = callback;
+      return () => {};
+    }),
+    onEngineState: vi.fn(async (callback) => {
+      engine = callback;
+      return () => {};
+    }),
+    engineState: vi.fn(async () => ({ connected: true })),
+    home: vi.fn(async () => "/home/u"),
+    request: vi.fn(async () => ({})),
+    resultsPainted: vi.fn(async () => {}),
   };
-  return { backend, calls, show: () => shown?.() };
+  return {
+    backend,
+    calls,
+    searches,
+    show: () => shown?.(),
+    reply: (reply: WireReply) => act(() => results?.(reply)),
+    engineState: (state: EngineState) => act(() => engine?.(state)),
+  };
 }
 
 afterEach(cleanup);
@@ -58,7 +84,7 @@ describe("App", () => {
     await act(async () => {
       render(<App backend={backend} />);
     });
-    const input = screen.getByRole("textbox") as HTMLInputElement;
+    const input = screen.getByRole("combobox") as HTMLInputElement;
     await userEvent.type(input, "report");
     input.blur();
     expect(document.activeElement).not.toBe(input);
@@ -69,6 +95,8 @@ describe("App", () => {
   });
 
   it("reports a painted frame after two animation frames", async () => {
+    // Let frames asked for by an earlier test pass, so they do not land in this one.
+    await new Promise((resolve) => setTimeout(resolve, 100));
     const frames: FrameRequestCallback[] = [];
     vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => frames.push(cb));
     try {
@@ -95,5 +123,246 @@ describe("App", () => {
     });
     view.unmount();
     expect(calls).toContain("unlisten");
+  });
+});
+
+const wire = (id: number, name = `file${id}.txt`, extra: Partial<WireFile> = {}): WireFile => ({
+  id,
+  path: `/home/u/docs/${name}`,
+  name,
+  kind: "text",
+  reason: "name",
+  name_parts: [{ text: name }],
+  ...extra,
+});
+
+async function open(onActivate = vi.fn(), onSelect = vi.fn()) {
+  const f = fakeBackend();
+  await act(async () => {
+    render(<App backend={f.backend} onActivate={onActivate} onSelect={onSelect} />);
+  });
+  return { ...f, onActivate, onSelect };
+}
+
+describe("results", () => {
+  it("searches on every key without waiting, with rising generations", async () => {
+    const { searches } = await open();
+    const start = searches.length;
+    await userEvent.type(screen.getByRole("combobox"), "abc");
+    const typed = searches.slice(start);
+    expect(typed.map((s) => s.query)).toEqual(["a", "ab", "abc"]);
+    expect(typed[2]!.generation).toBeGreaterThan(typed[0]!.generation);
+  });
+
+  it("is a combobox over a listbox with groups and options", async () => {
+    const f = await open();
+    await userEvent.type(screen.getByRole("combobox"), "f");
+    const g = f.searches[f.searches.length - 1]!.generation;
+    await f.reply({ generation: g, complete: true, apps: [{ id: "x.desktop", name: "Xed", comment: "Edit", name_parts: [{ text: "Xed" }] }], items: [wire(1), wire(2)], photos: [wire(3, "p.jpg", { reason: "looks_like" })] });
+    const input = screen.getByRole("combobox");
+    expect(input.getAttribute("aria-expanded")).toBe("true");
+    const list = screen.getByRole("listbox");
+    expect(input.getAttribute("aria-controls")).toBe(list.id);
+    expect(list.getAttribute("aria-live")).toBeNull();
+    expect(screen.getAllByRole("group").map((x) => x.getAttribute("aria-label"))).toEqual(["Apps", "Files", "Photos"]);
+    const options = screen.getAllByRole("option");
+    expect(options.length).toBe(4);
+    expect(options[0]!.getAttribute("aria-selected")).toBe("true");
+    expect(input.getAttribute("aria-activedescendant")).toBe(options[0]!.id);
+    expect(screen.getByLabelText("p.jpg")).toBeTruthy();
+    expect(screen.getAllByText("~/docs").length).toBe(2);
+  });
+
+  it("moves with the arrows and activates with Enter, and the selection survives later replies", async () => {
+    const f = await open();
+    await userEvent.type(screen.getByRole("combobox"), "f");
+    const g = f.searches[f.searches.length - 1]!.generation;
+    await f.reply({ generation: g, complete: false, items: [wire(1), wire(2)] });
+    await userEvent.keyboard("{ArrowDown}");
+    expect(screen.getAllByRole("option")[1]!.getAttribute("aria-selected")).toBe("true");
+    await f.reply({ generation: g, complete: true, items: [wire(9), wire(1), wire(2)] });
+    const options = screen.getAllByRole("option");
+    expect(options.map((o) => o.getAttribute("aria-selected"))).toEqual(["false", "true", "false"]);
+    await userEvent.keyboard("{Enter}");
+    expect(f.onActivate).toHaveBeenCalledTimes(1);
+    expect(f.onActivate.mock.calls[0]![0].key).toBe("file:2");
+    expect(f.onSelect).toHaveBeenLastCalledWith(expect.objectContaining({ key: "file:2" }));
+  });
+
+  it("ignores replies of an older query", async () => {
+    const f = await open();
+    await userEvent.type(screen.getByRole("combobox"), "ab");
+    const g = f.searches[f.searches.length - 1]!.generation;
+    await f.reply({ generation: g - 1, complete: true, items: [wire(1)] });
+    expect(screen.queryAllByRole("option").length).toBe(0);
+    await f.reply({ generation: g, complete: true, items: [wire(2)] });
+    expect(screen.getAllByRole("option").length).toBe(1);
+  });
+
+  it("does not select on hover, selects on click and activates on double click", async () => {
+    const f = await open();
+    await userEvent.type(screen.getByRole("combobox"), "f");
+    const g = f.searches[f.searches.length - 1]!.generation;
+    await f.reply({ generation: g, complete: true, items: [wire(1), wire(2)] });
+    const second = screen.getAllByRole("option")[1]!;
+    await userEvent.hover(second);
+    expect(second.getAttribute("aria-selected")).toBe("false");
+    await userEvent.click(second);
+    expect(second.getAttribute("aria-selected")).toBe("true");
+    expect(f.onActivate).not.toHaveBeenCalled();
+    await userEvent.dblClick(second);
+    expect(f.onActivate).toHaveBeenCalledTimes(1);
+  });
+
+  it("switches views with Ctrl+number and Ctrl+Tab", async () => {
+    const f = await open();
+    await userEvent.type(screen.getByRole("combobox"), "f");
+    const g = f.searches[f.searches.length - 1]!.generation;
+    await f.reply({ generation: g, complete: true, apps: [{ id: "a", name: "A", name_parts: [{ text: "A" }] }], items: [wire(1)] });
+    await userEvent.keyboard("{Control>}2{/Control}");
+    expect(screen.getAllByRole("option").length).toBe(1);
+    expect(screen.getByRole("tab", { selected: true }).textContent).toContain("Apps");
+    await userEvent.keyboard("{Control>}{Tab}{/Control}");
+    expect(screen.getByRole("tab", { selected: true }).textContent).toContain("Files");
+    await userEvent.keyboard("{Control>}{Shift>}{Tab}{/Shift}{/Control}");
+    expect(screen.getByRole("tab", { selected: true }).textContent).toContain("Apps");
+  });
+
+  it("does not say nothing was found when only another view is empty", async () => {
+    const f = await open();
+    await userEvent.type(screen.getByRole("combobox"), "zz");
+    const g = f.searches[f.searches.length - 1]!.generation;
+    await f.reply({ generation: g, complete: true, items: [wire(1)] });
+    await userEvent.keyboard("{Control>}4{/Control}");
+    expect(screen.queryByText(/Nothing found/)).toBeNull();
+    expect(screen.getByText(/Nothing of this kind/)).toBeTruthy();
+  });
+
+  it("says the engine is not running, and recovers", async () => {
+    const f = await open();
+    await f.engineState({ connected: false, message: "x" });
+    expect(screen.getByText(/The search engine is not running/)).toBeTruthy();
+    expect(screen.getByText("spotcastd").tagName).toBe("CODE");
+    await f.engineState({ connected: true });
+    expect(screen.queryByText(/The search engine is not running/)).toBeNull();
+  });
+
+  it("says nothing was found only when the search is complete", async () => {
+    const f = await open();
+    await userEvent.type(screen.getByRole("combobox"), "zz");
+    const g = f.searches[f.searches.length - 1]!.generation;
+    await f.reply({ generation: g, complete: false });
+    expect(screen.queryByText(/Nothing found/)).toBeNull();
+    await f.reply({ generation: g, complete: true });
+    expect(screen.getByText("Nothing found for \u201czz\u201d.")).toBeTruthy();
+  });
+
+  it("renders names and snippets as text, with bidi controls replaced", async () => {
+    const f = await open();
+    await userEvent.type(screen.getByRole("combobox"), "x");
+    const g = f.searches[f.searches.length - 1]!.generation;
+    await f.reply({
+      generation: g,
+      complete: true,
+      items: [wire(1, "<b>evil</b>\u202egnp.txt", { reason: "contents", snippet_parts: [{ text: "see " }, { text: "<img src=x>", hit: true }], line: 3 })],
+    });
+    expect(document.querySelector("img")).toBeNull();
+    const row = screen.getByRole("option");
+    expect(row.textContent).toContain("<b>evil</b>\ufffdgnp.txt");
+    expect(row.textContent).toContain("line 3");
+    expect(row.textContent).toContain("Contents");
+    expect(row.querySelector("b.hit")?.textContent).toBe("<img src=x>");
+  });
+
+  it("does not search or act while composing", async () => {
+    const f = await open();
+    const input = screen.getByRole("combobox") as HTMLInputElement;
+    const before = f.searches.length;
+    input.focus();
+    fireEvent.compositionStart(input);
+    fireEvent.change(input, { target: { value: "k" } });
+    fireEvent.keyDown(window, { key: "Escape", isComposing: true });
+    expect(f.backend.hide).not.toHaveBeenCalled();
+    expect(f.searches.length).toBe(before);
+    fireEvent.compositionEnd(input, { data: "k" });
+    expect(f.searches.length).toBe(before + 1);
+  });
+
+  it("announces the count once, after the search is complete and quiet", async () => {
+    vi.useFakeTimers();
+    try {
+      const f = fakeBackend();
+      await act(async () => {
+        render(<App backend={f.backend} />);
+      });
+      const g = f.searches[f.searches.length - 1]!.generation;
+      await f.reply({ generation: g, complete: false, items: [wire(1)] });
+      act(() => void vi.advanceTimersByTime(600));
+      expect(screen.getByRole("status").textContent).toBe("");
+      await f.reply({ generation: g, complete: true, items: [wire(1), wire(2)] });
+      act(() => void vi.advanceTimersByTime(400));
+      expect(screen.getByRole("status").textContent).toBe("");
+      act(() => void vi.advanceTimersByTime(200));
+      expect(screen.getByRole("status").textContent).toBe("2 results");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("clears the old list after 80 ms, shows the photo wait after 300 ms, and holds Enter", async () => {
+    vi.useFakeTimers();
+    try {
+      const onActivate = vi.fn();
+      const f = fakeBackend();
+      await act(async () => {
+        render(<App backend={f.backend} onActivate={onActivate} />);
+      });
+      let g = f.searches[f.searches.length - 1]!.generation;
+      await f.reply({ generation: g, complete: true, items: [wire(1)] });
+      const input = screen.getByRole("combobox") as HTMLInputElement;
+      act(() => {
+        fireEvent.change(input, { target: { value: "n" } });
+      });
+      g = f.searches[f.searches.length - 1]!.generation;
+      expect(screen.getAllByRole("option").length).toBe(1);
+      fireEvent.keyDown(window, { key: "Enter" });
+      expect(onActivate).not.toHaveBeenCalled();
+      act(() => void vi.advanceTimersByTime(90));
+      expect(screen.queryAllByRole("option").length).toBe(0);
+      act(() => void vi.advanceTimersByTime(250));
+      await f.reply({ generation: g, complete: false, items: [wire(5)] });
+      expect(onActivate).toHaveBeenCalledTimes(1);
+      expect(onActivate.mock.calls[0]![0].key).toBe("file:5");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("says photos are being looked at only after 300 ms without the final reply", async () => {
+    vi.useFakeTimers();
+    try {
+      const f = fakeBackend();
+      await act(async () => {
+        render(<App backend={f.backend} />);
+      });
+      const g = f.searches[f.searches.length - 1]!.generation;
+      await f.reply({ generation: g, complete: false, items: [wire(5)] });
+      expect(screen.queryByText("Looking through photos\u2026")).toBeNull();
+      act(() => void vi.advanceTimersByTime(310));
+      expect(screen.getByText("Looking through photos\u2026")).toBeTruthy();
+      await f.reply({ generation: g, complete: true, items: [wire(5)] });
+      expect(screen.queryByText("Looking through photos\u2026")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("searches the same text again when it is shown", async () => {
+    const f = await open();
+    await userEvent.type(screen.getByRole("combobox"), "abc");
+    const before = f.searches.length;
+    act(() => f.show());
+    expect(f.searches.length).toBe(before + 1);
+    expect(f.searches[before]!.query).toBe("abc");
   });
 });

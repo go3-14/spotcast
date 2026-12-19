@@ -2,8 +2,9 @@
 
 The launcher is a small window (`spotcast-launcher`, a Tauri app in `app/`) that shows a
 search box. It is started once and then kept alive and hidden, so showing it is only a map
-call. Search results come in later issues; for now the window holds the input, an empty
-results area and a footer.
+call. The window holds the input, a row of views, the results and a footer. Opening a result,
+previews and settings come in later issues; the page has the seams for them (`onActivate(item)`
+and `onSelect(item)` on `App`).
 
 ## How it works
 
@@ -36,6 +37,78 @@ results area and a footer.
 `show mapped_ms=...` (from reading the request to `show()` returning) and
 `show painted_ms=...` (to the first frame painted after it, reported by the page after two
 `requestAnimationFrame` calls).
+
+## Results
+
+**The link to the engine** (`app/src-tauri/src/engine.rs`, no Tauri in it). One connection
+on its own threads: `hello`, then searches with `apps: true` and a limit of 200. It connects
+when the launcher starts and retries after 250 ms, growing to 2 s, and at once on every show.
+When the engine goes away and comes back, the newest search is sent again. Only replies of the
+newest search are passed on (the rest, and `cancelled`, are dropped), and the lock that decides
+that is held while the reply goes out, so no old reply can follow a newer search. Every show also
+sends `warm_up` without waiting. `request(body)` (the `engine_request` command) uses a
+connection of its own with a 5 second limit, for later commands, so a slow one never delays a
+search. Commands: `search(query, generation)`, `engine_state`, `launcher_info` (the home folder),
+`engine_request`, `results_painted`. Events: `results` and `engine-state`.
+
+**The reducer** (`app/src/results.ts`) holds the query, generation, rows, selection, `complete`
+and `pending`, and is where the two rules live:
+
+1. The selected result never changes because new results arrive. The first reply of a query
+   selects the first row. Later replies of the same query keep the selected key, keep rows where
+   they are, add new rows at the end of their section, replace changed content in place and drop a
+   row they no longer have only if it is not selected. (If nothing was selected, because the first
+   reply was empty, the first row of a later reply is selected.)
+2. Results of an older query are never shown as new. Replies carry a generation and any but the
+   newest are ignored, in Rust and again in the page. The rows of the previous query may stay for
+   80 ms, so a keystroke does not flash an empty list; while they do, nothing in them can be
+   selected, moved over or activated. Enter pressed in that time is remembered and activates the
+   first reply's selected row, once; a further keystroke, a hide or an empty reply forgets it.
+
+A key is `app:<id>`, `file:<id>` or `photo:<id>`: the same file found by name and as a photo is
+two rows. Sections are Apps, Files, Photos. View All shows 4 apps, 6 files and all photos, and
+the header says "Show all N" for a cut section.
+
+**Keys.** Up, Down, Ctrl+P, Ctrl+N, PageUp, PageDown, Ctrl+Home, Ctrl+End move; nothing wraps.
+In the photo grid (5 tiles a row) Left, Right, Up and Down move in two dimensions; with a list
+row selected, Left and Right still move the text caret. Enter activates, Escape hides,
+Ctrl+1 to Ctrl+4 and Ctrl+Tab / Ctrl+Shift+Tab switch the view. One click selects, a double
+click activates, hovering or scrolling never changes the selection. Nothing is searched or
+acted on while an input method is composing.
+
+**Reading aloud.** The input is a combobox (`aria-expanded`, `aria-controls`,
+`aria-activedescendant`) over a listbox with labelled groups and options. A polite status line
+says "12 results" once, when the search is complete and 500 ms have passed without a change.
+The results themselves are not a live region. There are no animations.
+
+**Untrusted text.** Names, folders and snippets are always set as text. Control characters and
+the bidirectional overrides (U+202A to U+202E, U+2066 to U+2069) are shown as U+FFFD.
+
+**Looking through photos.** If the engine's last reply has not come 300 ms after a keystroke,
+the photo section shows a quiet "Looking through photos…" until it does.
+
+`SPOTCAST_LAUNCHER_TIMING=1` also prints `results gen=N painted_ms=...`: from the input event
+in the page to the second frame after the first reply of that query was drawn.
+
+### Results check (release build, nested Hyprland 0.56.2)
+
+Private engine (`SPOTCAST_DATA_DIR`, `SPOTCAST_SOCKET`, `SPOTCAST_LAUNCHER_SOCKET` in a
+temporary folder) with about 160 small text, Markdown, Rust and PDF-named files and 200 public
+photos. Typed with `wtype -s 250`; each query started from the empty box (`Escape`, then `spotcast
+toggle`, which selects the old text).
+
+| Check | Result |
+| --- | --- |
+| Name, contents and photo-description queries | rows in the right sections, contents rows show a marked snippet and "line N" |
+| Up, Down with the real launcher | the selection moves; it stays put at the ends |
+| Engine stopped, then started | the page says it is not running, and finds the engine by itself in under 3 s |
+| Key press to first reply painted (30 key presses) | median 29 ms, p95 36 ms, max 39 ms |
+
+The last row is from the page's input event to the second frame after the first reply was
+rendered (`results gen=N painted_ms`). It does not include `wtype` and the compositor handing
+the key to the page. In `jsdom` one reducer and render pass for 200 files and 200 photos takes
+about 45 ms (All view), 88 ms (Files view, 200 rows) and 30 ms (Photos view); an unchanged reply
+takes 6 ms, because rows are memoized.
 
 ## Build
 
