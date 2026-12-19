@@ -207,6 +207,7 @@ impl Client {
             query: query.to_string(),
             limit: 50,
             photos: true,
+            apps: false,
         };
         match self.request(body).pop().unwrap().body {
             ReplyBody::Results {
@@ -223,6 +224,7 @@ impl Client {
             query: query.to_string(),
             limit,
             photos: true,
+            apps: false,
         };
         match self.request(body).pop().unwrap().body {
             ReplyBody::Results {

@@ -2,7 +2,7 @@
 
 use std::path::{MAIN_SEPARATOR, Path};
 
-use spotcast_proto::{FailureInfo, FolderInfo, Part, PhotoStatus, ResultItem, StatusInfo};
+use spotcast_proto::{AppItem, FailureInfo, FolderInfo, Part, PhotoStatus, ResultItem, StatusInfo};
 
 use crate::photos::escape_control;
 
@@ -87,6 +87,26 @@ pub fn search_lines(
         });
         lines.push(String::new());
         lines.extend(photo_lines(photos, home, bold));
+    }
+    lines
+}
+
+/// The applications that matched, under a heading. Empty when there are none.
+pub fn app_lines(apps: &[AppItem], bold: bool) -> Vec<String> {
+    if apps.is_empty() {
+        return Vec::new();
+    }
+    let heading = if bold {
+        format!("{BOLD}Applications{RESET}")
+    } else {
+        "Applications".to_string()
+    };
+    let mut lines = vec![heading, String::new()];
+    for app in apps {
+        lines.push(parts_text(&app.name_parts, bold));
+        if let Some(comment) = &app.comment {
+            lines.push(format!("  {}", escape_control(comment)));
+        }
     }
     lines
 }
@@ -240,6 +260,32 @@ mod tests {
             reason: Reason::LooksLike,
             score: Some(0.2),
         }
+    }
+
+    #[test]
+    fn applications_come_first_under_a_heading_with_their_comment() {
+        let apps = vec![
+            AppItem {
+                id: "firefox.desktop".into(),
+                name: "Firefox".into(),
+                comment: Some("Browse the web".into()),
+                icon: None,
+                name_parts: vec![Part::hit("Fire"), Part::plain("fox")],
+            },
+            AppItem {
+                id: "fire.desktop".into(),
+                name: "Fire".into(),
+                comment: None,
+                icon: None,
+                name_parts: vec![Part::plain("Fire")],
+            },
+        ];
+        assert_eq!(
+            app_lines(&apps, false),
+            ["Applications", "", "Firefox", "  Browse the web", "Fire",]
+        );
+        assert!(app_lines(&[], false).is_empty());
+        assert!(app_lines(&apps, true)[0].contains("\x1b[1m"));
     }
 
     #[test]

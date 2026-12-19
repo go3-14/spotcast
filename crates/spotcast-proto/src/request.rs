@@ -22,6 +22,16 @@ pub enum Body {
         /// False leaves photos out of the results.
         #[serde(default = "yes", skip_serializing_if = "is_true")]
         photos: bool,
+        /// True adds applications to every reply of this search, at most 8. A query with
+        /// a filter gets none.
+        #[serde(default, skip_serializing_if = "is_false")]
+        apps: bool,
+    },
+    /// Records that the user opened an item, to rank it higher next time. `kind` is `app`
+    /// (a key is an app id) or `file` (a key is an indexed path). Replies `done`.
+    Used {
+        kind: String,
+        key: String,
     },
     /// Photos that look like the photo at `path`, without that photo itself.
     Similar {
@@ -69,6 +79,10 @@ fn yes() -> bool {
 
 fn is_true(value: &bool) -> bool {
     *value
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 fn default_limit() -> u32 {
@@ -141,6 +155,7 @@ mod tests {
                 query: "quar".into(),
                 limit: 50,
                 photos: true,
+                apps: false,
             },
         );
         roundtrip(
@@ -149,6 +164,23 @@ mod tests {
                 query: "quar".into(),
                 limit: 50,
                 photos: false,
+                apps: false,
+            },
+        );
+        roundtrip(
+            r#"{"id":7,"type":"search","query":"quar","limit":50,"apps":true}"#,
+            Body::Search {
+                query: "quar".into(),
+                limit: 50,
+                photos: true,
+                apps: true,
+            },
+        );
+        roundtrip(
+            r#"{"id":7,"type":"used","kind":"app","key":"firefox.desktop"}"#,
+            Body::Used {
+                kind: "app".into(),
+                key: "firefox.desktop".into(),
             },
         );
         roundtrip(r#"{"id":7,"type":"warm_up"}"#, Body::WarmUp);
@@ -217,6 +249,7 @@ mod tests {
                 query: "a".into(),
                 limit: 50,
                 photos: true,
+                apps: false,
             }
         );
         let request = parse_request(br#"{"id":1,"type":"failures"}"#).unwrap();

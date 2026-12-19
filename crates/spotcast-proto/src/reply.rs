@@ -20,11 +20,14 @@ pub enum ReplyBody {
     ///
     /// `photos` is a list of its own, best first, because photo scores cannot be
     /// compared with the order of names and contents. It is left out when empty.
+    /// `apps` is the same for applications, and is only sent when the search asked for them.
     Results {
         complete: bool,
         items: Vec<ResultItem>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         photos: Vec<ResultItem>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        apps: Vec<AppItem>,
     },
     /// The search was replaced by a newer one, or the client went away.
     Cancelled,
@@ -129,6 +132,19 @@ pub struct ResultItem {
     /// How well a photo matches, from 0 to 1. Only for `looks_like`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub score: Option<f32>,
+}
+
+/// An application that starts with the user's search.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppItem {
+    /// The id the launcher gives back to start the app.
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    pub name_parts: Vec<Part>,
 }
 
 /// An indexed file, as the engine knows it right now.
@@ -238,6 +254,7 @@ mod tests {
                     score: None,
                 }],
                 photos: vec![],
+                apps: vec![],
             },
             r#"{"id":4,"type":"results","complete":true,"items":[{"id":1,"path":"/d/a.md","name":"a.md","kind":"markdown","modified":1700000000,"name_parts":[{"text":"a.md"}],"reason":"filter"}]}"#,
         );
@@ -275,6 +292,7 @@ mod tests {
                     score: None,
                 }],
                 photos: vec![],
+                apps: vec![],
             },
             r#"{"id":2,"type":"results","complete":true,"items":[{"id":9,"path":"/data/docs/quarterly.txt","name":"quarterly.txt","kind":"text","modified":1700000000,"name_parts":[{"text":"quar","hit":true},{"text":"terly.txt"}],"snippet_parts":[{"text":"the "},{"text":"quarterly","hit":true},{"text":" plan"}],"line":12,"reason":"contents"}]}"#,
         );
@@ -296,6 +314,7 @@ mod tests {
                     reason: Reason::LooksLike,
                     score: Some(0.125),
                 }],
+                apps: vec![],
             },
             r#"{"id":3,"type":"results","complete":true,"items":[],"photos":[{"id":4,"path":"/data/pics/bus.jpg","name":"bus.jpg","kind":"image","modified":1700000000,"name_parts":[{"text":"bus.jpg"}],"reason":"looks_like","score":0.125}]}"#,
         );
@@ -366,6 +385,34 @@ mod tests {
                 message: "the request is not valid JSON".into(),
             },
             r#"{"id":0,"type":"error","code":"bad_request","message":"the request is not valid JSON"}"#,
+        );
+    }
+    #[test]
+    fn applications_are_sent_only_when_there_are_some() {
+        check(
+            5,
+            ReplyBody::Results {
+                complete: false,
+                items: vec![],
+                photos: vec![],
+                apps: vec![AppItem {
+                    id: "firefox.desktop".into(),
+                    name: "Firefox".into(),
+                    comment: Some("Browse".into()),
+                    icon: None,
+                    name_parts: vec![Part::hit("Fire"), Part::plain("fox")],
+                }],
+            },
+            r#"{"id":5,"type":"results","complete":false,"items":[],"apps":[{"id":"firefox.desktop","name":"Firefox","comment":"Browse","name_parts":[{"text":"Fire","hit":true},{"text":"fox"}]}]}"#,
+        );
+    }
+
+    #[test]
+    fn done_after_used_has_no_count() {
+        check(
+            6,
+            ReplyBody::Done { count: None },
+            r#"{"id":6,"type":"done"}"#,
         );
     }
 }
