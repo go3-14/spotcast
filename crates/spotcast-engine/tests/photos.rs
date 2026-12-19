@@ -1,4 +1,5 @@
 //! Photos from start to finish, in process, with a fake model.
+#![cfg(unix)]
 
 mod common;
 
