@@ -89,9 +89,7 @@ pub struct Change {
 /// Reads the settings. A missing key has its default, and a stored value that is not
 /// understood also gets its default rather than stopping the engine.
 pub fn load(conn: &Connection) -> Result<UserSettings> {
-    let flag = |key| -> Result<Option<bool>> {
-        Ok(settings::get(conn, key)?.map(|v| v != "0"))
-    };
+    let flag = |key| -> Result<Option<bool>> { Ok(settings::get(conn, key)?.map(|v| v != "0")) };
     let defaults = UserSettings::default();
     let battery = settings::get(conn, BATTERY_KEY)?
         .and_then(|v| v.parse().ok())
@@ -253,10 +251,7 @@ mod tests {
         let (dir, db) = temp_db();
         db.write(|tx| settings::set(tx, BATTERY_KEY, "sometimes"))
             .unwrap();
-        assert_eq!(
-            load(&db.reader().unwrap()).unwrap().battery,
-            Battery::Slow
-        );
+        assert_eq!(load(&db.reader().unwrap()).unwrap().battery, Battery::Slow);
         drop(db);
         drop(dir);
     }
@@ -308,7 +303,10 @@ mod tests {
                 ..Change::default()
             };
             assert!(
-                matches!(before.with_change(&change, &chosen()), Err(Error::Invalid(_))),
+                matches!(
+                    before.with_change(&change, &chosen()),
+                    Err(Error::Invalid(_))
+                ),
                 "{bad}"
             );
         }

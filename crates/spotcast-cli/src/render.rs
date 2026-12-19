@@ -3,8 +3,7 @@
 use std::path::{MAIN_SEPARATOR, Path};
 
 use spotcast_proto::{
-    AppItem, FailureInfo, FolderInfo, KindProgress, Part, PhotoStatus, ResultItem,
-    SettingsInfo,
+    AppItem, FailureInfo, FolderInfo, KindProgress, Part, PhotoStatus, ResultItem, SettingsInfo,
     StatusInfo,
 };
 

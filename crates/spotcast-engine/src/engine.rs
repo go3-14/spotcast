@@ -8,14 +8,14 @@ use std::time::Duration;
 
 use spotcast_core::names::NameIndex;
 use spotcast_core::photos as core_photos;
+use spotcast_core::queue::JobHandler;
 use spotcast_core::scan::{ScanOutcome, ScanReport, Scanner};
 use spotcast_core::text::TextHandler;
+use spotcast_core::user_settings;
 use spotcast_core::watch::{
     BackendFactory, EventSink, FolderWatcher, WatchBackend, WatchFailure, WatchOptions,
     system_backend,
 };
-use spotcast_core::queue::JobHandler;
-use spotcast_core::user_settings;
 use spotcast_core::{ChangeSink, Database, PowerSource, Queue, SystemClock, Worker};
 use spotcast_platform::ipc::{Listener, ListenerCloser, Stream};
 use spotcast_platform::private::{private_dir, private_file};
@@ -26,8 +26,8 @@ use crate::photo_index::{PhotoIndex, Sinks};
 use crate::photos::{self, ImageModelSource, PhotoHandler, SiglipSource};
 use crate::query_model::{QueryModel, SiglipTextSource};
 use crate::ranking::Usages;
-use crate::shared::{Admission, Registry, Shared, ShutdownHandle, lock};
 use crate::settings_api;
+use crate::shared::{Admission, Registry, Shared, ShutdownHandle, lock};
 use crate::{Config, StartError, conn, instance};
 
 const STOP_WAIT: Duration = Duration::from_secs(3);

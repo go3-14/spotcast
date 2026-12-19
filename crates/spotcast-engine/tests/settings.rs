@@ -32,11 +32,7 @@ fn settings_of(client: &mut Client) -> SettingsInfo {
     }
 }
 
-fn change(
-    contents: Option<bool>,
-    battery: Option<&str>,
-    excluded: Option<Vec<String>>,
-) -> Body {
+fn change(contents: Option<bool>, battery: Option<&str>, excluded: Option<Vec<String>>) -> Body {
     Body::ChangeSettings {
         contents,
         photos: None,
@@ -47,11 +43,13 @@ fn change(
 
 fn folder_state(client: &mut Client, path: &std::path::Path) -> String {
     match client.ok(Body::Folders) {
-        ReplyBody::Folders { folders } => folders
-            .into_iter()
-            .find(|f| f.path == path.to_str().unwrap())
-            .expect("the folder is chosen")
-            .state,
+        ReplyBody::Folders { folders } => {
+            folders
+                .into_iter()
+                .find(|f| f.path == path.to_str().unwrap())
+                .expect("the folder is chosen")
+                .state
+        }
         other => panic!("{other:?}"),
     }
 }
@@ -108,7 +106,10 @@ fn names_are_found_and_the_time_left_is_known_while_text_work_goes_on() {
     // The name is found long before the 31 slow text jobs are done.
     client.wait_for("lemon", &["lemon-name.txt"]);
     let status = client.status();
-    assert!(status.waiting + status.retrying + status.running > 0, "{status:?}");
+    assert!(
+        status.waiting + status.retrying + status.running > 0,
+        "{status:?}"
+    );
 
     // Once enough jobs have finished, the time left is measured and reported.
     wait_until("a time estimate", WAIT, || {
@@ -193,7 +194,11 @@ fn text_stays_queued_while_contents_are_off_and_goes_on_when_on_again() {
     client.wait_for("a.txt", &["a.txt"]);
     let status = client.status();
     // Switched off is not work left, and not a problem.
-    assert_eq!(status.waiting + status.retrying + status.running, 0, "{status:?}");
+    assert_eq!(
+        status.waiting + status.retrying + status.running,
+        0,
+        "{status:?}"
+    );
     assert_eq!(status.progress.text.left, 0);
     assert!(status.problems.is_empty(), "{:?}", status.problems);
     assert!(client.search("lemon").is_empty());
@@ -221,7 +226,10 @@ fn an_excluded_folder_is_left_out_even_for_new_files_and_comes_back_when_include
     client.ok(change(None, None, Some(vec![private_text.clone()])));
     client.wait_indexed(1);
     assert!(client.search("secret").is_empty());
-    assert_eq!(settings_of(&mut client).excluded, vec![private_text.clone()]);
+    assert_eq!(
+        settings_of(&mut client).excluded,
+        vec![private_text.clone()]
+    );
 
     // The watcher is running. A new file in the excluded folder never appears, while a file
     // outside it does, which shows the change was seen.

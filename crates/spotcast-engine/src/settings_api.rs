@@ -64,9 +64,7 @@ pub(crate) fn change(shared: &Shared, change: Change) -> Result<ReplyBody, ApiEr
 
 /// Makes a saved change take effect. Runs under the settings lock, so two changes never mix.
 fn apply(shared: &Shared, before: &UserSettings, next: &UserSettings) -> Result<(), ApiError> {
-    shared
-        .queue
-        .set_gates(disabled_kinds(next), next.battery);
+    shared.queue.set_gates(disabled_kinds(next), next.battery);
     if before.excluded != next.excluded {
         shared.scanner.set_excluded(excluded_paths(next));
         resync(shared)?;

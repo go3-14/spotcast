@@ -8,15 +8,15 @@ mod instance;
 mod merge;
 pub mod photo_index;
 mod photo_query;
-mod progress;
 pub mod photos;
+mod progress;
 pub mod query_model;
 mod ranking;
 mod requests;
 mod resolve;
 mod search;
-mod shared;
 mod settings_api;
+mod shared;
 mod similar;
 
 use std::fmt;

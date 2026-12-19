@@ -18,9 +18,9 @@ use rusqlite::{Connection, OptionalExtension};
 use super::scope::Scope;
 use super::write::Writer;
 use super::{
-    Found, KNOWN_COLUMNS, Known, ScanOptions, ScanOutcome, ScanReport, Scanner, Walk, folder_ids,
-    excluded_exists, is_folder, is_under, known_from_row, parent_path, plan, record_error,
-    take_entry, walk_builder,
+    Found, KNOWN_COLUMNS, Known, ScanOptions, ScanOutcome, ScanReport, Scanner, Walk,
+    excluded_exists, folder_ids, is_folder, is_under, known_from_row, parent_path, plan,
+    record_error, take_entry, walk_builder,
 };
 use crate::error::Result;
 use crate::files::FileKind;
@@ -272,8 +272,12 @@ fn walk_scope(
         pruned: Vec::new(),
     }));
     let filter = {
-        let (scope, known, state, excluded) =
-            (scope.clone(), known_folders, state.clone(), excluded.clone());
+        let (scope, known, state, excluded) = (
+            scope.clone(),
+            known_folders,
+            state.clone(),
+            excluded.clone(),
+        );
         move |entry: &DirEntry| keep_entry(entry, &scope, &known, &state, &excluded)
     };
     let mut walk = Walk::default();

@@ -17,7 +17,10 @@ fn a_kind_switched_off_is_not_claimed_and_is_not_work_left() {
     let h = FnHandler::saving(JobKind::Text, 1);
     let queue = env.queue(handlers(&[&h]));
     queue.set_gates(vec![JobKind::Text], Battery::Slow);
-    assert!(matches!(queue.run_once().unwrap(), Step::Idle { next_due: None }));
+    assert!(matches!(
+        queue.run_once().unwrap(),
+        Step::Idle { next_due: None }
+    ));
     assert!(h.batches().is_empty());
     let status = queue.status().unwrap();
     assert_eq!((status.waiting, status.retrying, status.blocked), (0, 0, 3));
@@ -94,8 +97,14 @@ fn progress_counts_finished_jobs_per_kind_and_gives_no_estimate_until_twenty() {
     let progress = queue.progress(JobKind::Text).unwrap();
     assert_eq!((progress.done, progress.left), (20, 10));
     // The fake jobs take almost no time, so the estimate is small but known.
-    assert!(progress.seconds_left.is_some_and(|s| s <= 1), "{progress:?}");
+    assert!(
+        progress.seconds_left.is_some_and(|s| s <= 1),
+        "{progress:?}"
+    );
     // Nothing is measured for photos, so they have no estimate and no done jobs.
     let photos = queue.progress(JobKind::Image).unwrap();
-    assert_eq!((photos.done, photos.left, photos.seconds_left), (0, 0, None));
+    assert_eq!(
+        (photos.done, photos.left, photos.seconds_left),
+        (0, 0, None)
+    );
 }
