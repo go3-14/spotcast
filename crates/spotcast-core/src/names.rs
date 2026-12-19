@@ -3,7 +3,7 @@
 //! The index is rebuilt from the database at start and kept up to date from
 //! change events. Searching runs the tiers in order and keeps the best hits.
 
-mod matching;
+pub(crate) mod matching;
 #[cfg(test)]
 mod tests;
 
@@ -405,7 +405,7 @@ fn build_hit(entry: &Entry, q: &Query, cand: &Candidate<'_>, scratch: &mut Scrat
 }
 
 /// Turns character ranges into merged byte ranges of `name`.
-fn byte_ranges(name: &str, mut chars: Vec<Range<usize>>) -> Vec<Range<usize>> {
+pub(crate) fn byte_ranges(name: &str, mut chars: Vec<Range<usize>>) -> Vec<Range<usize>> {
     chars.sort_by_key(|r| r.start);
     let offsets: Vec<usize> = name
         .char_indices()

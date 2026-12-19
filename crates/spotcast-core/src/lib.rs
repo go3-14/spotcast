@@ -1,5 +1,6 @@
 //! Storage, scanning, extraction, search and ranking.
 
+pub mod apps;
 pub mod db;
 pub mod error;
 pub mod files;
@@ -14,6 +15,7 @@ pub mod queue;
 pub mod scan;
 pub mod settings;
 pub mod text;
+pub mod usage;
 pub mod vector_search;
 pub mod vectors;
 pub mod watch;
