@@ -10,6 +10,12 @@ import {
 import { PhotoTile } from "./PhotoTile";
 import { Row } from "./Row";
 
+/** A long query must not fill the message. */
+function shortQuery(query: string): string {
+  const chars = Array.from(query);
+  return chars.length > 48 ? chars.slice(0, 47).join("") + "\u2026" : query;
+}
+
 export const LIST_ID = "results-list";
 
 /** An id for an option that is safe in `aria-activedescendant` and stable for a key. */
@@ -142,11 +148,11 @@ export function Results({ state, home, engineUp, onSelect, onActivate, onView }:
       </div>
       {engineUp && elsewhere && (
         <p className="notice">
-          Nothing of this kind for “{state.query}”. <kbd>Ctrl</kbd> <kbd>1</kbd> shows everything.
+          Nothing of this kind for “{shortQuery(state.query)}”. <kbd>Ctrl</kbd> <kbd>1</kbd> shows everything.
         </p>
       )}
       {engineUp && empty && !elsewhere && state.query.trim() !== "" && (
-        <p className="notice">Nothing found for “{state.query}”.</p>
+        <p className="notice">Nothing found for “{shortQuery(state.query)}”.</p>
       )}
       {engineUp && empty && !elsewhere && state.query.trim() === "" && (
         <p className="notice">Type to search files, photos and apps.</p>

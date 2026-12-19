@@ -18,8 +18,8 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use spotcast_platform::ipc::Stream;
 use spotcast_proto::{
-    AppItem, Body, Line, PROTOCOL, Reply, ReplyBody, Request, ResultItem, encode_line,
-    parse_reply, read_line,
+    AppItem, Body, Line, PROTOCOL, Reply, ReplyBody, Request, ResultItem, encode_line, parse_reply,
+    read_line,
 };
 
 /// The first wait before trying to connect again, and the longest one.
@@ -72,7 +72,11 @@ impl Current {
     /// A new search. Returns its request id, or `None` when `generation` is older than the
     /// newest one (the page numbers its searches upwards).
     pub fn begin(&mut self, generation: u32, query: String) -> Option<u64> {
-        if self.newest.as_ref().is_some_and(|(_, g, _)| generation < *g) {
+        if self
+            .newest
+            .as_ref()
+            .is_some_and(|(_, g, _)| generation < *g)
+        {
             return None;
         }
         let id = self.fresh_id();
@@ -103,7 +107,9 @@ impl Current {
     }
 
     fn is_newest(&self, id: u64) -> bool {
-        self.newest.as_ref().is_some_and(|(newest, _, _)| *newest == id)
+        self.newest
+            .as_ref()
+            .is_some_and(|(newest, _, _)| *newest == id)
     }
 }
 
@@ -149,7 +155,10 @@ pub trait Sink: Send + Sync + 'static {
 }
 
 enum Msg {
-    Search { id: u64, query: String },
+    Search {
+        id: u64,
+        query: String,
+    },
     WarmUp,
     Poke,
     /// The reader of connection number `n` has ended.
@@ -347,10 +356,10 @@ impl Link {
             Err(_) => return false,
         };
         let again = lock(&self.current).restart();
-        if let Some((id, query)) = again {
-            if send(&mut writer, search_request(id, query)).is_err() {
-                return false;
-            }
+        if let Some((id, query)) = again
+            && send(&mut writer, search_request(id, query)).is_err()
+        {
+            return false;
         }
         loop {
             let Ok(msg) = rx.recv() else { return true };
@@ -365,7 +374,13 @@ impl Link {
                 }
                 Msg::WarmUp => {
                     let id = lock(&self.current).fresh_id();
-                    send(&mut writer, Request { id, body: Body::WarmUp })
+                    send(
+                        &mut writer,
+                        Request {
+                            id,
+                            body: Body::WarmUp,
+                        },
+                    )
                 }
                 Msg::Closed(n) if n == connection.number => return false,
                 Msg::Closed(_) | Msg::Poke => Ok(()),
@@ -467,10 +482,10 @@ pub fn request(socket: &Path, body: Body, limit: Duration) -> Result<ReplyBody, 
             Ok(Line::Eof) => return Err("The search engine closed the connection.".into()),
             Err(_) => return Err(slow()),
         }
-        if let Ok(reply) = parse_reply(&buf) {
-            if reply.id == 2 {
-                return Ok(reply.body);
-            }
+        if let Ok(reply) = parse_reply(&buf)
+            && reply.id == 2
+        {
+            return Ok(reply.body);
         }
     }
 }
@@ -478,9 +493,9 @@ pub fn request(socket: &Path, body: Body, limit: Duration) -> Result<ReplyBody, 
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use spotcast_proto::{Part, Reason};
     use std::io::BufRead;
     use std::os::unix::net::{UnixListener, UnixStream};
-    use spotcast_proto::{Part, Reason};
 
     #[test]
     fn the_wait_between_attempts_grows_to_two_seconds_and_starts_over() {
@@ -548,7 +563,8 @@ mod tests {
     const WAIT: Duration = Duration::from_secs(10);
 
     fn next(rx: &mpsc::Receiver<Seen>) -> Seen {
-        rx.recv_timeout(WAIT).expect("the link said nothing in time")
+        rx.recv_timeout(WAIT)
+            .expect("the link said nothing in time")
     }
 
     /// The next result, skipping state changes.
@@ -677,10 +693,16 @@ mod tests {
         peer.results(id, false, vec![file(1)]);
         peer.results(id, true, vec![file(1), file(2)]);
         let first = next_results(&rx);
-        assert_eq!((first.generation, first.complete, first.items.len()), (7, false, 1));
+        assert_eq!(
+            (first.generation, first.complete, first.items.len()),
+            (7, false, 1)
+        );
         assert_eq!(first.apps.len(), 1);
         let second = next_results(&rx);
-        assert_eq!((second.generation, second.complete, second.items.len()), (7, true, 2));
+        assert_eq!(
+            (second.generation, second.complete, second.items.len()),
+            (7, true, 2)
+        );
     }
 
     #[test]

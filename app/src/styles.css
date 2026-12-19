@@ -93,7 +93,7 @@ body {
 .tabs {
   display: flex;
   gap: 4px;
-  padding: 6px 12px 0;
+  padding: 6px 6px 0;
 }
 
 .tab {

@@ -9,10 +9,10 @@ use spotcast_platform::ipc::Listener;
 use spotcast_proto::launcher::{LauncherReply, LauncherRequest};
 use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 
-use crate::control::{self, CONNECTION_TIME};
-use crate::machine::{Action, Input, Machine};
 use crate::bridge;
+use crate::control::{self, CONNECTION_TIME};
 use crate::engine::Engine;
+use crate::machine::{Action, Input, Machine};
 use crate::start::{Options, timing_enabled};
 
 const WINDOW: &str = "launcher";

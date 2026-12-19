@@ -90,6 +90,26 @@ the photo section shows a quiet "Looking through photos…" until it does.
 `SPOTCAST_LAUNCHER_TIMING=1` also prints `results gen=N painted_ms=...`: from the input event
 in the page to the second frame after the first reply of that query was drawn.
 
+### Results check (release build, nested Hyprland 0.56.2)
+
+Private engine (`SPOTCAST_DATA_DIR`, `SPOTCAST_SOCKET`, `SPOTCAST_LAUNCHER_SOCKET` in a
+temporary folder) with about 160 small text, Markdown, Rust and PDF-named files and 200 public
+photos. Typed with `wtype -s 250`; each query started from the empty box (`Escape`, then `spotcast
+toggle`, which selects the old text).
+
+| Check | Result |
+| --- | --- |
+| Name, contents and photo-description queries | rows in the right sections, contents rows show a marked snippet and "line N" |
+| Up, Down with the real launcher | the selection moves; it stays put at the ends |
+| Engine stopped, then started | the page says it is not running, and finds the engine by itself in under 3 s |
+| Key press to first reply painted (30 key presses) | median 29 ms, p95 36 ms, max 39 ms |
+
+The last row is from the page's input event to the second frame after the first reply was
+rendered (`results gen=N painted_ms`). It does not include `wtype` and the compositor handing
+the key to the page. In `jsdom` one reducer and render pass for 200 files and 200 photos takes
+about 45 ms (All view), 88 ms (Files view, 200 rows) and 30 ms (Photos view); an unchanged reply
+takes 6 ms, because rows are memoized.
+
 ## Build
 
 System packages (Debian and Ubuntu names; on Arch `webkit2gtk-4.1 gtk3 librsvg`):
