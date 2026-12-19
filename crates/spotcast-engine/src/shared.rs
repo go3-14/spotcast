@@ -1,6 +1,7 @@
 //! State shared by all connections.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -139,6 +140,8 @@ pub(crate) struct Shared {
     /// Set when the engine is stopping. Scans started here watch it too.
     pub stopping: AtomicBool,
     pub registry: Registry,
+    /// The home folder, for `in:~/...` filters.
+    pub home_dir: Option<PathBuf>,
 }
 
 impl Shared {

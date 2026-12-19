@@ -141,6 +141,7 @@ fn recall_speed_and_memory_with_the_real_models() {
             socket_path: home.socket(),
             private_socket_dir: true,
             models_dir: None,
+            home_dir: None,
         },
         ShutdownHandle::new(),
         Box::new(spotcast_core::watch::system_backend),

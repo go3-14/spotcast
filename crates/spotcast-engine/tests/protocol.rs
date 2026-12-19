@@ -371,6 +371,7 @@ fn clients_that_disconnect_in_the_middle_of_a_search_leave_no_thread() {
             socket_path: home.socket(),
             private_socket_dir: true,
             models_dir: Some(home.models()),
+            home_dir: None,
         },
         ShutdownHandle::new(),
     )

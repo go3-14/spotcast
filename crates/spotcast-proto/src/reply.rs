@@ -72,6 +72,8 @@ pub enum Reason {
     Contents,
     /// A photo whose picture matches the description. `score` says how well.
     LooksLike,
+    /// A file that passed the filters of a query that had no words left to match.
+    Filter,
 }
 
 /// A piece of text, and whether the search matched it. Parts are sent instead of byte
@@ -199,6 +201,31 @@ mod tests {
             state: "ready".into(),
             added_at: 1700000000,
         }
+    }
+
+    #[test]
+    fn the_filter_reason_is_sent_as_filter() {
+        check(
+            4,
+            ReplyBody::Results {
+                complete: true,
+                items: vec![ResultItem {
+                    id: 1,
+                    path: "/d/a.md".into(),
+                    name: "a.md".into(),
+                    kind: "markdown".into(),
+                    modified: 1700000000,
+                    name_parts: vec![Part::plain("a.md")],
+                    snippet_parts: Vec::new(),
+                    line: None,
+                    page: None,
+                    reason: Reason::Filter,
+                    score: None,
+                }],
+                photos: vec![],
+            },
+            r#"{"id":4,"type":"results","complete":true,"items":[{"id":1,"path":"/d/a.md","name":"a.md","kind":"markdown","modified":1700000000,"name_parts":[{"text":"a.md"}],"reason":"filter"}]}"#,
+        );
     }
 
     #[test]

@@ -13,7 +13,8 @@ use crate::render;
 
 #[derive(Args)]
 pub struct SearchArgs {
-    /// What to look for. Words are joined, so quotes are not needed.
+    /// What to look for. Words are joined, so quotes are not needed. Filters: type:pdf,
+    /// is:image, in:Documents, modified:week (see the README).
     #[arg(required = true)]
     pub text: Vec<String>,
     /// Most results to show.

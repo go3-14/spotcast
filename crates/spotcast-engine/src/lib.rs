@@ -31,6 +31,8 @@ pub struct Config {
     /// Where the models are. None means the default location. Tests must give an empty
     /// folder, so that a developer's installed models do not change their results.
     pub models_dir: Option<PathBuf>,
+    /// The home folder, for `in:~/...` filters. None if there is none. Tests set it.
+    pub home_dir: Option<PathBuf>,
 }
 
 impl Config {
@@ -41,6 +43,7 @@ impl Config {
             socket_path: spotcast_platform::paths::socket_path()?,
             private_socket_dir: spotcast_platform::paths::socket_is_default(),
             models_dir: None,
+            home_dir: spotcast_platform::paths::home_dir(),
         })
     }
 }

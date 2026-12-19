@@ -40,6 +40,7 @@ impl Setup {
                 socket_path: self.socket(),
                 private_socket_dir: true,
                 models_dir: Some(self.home().join("models")),
+                home_dir: None,
             },
             ShutdownHandle::new(),
         )

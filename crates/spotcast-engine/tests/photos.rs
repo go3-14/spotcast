@@ -65,6 +65,7 @@ fn start(home: &Home, fake: &Fake) -> Engine {
             socket_path: home.socket(),
             private_socket_dir: true,
             models_dir: Some(home.models()),
+            home_dir: None,
         },
         ShutdownHandle::new(),
         Box::new(spotcast_core::watch::system_backend),

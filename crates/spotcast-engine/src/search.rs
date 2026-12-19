@@ -1,14 +1,19 @@
-//! One search: names first, then keywords, merged, then photos.
+//! One search: names first, then keywords, merged, then photos. Filters typed in the
+//! query narrow every part of it. See "Searching" in `docs/ENGINE.md`.
 
+use std::collections::HashSet;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::Connection;
+use spotcast_core::filters::{self, Filters, Prepared};
 use spotcast_core::keywords;
 use spotcast_core::names::NameIndex;
 use spotcast_core::{Error, Result};
 use spotcast_proto::{Part, Reason, ResultItem};
 
-use crate::merge::{merge, to_item};
+use crate::merge::{Merged, merge, to_item};
 use crate::photo_index::{PhotoHit, PhotoIndex};
 use crate::photo_query::is_description;
 use crate::query_model::{QueryModel, QueryModelError};
@@ -53,25 +58,86 @@ pub(crate) enum Outcome {
 /// An interrupt meant for an older search can land just after that search ended and hit
 /// this one instead. So a search that was interrupted while `cancelled` is still false
 /// is run again.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn run(
     names: &NameIndex,
     conn: &Connection,
     query: &str,
     limit: usize,
+    home: Option<&Path>,
     photos: Option<&PhotoSearch<'_>>,
     cancelled: &(dyn Fn() -> bool + Sync),
     partial: &mut dyn FnMut(Vec<ResultItem>),
 ) -> Result<Outcome> {
+    let parsed = filters::parse(query);
+    let filter = prepare_filter(conn, &parsed.filters, home)?;
+    let text = parsed.text.as_str();
+    if let Some(filter) = filter.as_ref().filter(|_| !has_words(text)) {
+        return filter_only(names, filter, limit, cancelled);
+    }
     run_with(
         names,
         conn,
-        query,
+        text,
         limit,
+        filter.as_ref(),
         photos,
         cancelled,
         partial,
-        &|| keywords::search(conn, query, limit, None),
+        &|| keywords::search(conn, text, limit, filter.as_ref()),
     )
+}
+
+/// The filters of a query, prepared, or None if it has none.
+fn prepare_filter(
+    conn: &Connection,
+    filters: &Filters,
+    home: Option<&Path>,
+) -> Result<Option<Prepared>> {
+    if filters.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(filters.prepare(conn, home, now_seconds())?))
+}
+
+fn now_seconds() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_secs()).ok())
+        .unwrap_or(0)
+}
+
+/// True if the text has a letter or a digit. Without one, only the filters can match.
+fn has_words(text: &str) -> bool {
+    text.chars().any(char::is_alphanumeric)
+}
+
+/// A query of filters only: the newest files that pass them. No photos.
+fn filter_only(
+    names: &NameIndex,
+    filter: &Prepared,
+    limit: usize,
+    cancelled: &(dyn Fn() -> bool + Sync),
+) -> Result<Outcome> {
+    let items: Vec<ResultItem> = names
+        .matching(filter, limit)
+        .into_iter()
+        .filter_map(|hit| {
+            to_item(&Merged {
+                name: Some(hit),
+                keyword: None,
+                reason: Reason::Filter,
+            })
+        })
+        .collect();
+    if cancelled() {
+        return Ok(Outcome::Cancelled);
+    }
+    Ok(Outcome::Done(Found {
+        items,
+        photos: Vec::new(),
+    }))
 }
 
 type KeywordSearch<'a> = &'a dyn Fn() -> Result<Vec<keywords::KeywordHit>>;
@@ -82,6 +148,7 @@ fn run_with(
     conn: &Connection,
     query: &str,
     limit: usize,
+    filter: Option<&Prepared>,
     photos: Option<&PhotoSearch<'_>>,
     cancelled: &(dyn Fn() -> bool + Sync),
     partial: &mut dyn FnMut(Vec<ResultItem>),
@@ -89,7 +156,7 @@ fn run_with(
 ) -> Result<Outcome> {
     // Quotes mean "this exact text" for keywords. Names are matched without them.
     let name_query = query.replace('"', "");
-    let name_hits = names.search(&name_query, limit, None, cancelled);
+    let name_hits = names.search(&name_query, limit, filter, cancelled);
     if cancelled() {
         return Ok(Outcome::Cancelled);
     }
@@ -112,7 +179,7 @@ fn run_with(
         return Ok(Outcome::Cancelled);
     }
     let items = items(merge(name_hits, keyword_hits, limit));
-    let Some(photos) = photos.filter(|p| photos_will_follow(p, conn, query)) else {
+    let Some(photos) = photos.filter(|p| photos_will_follow(p, conn, query, filter)) else {
         return Ok(Outcome::Done(Found {
             items,
             photos: Vec::new(),
@@ -120,7 +187,9 @@ fn run_with(
     };
     // Names and contents are shown now. Photos come when the model has answered.
     partial(items.clone());
-    let Some(photos) = search_photos(photos, conn, query, limit, cancelled) else {
+    let only = filter.map(|f| names.ids_matching(f));
+    let Some(photos) = search_photos(photos, conn, query, limit, only.as_ref(), filter, cancelled)
+    else {
         return Ok(Outcome::Cancelled);
     };
     Ok(Outcome::Done(Found { items, photos }))
@@ -128,8 +197,14 @@ fn run_with(
 
 /// True if photos are worth looking at: the text may be a description, the model's files
 /// are there, and there are photos with vectors.
-fn photos_will_follow(photos: &PhotoSearch<'_>, conn: &Connection, query: &str) -> bool {
+fn photos_will_follow(
+    photos: &PhotoSearch<'_>,
+    conn: &Connection,
+    query: &str,
+    filter: Option<&Prepared>,
+) -> bool {
     is_description(&photo_text(query))
+        && filter.is_none_or(Prepared::may_match_images)
         && photos.model.installed()
         && refreshed(photos.index, conn)
         && !photos.index.is_empty()
@@ -152,6 +227,8 @@ fn search_photos(
     conn: &Connection,
     query: &str,
     limit: usize,
+    only: Option<&HashSet<i64>>,
+    filter: Option<&Prepared>,
     cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Option<Vec<ResultItem>> {
     let vector = match photos.model.embed(&photo_text(query), cancelled) {
@@ -170,9 +247,13 @@ fn search_photos(
     for _ in 0..PHOTO_ATTEMPTS {
         match photos
             .index
-            .search(conn, &vector, count, MIN_PHOTO_SCORE, None, None, cancelled)
+            .search(conn, &vector, count, MIN_PHOTO_SCORE, None, only, cancelled)
         {
-            Ok(hits) => {
+            Ok(mut hits) => {
+                if let Some(filter) = filter {
+                    // The file may have moved since the names were read.
+                    hits.retain(|h| filter.matches(&h.file.path, h.file.kind, h.file.mtime_ns));
+                }
                 return if cancelled() {
                     None
                 } else {
@@ -269,9 +350,18 @@ pub(crate) mod tests {
     fn search(ix: &Indexed, query: &str, limit: usize) -> Vec<ResultItem> {
         let conn = ix.db.reader().unwrap();
         let mut partials = 0;
-        let outcome = run(&ix.names, &conn, query, limit, None, &|| false, &mut |_| {
-            partials += 1;
-        })
+        let outcome = run(
+            &ix.names,
+            &conn,
+            query,
+            limit,
+            None,
+            None,
+            &|| false,
+            &mut |_| {
+                partials += 1;
+            },
+        )
         .unwrap();
         assert_eq!(partials, 1);
         match outcome {
@@ -319,9 +409,16 @@ pub(crate) mod tests {
         let ix = index(&[("a.txt", "hello")]);
         let conn = ix.db.reader().unwrap();
         let mut partials = 0;
-        let outcome = run(&ix.names, &conn, "hello", 5, None, &|| true, &mut |_| {
-            partials += 1
-        })
+        let outcome = run(
+            &ix.names,
+            &conn,
+            "hello",
+            5,
+            None,
+            None,
+            &|| true,
+            &mut |_| partials += 1,
+        )
         .unwrap();
         assert!(matches!(outcome, Outcome::Cancelled));
         assert_eq!(partials, 0);
@@ -337,6 +434,7 @@ pub(crate) mod tests {
             &conn,
             "hello",
             5,
+            None,
             None,
             &|| false,
             &mut |_| {},
@@ -367,6 +465,7 @@ pub(crate) mod tests {
             "hello",
             5,
             None,
+            None,
             &|| false,
             &mut |_| {},
             &|| Err(Error::Cancelled),
@@ -384,6 +483,7 @@ pub(crate) mod tests {
             &conn,
             "hello",
             5,
+            None,
             None,
             &|| replaced.load(Ordering::SeqCst),
             &mut |_| replaced.store(true, Ordering::SeqCst),
@@ -524,6 +624,7 @@ pub(crate) mod tests {
                 &conn,
                 query,
                 limit,
+                None,
                 Some(&photo_search),
                 cancelled,
                 &mut |items| partial_sizes.push(items.len()),

@@ -314,6 +314,7 @@ impl Conn {
                 conn,
                 &job.query,
                 job.limit,
+                self.shared.home_dir.as_deref(),
                 job.photos.then_some(&photo_search),
                 &cancelled,
                 &mut partial,
