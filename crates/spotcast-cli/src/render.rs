@@ -241,6 +241,8 @@ mod tests {
             Some(home),
             false,
         );
+        // Windows shows its own separator after the `~`.
+        let lines: Vec<String> = lines.iter().map(|l| l.replace('\\', "/")).collect();
         assert_eq!(
             lines,
             [
