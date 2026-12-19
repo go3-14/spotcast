@@ -229,10 +229,8 @@ fn image_of(content: &PreviewContent) -> (spotcast_models::image::DynamicImage, 
 
 #[test]
 fn text_comes_from_the_index_with_its_details() {
-    let (_home, engine, mut client, docs) = indexed(
-        &[("zebra one.txt", b"zebra one\ntwo\n".to_vec())],
-        0,
-    );
+    let (_home, engine, mut client, docs) =
+        indexed(&[("zebra one.txt", b"zebra one\ntwo\n".to_vec())], 0);
     let item = find(&mut client, "zebra one.txt");
     let p = preview(&mut client, &item);
     assert_eq!(p.file_id, item.id);
@@ -249,10 +247,7 @@ fn text_comes_from_the_index_with_its_details() {
         .unwrap()
         .as_secs();
     assert_eq!(p.modified, modified as i64);
-    assert_eq!(
-        text_of(&p.content),
-        ("zebra one\ntwo\n", 1, false),
-    );
+    assert_eq!(text_of(&p.content), ("zebra one\ntwo\n", 1, false),);
     engine.stop();
 }
 
@@ -273,7 +268,10 @@ fn a_line_window_starts_five_lines_before_the_line_and_agrees_with_search() {
     let (text, first, truncated) = text_of(&p17.content);
     assert_eq!(first, 12, "five lines before line 17");
     assert!(text.starts_with("line 12\n"));
-    assert!(text.contains("zebra needle\n"), "the line asked for is shown");
+    assert!(
+        text.contains("zebra needle\n"),
+        "the line asked for is shown"
+    );
     assert!(!truncated);
 
     // The first and the last line, and a line near each end.
@@ -319,12 +317,17 @@ fn a_long_text_is_cut_to_sixteen_kib_on_a_character_boundary() {
     let (text, first, truncated) = text_of(&whole.content);
     assert_eq!(first, 1);
     assert!(truncated);
-    assert!(text.len() <= 16 * 1024 && text.len() > 16 * 1024 - 4, "{}", text.len());
+    assert!(
+        text.len() <= 16 * 1024 && text.len() > 16 * 1024 - 4,
+        "{}",
+        text.len()
+    );
     assert!(text.starts_with("1 文"));
 
     let at_five = expect_preview(preview_body(&mut client, id, &item.path, Some(5), None));
     let (text, first, truncated) = text_of(&at_five.content);
-    assert!(first >= 1 && first <= 5);
+    // Each line is about 10 KB, so line 4 is the first that fits with line 5.
+    assert_eq!(first, 4);
     assert!(text.contains("5 文"), "the line asked for is shown");
     assert!(text.len() <= 16 * 1024);
     assert!(truncated);
@@ -345,7 +348,10 @@ fn files_whose_contents_may_not_be_read_give_no_text() {
     let p = preview(&mut client, &key);
     assert_eq!(reason(&p.content), REASON_NEVER);
     let wire = serde_json::to_string(&p).unwrap();
-    assert!(!wire.contains("SECRET"), "the contents never leave the engine");
+    assert!(
+        !wire.contains("SECRET"),
+        "the contents never leave the engine"
+    );
 
     // A key extension is never read, and another kind of file has no preview.
     let pem = find(&mut client, "zebra.pem");
@@ -353,7 +359,10 @@ fn files_whose_contents_may_not_be_read_give_no_text() {
     assert_eq!(reason(&p.content), REASON_NEVER);
     assert!(!serde_json::to_string(&p).unwrap().contains("SECRET"));
     let bin = find(&mut client, "zebra.bin");
-    assert_eq!(reason(&preview(&mut client, &bin).content), REASON_NO_PREVIEW);
+    assert_eq!(
+        reason(&preview(&mut client, &bin).content),
+        REASON_NO_PREVIEW
+    );
     engine.stop();
 }
 
@@ -368,10 +377,19 @@ fn wrong_id_and_path_pairs_and_dotted_paths_are_not_found() {
     );
     let one = find(&mut client, "zebra one.txt");
     let two = find(&mut client, "zebra two.txt");
-    expect_error(preview_body(&mut client, one.id, &two.path, None, None), error_code::NOT_FOUND);
-    expect_error(preview_body(&mut client, two.id, &one.path, None, None), error_code::NOT_FOUND);
+    expect_error(
+        preview_body(&mut client, one.id, &two.path, None, None),
+        error_code::NOT_FOUND,
+    );
+    expect_error(
+        preview_body(&mut client, two.id, &one.path, None, None),
+        error_code::NOT_FOUND,
+    );
     let dotted = format!("{}/../docs/zebra one.txt", docs.display());
-    expect_error(preview_body(&mut client, one.id, &dotted, None, None), error_code::NOT_FOUND);
+    expect_error(
+        preview_body(&mut client, one.id, &dotted, None, None),
+        error_code::NOT_FOUND,
+    );
     // A file in the same home folder, but not in a chosen folder.
     let outside = home.dir.path().join("zebra outside.txt");
     fs::write(&outside, "outside\n").unwrap();
@@ -459,7 +477,11 @@ fn a_file_replaced_by_a_link_is_not_followed() {
     let p = preview(&mut client, &photo);
     assert!(p.exists, "a link is still on disk");
     let (img, width, height) = image_of(&p.content);
-    assert_eq!((width, height), (200, 150), "the stored picture, not the link's");
+    assert_eq!(
+        (width, height),
+        (200, 150),
+        "the stored picture, not the link's"
+    );
     assert_eq!((img.width(), img.height()), (200, 150));
     let n = preview(&mut client, &note);
     assert_eq!(text_of(&n.content), ("stored note\n", 1, false));
@@ -468,8 +490,10 @@ fn a_file_replaced_by_a_link_is_not_followed() {
 
 #[test]
 fn a_broken_photo_has_no_picture() {
-    let (_home, engine, mut client, _docs) =
-        indexed(&[("zebra broken.png", b"this is not a picture".to_vec())], 0);
+    let (_home, engine, mut client, _docs) = indexed(
+        &[("zebra broken.png", b"this is not a picture".to_vec())],
+        0,
+    );
     let item = find(&mut client, "zebra broken.png");
     let p = preview(&mut client, &item);
     assert_eq!(reason(&p.content), REASON_CANNOT_SHOW);
@@ -488,9 +512,19 @@ fn an_exif_rotated_photo_has_its_sides_swapped() {
     assert_eq!((width, height), (100, 200));
     assert_eq!((img.width(), img.height()), (100, 200));
 
-    let small = expect_preview(preview_body(&mut client, item.id, &item.path, None, Some(64)));
+    let small = expect_preview(preview_body(
+        &mut client,
+        item.id,
+        &item.path,
+        None,
+        Some(64),
+    ));
     let (img, width, height) = image_of(&small.content);
-    assert_eq!((width, height), (100, 200), "the original size is always given");
+    assert_eq!(
+        (width, height),
+        (100, 200),
+        "the original size is always given"
+    );
     assert_eq!((img.width(), img.height()), (32, 64));
     engine.stop();
 }
@@ -510,7 +544,11 @@ fn max_px_is_checked_and_a_photo_is_never_enlarged() {
     let default = preview(&mut client, &big);
     let (img, width, height) = image_of(&default.content);
     assert_eq!((width, height), (2000, 1000));
-    assert_eq!((img.width(), img.height()), (800, 400), "the default is 800");
+    assert_eq!(
+        (img.width(), img.height()),
+        (800, 400),
+        "the default is 800"
+    );
 
     let at = |client: &mut Client, id, path: &str, px| {
         expect_preview(preview_body(client, id, path, None, Some(px)))
@@ -566,7 +604,9 @@ fn thumbnails_are_stored_jpegs_and_odd_names_work() {
         ReplyBody::Thumbnail { jpeg } => jpeg,
         other => panic!("wanted a thumbnail, got {other:?}"),
     };
-    let bytes = base64::engine::general_purpose::STANDARD.decode(jpeg).unwrap();
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(jpeg)
+        .unwrap();
     let img = load_from_memory(&bytes).unwrap();
     assert_eq!((img.width(), img.height()), (200, 150));
     engine.stop();

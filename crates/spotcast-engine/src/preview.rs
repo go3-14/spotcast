@@ -1,6 +1,6 @@
 //! Previews and thumbnails for the launcher's preview pane. Text comes from the index, so
 //! the file is never read for it. A photo is decoded from disk, at most two at a time. See
-//! "Previews" in `docs/ENGINE.md`.
+//! "Messages" in `docs/ENGINE.md`.
 
 use std::fs::{self, File};
 use std::io::Read;
@@ -116,7 +116,9 @@ pub(crate) fn preview(
         none(NEVER_READ)
     } else {
         match file.kind {
-            FileKind::Text | FileKind::Markdown | FileKind::Code => text_content(&conn, &file, line)?,
+            FileKind::Text | FileKind::Markdown | FileKind::Code => {
+                text_content(&conn, &file, line)?
+            }
             FileKind::Image if photos::is_candidate(&file.name) => {
                 image_content(&conn, &file, max_px, exists)?
             }

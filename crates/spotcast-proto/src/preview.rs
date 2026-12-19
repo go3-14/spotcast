@@ -76,9 +76,14 @@ mod tests {
         );
         assert_eq!(parse_reply(line.as_bytes()).unwrap(), text);
 
-        let none = ReplyBody::Thumbnail { jpeg: "AA==".into() };
+        let none = ReplyBody::Thumbnail {
+            jpeg: "AA==".into(),
+        };
         let line = String::from_utf8(encode_line(&Reply { id: 4, body: none })).unwrap();
-        assert_eq!(line, "{\"id\":4,\"type\":\"thumbnail\",\"jpeg\":\"AA==\"}\n");
+        assert_eq!(
+            line,
+            "{\"id\":4,\"type\":\"thumbnail\",\"jpeg\":\"AA==\"}\n"
+        );
     }
 
     #[test]
