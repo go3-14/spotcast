@@ -45,6 +45,8 @@ fn index_a_folder_of_photos_with_the_real_model() {
         eprintln!("SPOTCAST_TEST_PHOTOS is not set; nothing to do");
         return;
     };
+    // As spotcastd does, before any thread starts.
+    spotcast_platform::memory::return_freed_memory_to_system();
     let dir = tempfile::tempdir().unwrap();
     let db = Arc::new(Database::open(&dir.path().join("spotcast.db")).unwrap());
     let folder = db
@@ -111,4 +113,11 @@ fn index_a_folder_of_photos_with_the_real_model() {
         show("RSS after the model is unloaded", rss_after_unload)
     );
     assert!(!handler.model_loaded());
+    if cfg!(all(target_os = "linux", target_env = "gnu")) {
+        let after = rss_after_unload.expect("RSS is readable on Linux");
+        assert!(
+            after < 150.0,
+            "RSS after unloading is {after:.0} MB, expected under 150 MB"
+        );
+    }
 }

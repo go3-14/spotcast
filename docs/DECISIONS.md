@@ -69,3 +69,18 @@ One short entry per major decision. Newer entries replace older ones rather than
 - Speed: indexing takes about 5 times as long per photo as CLIP at each model's fastest batch size (68 ms against 14 ms). Batch size is 2 for SigLIP2 and 16 for CLIP. A 1,000-photo index took 68 s.
 - Memory: the text model takes about 433 MiB once loaded. The idle-memory target of 300 MB is missed until the model is unloaded when idle (issue #16).
 - Model files: 371.8 MB for the full photo model and 283.4 MB for the int8 text model, which is 655 MB. The tokenizer adds 34.4 MB, so the total is about 690 MB. Sizes come from `crates/spotcast-models/src/catalog.rs`.
+
+## 11. Freed memory goes back to the system, on glibc
+
+**Decision:** on Linux with glibc, `spotcastd` sets the malloc mmap threshold to 128 KiB at startup, before any thread starts (`spotcast_platform::memory::return_freed_memory_to_system`). Other systems are left alone.
+
+**Why:** glibc raises its mmap threshold each time a large block is freed. After the first model load, the model's weight buffers were served from the heap and stayed there after unloading, so the engine kept about 500 MB it no longer used. Fixing the threshold makes large blocks use `mmap` again, which returns them on free.
+
+**Numbers**, real SigLIP2 model, 200 public COCO photos, release build:
+
+- Before: peak 706 MB, 531 MB after unloading, 9.19 photos per second.
+- After: peak 457 MB, 40 MB after unloading, 9.11 photos per second.
+
+The real-model test asserts under 150 MB after unloading on Linux with glibc.
+
+**Costs:** one `unsafe` call, the only one in the workspace, with a safety note. It needs the `libc` crate on that target only. Failure is ignored, which costs memory but no correctness.

@@ -10,6 +10,9 @@ description = "OS-specific code: open, reveal, apps, autostart and power."
 [dependencies]
 directories.workspace = true
 
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+libc.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true
 

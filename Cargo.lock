@@ -1771,6 +1771,7 @@ name = "spotcast-platform"
 version = "0.1.0"
 dependencies = [
  "directories",
+ "libc",
  "tempfile",
 ]
 
