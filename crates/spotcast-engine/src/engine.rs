@@ -9,7 +9,10 @@ use std::time::Duration;
 use spotcast_core::names::NameIndex;
 use spotcast_core::scan::{ScanOutcome, ScanReport, Scanner};
 use spotcast_core::text::TextHandler;
-use spotcast_core::watch::{FolderWatcher, WatchOptions};
+use spotcast_core::watch::{
+    BackendFactory, EventSink, FolderWatcher, WatchBackend, WatchFailure, WatchOptions,
+    system_backend,
+};
 use spotcast_core::{ChangeSink, Database, PowerSource, Queue, SystemClock, Worker};
 use spotcast_platform::ipc::{Listener, Stream};
 use spotcast_platform::private::{private_dir, private_file};
@@ -42,6 +45,16 @@ impl PowerSource for SystemPower {
 impl Engine {
     /// Starts the engine and returns when it answers on the socket.
     pub fn start(config: Config, shutdown: ShutdownHandle) -> Result<Self, StartError> {
+        Self::start_with_backend(config, shutdown, Box::new(system_backend))
+    }
+
+    /// Like `start`, with another folder watching backend. Tests use it to make the
+    /// system's backend fail.
+    pub fn start_with_backend(
+        config: Config,
+        shutdown: ShutdownHandle,
+        backend: BackendFactory,
+    ) -> Result<Self, StartError> {
         private_dir(&config.data_dir)?;
         let lock_file = instance::take_lock(&config.data_dir.join("engine.lock"))?;
         prepare_socket_dir(&config)?;
@@ -62,25 +75,7 @@ impl Engine {
         )?);
         let worker = queue.start()?;
         let on_scan = scan_callback(&queue);
-        let (watcher, watch_problem) = match FolderWatcher::start(
-            db.clone(),
-            scanner.clone(),
-            on_scan.clone(),
-            WatchOptions::default(),
-        ) {
-            Ok(watcher) => (Some(watcher), None),
-            Err(_) => {
-                eprintln!("spotcastd: the folder watcher could not start");
-                (
-                    None,
-                    Some(
-                        "Changes to files are not noticed, because the folder watcher could \
-                         not start. Restart Spotcast to try again."
-                            .to_string(),
-                    ),
-                )
-            }
-        };
+        let (watcher, watch_problem) = start_watcher(&db, &scanner, &on_scan, backend);
         let shared = Arc::new(Shared {
             db,
             names,
@@ -141,10 +136,6 @@ impl Engine {
             return;
         }
         self.shared.stopping.store(true, Ordering::Release);
-        if self.accept.is_some() {
-            // Wakes the accept thread, which sees the flag and ends.
-            let _ = Stream::connect(&self.socket_path);
-        }
         if let Some(accept) = self.accept.take() {
             let _ = accept.join();
         }
@@ -202,6 +193,67 @@ fn scan_callback(queue: &Arc<Queue>) -> Arc<dyn Fn(&ScanReport) + Send + Sync> {
     })
 }
 
+/// A backend that watches nothing. Scans at start, after folder changes, on request and
+/// now and then still work, so files are found, only later.
+struct NoWatches;
+
+impl WatchBackend for NoWatches {
+    fn per_folder(&self) -> bool {
+        false
+    }
+
+    fn watch(&mut self, _path: &Path) -> std::result::Result<(), WatchFailure> {
+        Err(WatchFailure::Other("watching is off".to_string()))
+    }
+
+    fn unwatch(&mut self, _path: &Path) {}
+}
+
+fn no_watches(_sink: EventSink) -> spotcast_core::Result<Box<dyn WatchBackend>> {
+    Ok(Box::new(NoWatches))
+}
+
+/// Starts the watcher. If the system's watching cannot start, for example because the
+/// user has used up the system's watch instances, falls back to a watcher without
+/// watches, and says so in the problem it returns.
+fn start_watcher(
+    db: &Arc<Database>,
+    scanner: &Arc<Scanner>,
+    on_scan: &Arc<dyn Fn(&ScanReport) + Send + Sync>,
+    backend: BackendFactory,
+) -> (Option<FolderWatcher>, Option<String>) {
+    let start = |backend: BackendFactory| {
+        FolderWatcher::start_with(
+            db.clone(),
+            scanner.clone(),
+            on_scan.clone(),
+            WatchOptions::default(),
+            backend,
+        )
+    };
+    if let Ok(watcher) = start(backend) {
+        return (Some(watcher), None);
+    }
+    eprintln!("spotcastd: the system's file watching could not start");
+    let problem = "Changes to files are only found by the scan that runs every 30 minutes, \
+                   because the system's file watching could not start. Run `spotcast rescan` \
+                   to look now.";
+    match start(Box::new(no_watches)) {
+        Ok(watcher) => (Some(watcher), Some(problem.to_string())),
+        Err(_) => {
+            eprintln!("spotcastd: the folder watcher could not start");
+            (
+                None,
+                Some(
+                    "Files are not scanned, because the folder watcher could not start. \
+                     Restart Spotcast to try again."
+                        .to_string(),
+                ),
+            )
+        }
+    }
+}
+
 fn spawn_accept(shared: Arc<Shared>, listener: Listener) -> Result<JoinHandle<()>, StartError> {
     std::thread::Builder::new()
         .name("spotcast-accept".into())
@@ -209,19 +261,36 @@ fn spawn_accept(shared: Arc<Shared>, listener: Listener) -> Result<JoinHandle<()
         .map_err(Into::into)
 }
 
+/// Waits for connections without blocking, so that stopping never depends on the socket
+/// file still being there. The wait between checks grows while idle, up to a small limit.
 fn accept_loop(shared: &Arc<Shared>, listener: &Listener) {
+    const MIN_WAIT: Duration = Duration::from_millis(1);
+    const MAX_WAIT: Duration = Duration::from_millis(25);
+    let mut wait = MIN_WAIT;
+    if listener.set_nonblocking(true).is_err() {
+        eprintln!("spotcastd: the socket cannot be used");
+        return;
+    }
     loop {
+        if shared.is_stopping() {
+            return;
+        }
         let stream = match listener.accept() {
             Ok(stream) => stream,
-            Err(_) if shared.is_stopping() => return,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(wait);
+                wait = (wait * 2).min(MAX_WAIT);
+                continue;
+            }
             Err(_) => {
                 eprintln!("spotcastd: accepting a connection failed");
                 std::thread::sleep(Duration::from_millis(100));
                 continue;
             }
         };
-        if shared.is_stopping() {
-            return;
+        wait = MIN_WAIT;
+        if stream.set_nonblocking(false).is_err() {
+            continue;
         }
         admit(shared, stream);
     }
@@ -255,4 +324,63 @@ fn refuse(mut stream: Stream) {
     });
     let _ = stream.write_all(&line);
     let _ = stream.close();
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader};
+    use std::sync::atomic::Ordering;
+
+    use spotcast_proto::{Body, Request, parse_reply};
+
+    fn call(stream: &mut Stream, reader: &mut BufReader<Stream>, id: u64, body: Body) -> ReplyBody {
+        use std::io::Write;
+        stream
+            .write_all(&encode_line(&Request { id, body }))
+            .unwrap();
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        let reply = parse_reply(line.as_bytes()).unwrap();
+        assert_eq!(reply.id, id);
+        reply.body
+    }
+
+    #[test]
+    fn a_panic_in_a_request_gives_an_internal_error_and_the_connection_still_works() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("e.sock");
+        let engine = Engine::start(
+            Config {
+                data_dir: dir.path().join("data"),
+                socket_path: socket.clone(),
+                private_socket_dir: false,
+            },
+            ShutdownHandle::new(),
+        )
+        .unwrap();
+        let mut stream = Stream::connect(&socket).unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+
+        crate::requests::PANIC_NEXT.store(true, Ordering::SeqCst);
+        let reply = call(&mut stream, &mut reader, 1, Body::Status);
+        let ReplyBody::Error { code, .. } = reply else {
+            panic!("expected an error, got {reply:?}");
+        };
+        assert_eq!(code, error_code::INTERNAL);
+        assert!(matches!(
+            call(&mut stream, &mut reader, 2, Body::Status),
+            ReplyBody::Status(_)
+        ));
+        // Searches still work too.
+        let search = Body::Search {
+            query: "x".into(),
+            limit: 5,
+        };
+        assert!(matches!(
+            call(&mut stream, &mut reader, 3, search),
+            ReplyBody::Results { .. }
+        ));
+        engine.stop();
+    }
 }

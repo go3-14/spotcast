@@ -149,3 +149,25 @@ fn nothing_is_left_running_after_the_tests_stop_their_engines() {
         process_is_gone(pid)
     });
 }
+
+fn stops_when(remove: impl FnOnce(&Home)) {
+    let home = Home::new();
+    let mut daemon = home.start();
+    let _client = Client::connect(&home.socket());
+    remove(&home);
+    let pid = daemon.pid();
+    daemon.terminate();
+    let status = daemon.wait_exit(Duration::from_secs(5));
+    assert_eq!(status.code(), Some(0));
+    assert!(process_is_gone(pid));
+}
+
+#[test]
+fn stopping_works_when_the_socket_file_has_been_deleted() {
+    stops_when(|home| fs::remove_file(home.socket()).unwrap());
+}
+
+#[test]
+fn stopping_works_when_the_socket_folder_has_been_deleted() {
+    stops_when(|home| fs::remove_dir_all(home.socket().parent().unwrap()).unwrap());
+}

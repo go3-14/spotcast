@@ -68,8 +68,9 @@ pub fn unit_text(exe: &Path) -> Result<String, ServiceError> {
     ))
 }
 
-/// Quotes a program path for `ExecStart=`. systemd reads `\` and `"` inside quotes,
-/// and expands `%` and `$` everywhere, so each of those is written twice or escaped.
+/// Quotes a program path for `ExecStart=`. systemd reads `\` and `"` inside quotes, and
+/// expands `%` specifiers everywhere, so `%` is written twice. It does not substitute
+/// variables in the program path itself, so `$` stays as it is.
 fn quote_exec(path: &str) -> String {
     let mut out = String::with_capacity(path.len() + 2);
     out.push('"');
@@ -78,7 +79,6 @@ fn quote_exec(path: &str) -> String {
             '\\' => out.push_str("\\\\"),
             '"' => out.push_str("\\\""),
             '%' => out.push_str("%%"),
-            '$' => out.push_str("$$"),
             _ => out.push(c),
         }
     }
@@ -247,7 +247,8 @@ mod tests {
         let cases = [
             ("/my apps/spotcastd", r#""/my apps/spotcastd""#),
             ("/100%/spotcastd", r#""/100%%/spotcastd""#),
-            ("/a$HOME/spotcastd", r#""/a$$HOME/spotcastd""#),
+            ("/a$HOME/spotcastd", r#""/a$HOME/spotcastd""#),
+            ("/a$b c%d/spotcastd", r#""/a$b c%%d/spotcastd""#),
             (r#"/say "hi"/spotcastd"#, r#""/say \"hi\"/spotcastd""#),
             (r"/back\slash/spotcastd", r#""/back\\slash/spotcastd""#),
             ("/caf\u{e9}/spotcastd", "\"/caf\u{e9}/spotcastd\""),

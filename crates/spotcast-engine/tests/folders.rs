@@ -129,3 +129,25 @@ fn an_emptied_folder_is_kept_and_reported_until_the_user_accepts_it() {
         client.status().problems.is_empty()
     });
 }
+
+#[test]
+fn accepting_empty_for_a_folder_that_cannot_be_read_is_an_error() {
+    let home = Home::new();
+    let docs = home.docs();
+    fs::write(docs.join("a.txt"), "x\n").unwrap();
+    let _daemon = home.start();
+    let mut client = Client::connect(&home.socket());
+    client.add_folder(&docs);
+    client.wait_indexed(1);
+    fs::remove_dir_all(&docs).unwrap();
+    let replies = client.request(Body::Rescan {
+        accept_empty: Some(docs.to_str().unwrap().to_string()),
+    });
+    let ReplyBody::Error { code, message } = &replies.last().unwrap().body else {
+        panic!("{replies:?}");
+    };
+    assert_eq!(code, "unavailable");
+    assert!(message.contains("cannot be read"), "{message}");
+    // Nothing was forgotten.
+    assert_eq!(client.status().files, 1);
+}

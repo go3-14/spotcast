@@ -60,6 +60,19 @@ impl Listener {
         }
     }
 
+    /// With this on, `accept` returns `WouldBlock` instead of waiting.
+    pub fn set_nonblocking(&self, on: bool) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            self.inner.set_nonblocking(on)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = on;
+            match self.inner {}
+        }
+    }
+
     pub fn accept(&self) -> io::Result<Stream> {
         #[cfg(unix)]
         {
@@ -118,6 +131,19 @@ impl Stream {
         #[cfg(not(unix))]
         {
             let _ = timeout;
+            match self.inner {}
+        }
+    }
+
+    /// Streams from a non-blocking listener may start non-blocking on some systems.
+    pub fn set_nonblocking(&self, on: bool) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            self.inner.set_nonblocking(on)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = on;
             match self.inner {}
         }
     }

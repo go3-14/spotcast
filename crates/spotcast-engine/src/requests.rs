@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 
 use spotcast_core::folders::{self, Folder, FolderState};
 use spotcast_core::names::NameIndex;
-use spotcast_core::scan::ScanOptions;
+use spotcast_core::scan::{ScanOptions, ScanOutcome};
 use spotcast_core::{ChangeSink, Database, Error, FileChange};
 use spotcast_proto::{
     Body, FailureInfo, FolderInfo, MAX_FAILURES_LIMIT, PROTOCOL, ReplyBody, StatusInfo, error_code,
@@ -46,8 +46,17 @@ impl From<Error> for ApiError {
 
 type Reply = Result<ReplyBody, ApiError>;
 
+/// Makes the next request panic. For tests only, never reachable from a message.
+#[cfg(test)]
+pub(crate) static PANIC_NEXT: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 /// Answers every request except a search.
 pub(crate) fn handle(shared: &Shared, body: Body) -> Reply {
+    #[cfg(test)]
+    if PANIC_NEXT.swap(false, Ordering::SeqCst) {
+        panic!("a panic made by a test");
+    }
     match body {
         Body::Hello { .. } => Ok(ReplyBody::Hello {
             protocol: PROTOCOL,
@@ -75,10 +84,8 @@ pub(crate) fn handle(shared: &Shared, body: Body) -> Reply {
             count: Some(shared.queue.retry_failed()?),
         }),
         Body::Failures { limit } => failures(shared, limit),
-        Body::Shutdown => {
-            shared.shutdown.trigger();
-            Ok(done())
-        }
+        // The connection sends the reply, then asks the engine to stop.
+        Body::Shutdown => Ok(done()),
         // Handled by the connection, which owns the searches.
         Body::Search { .. } => Err(ApiError::new(error_code::INTERNAL, "not a plain request")),
     }
@@ -176,6 +183,12 @@ fn rescan(shared: &Shared, accept_empty: Option<&str>) -> Reply {
             .scanner
             .scan_folder(&folder, &options, &shared.stopping)?;
         (shared.on_scan)(&report);
+        if report.outcome == ScanOutcome::Unavailable {
+            return Err(ApiError::new(
+                error_code::UNAVAILABLE,
+                "that folder cannot be read right now",
+            ));
+        }
     }
     shared.rescan();
     Ok(done())
@@ -215,13 +228,13 @@ fn status(shared: &Shared) -> Reply {
     let chosen = folders::list(&conn)?;
     let queue = shared.queue.status()?;
     let watch = shared.watch_status();
+    // A folder that has not had its first scan yet is about to be scanned.
+    let first_scan_pending =
+        shared.has_watcher() && chosen.iter().any(|f| f.state == FolderState::New);
     let mut problems = folder_problems(&chosen);
     problems.extend(watch.problem);
     if queue.failed > 0 {
-        problems.push(format!(
-            "{} files could not be read for their text. Run `spotcast failures` to see them.",
-            queue.failed
-        ));
+        problems.push(failed_problem(queue.failed));
     }
     Ok(ReplyBody::Status(StatusInfo {
         version: env!("CARGO_PKG_VERSION").to_string(),
@@ -233,11 +246,29 @@ fn status(shared: &Shared) -> Reply {
         failed: queue.failed,
         paused: queue.paused,
         on_battery: queue.on_battery,
-        scanning: watch.scanning,
+        scanning: watch.scanning || first_scan_pending,
         watched: watch.watched,
         unwatched: watch.unwatched,
         problems,
     }))
+}
+
+fn failed_problem(failed: u64) -> String {
+    let what = if failed == 1 {
+        "1 file could not be read for its text".to_string()
+    } else {
+        format!("{failed} files could not be read for their text")
+    };
+    format!("{what}. Run `spotcast failures` to see them.")
+}
+
+/// Quotes text for a Unix shell, so the command in a message can be pasted.
+fn shell_quote(text: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c);
+    if !text.is_empty() && text.chars().all(plain) {
+        return text.to_string();
+    }
+    format!("'{}'", text.replace('\'', "'\\''"))
 }
 
 fn folder_problems(chosen: &[Folder]) -> Vec<String> {
@@ -251,7 +282,8 @@ fn folder_problems(chosen: &[Folder]) -> Vec<String> {
             FolderState::Emptied => Some(format!(
                 "The folder {} now reads as empty, so its files are kept. If it was emptied \
                  on purpose, run `spotcast rescan --accept-empty {}`.",
-                f.path, f.path
+                f.path,
+                shell_quote(&f.path)
             )),
             FolderState::New | FolderState::Ready => None,
         })
@@ -259,6 +291,10 @@ fn folder_problems(chosen: &[Folder]) -> Vec<String> {
 }
 
 impl Shared {
+    pub(crate) fn has_watcher(&self) -> bool {
+        crate::shared::lock(&self.watcher).is_some()
+    }
+
     /// Whether the engine has been asked to stop.
     pub(crate) fn is_stopping(&self) -> bool {
         self.stopping.load(Ordering::Acquire)
@@ -307,6 +343,22 @@ mod tests {
                 self.names.apply(&removed);
             }
         }
+    }
+
+    #[test]
+    fn the_failed_files_sentence_has_a_singular() {
+        assert!(failed_problem(1).starts_with("1 file could not be read for its text."));
+        assert!(failed_problem(2).starts_with("2 files could not be read for their text."));
+    }
+
+    #[test]
+    fn paths_are_quoted_for_the_shell() {
+        assert_eq!(shell_quote("/home/u/docs"), "/home/u/docs");
+        assert_eq!(shell_quote("/home/u/my docs"), "'/home/u/my docs'");
+        assert_eq!(shell_quote("/a$HOME/b"), "'/a$HOME/b'");
+        assert_eq!(shell_quote("/it's"), "'/it'\\''s'");
+        assert_eq!(shell_quote("/a\"b"), "'/a\"b'");
+        assert_eq!(shell_quote(""), "''");
     }
 
     #[test]

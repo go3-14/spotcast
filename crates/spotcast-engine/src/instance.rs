@@ -37,13 +37,21 @@ pub(crate) fn clear_stale_socket(path: &Path) -> Result<(), StartError> {
                 .to_string(),
         ));
     }
-    if ipc::Stream::connect(path).is_ok() {
-        return Err(StartError::Other(
+    match ipc::Stream::connect(path) {
+        Ok(_) => Err(StartError::Other(
             "another program is already answering on the engine socket".to_string(),
-        ));
+        )),
+        // Only "refused" means that nobody listens any more.
+        Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => {
+            fs::remove_file(path)?;
+            Ok(())
+        }
+        Err(_) => Err(StartError::Other(
+            "cannot tell whether the engine socket is in use, so it was left alone; \
+             remove it if no engine is running"
+                .to_string(),
+        )),
     }
-    fs::remove_file(path)?;
-    Ok(())
 }
 
 #[cfg(all(test, unix))]
@@ -83,6 +91,20 @@ mod tests {
         let _live = ipc::Listener::bind(&path).unwrap();
         assert!(clear_stale_socket(&path).is_err());
         assert!(path.exists());
+    }
+
+    #[test]
+    fn a_socket_that_cannot_be_tried_is_left_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("e.sock");
+        drop(ipc::Listener::bind(&path).unwrap());
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+        // Root can connect whatever the mode, and then sees a dead socket.
+        if ipc::Stream::connect(&path).is_err_and(|e| e.kind() == io::ErrorKind::PermissionDenied) {
+            assert!(clear_stale_socket(&path).is_err());
+            assert!(path.exists());
+        }
     }
 
     #[test]

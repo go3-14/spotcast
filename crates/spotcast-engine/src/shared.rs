@@ -121,7 +121,7 @@ pub(crate) struct Shared {
     pub scanner: Arc<Scanner>,
     pub queue: Arc<Queue>,
     pub watcher: Mutex<Option<FolderWatcher>>,
-    /// Why there is no watcher, if it could not start.
+    /// Set when the system's watching could not start.
     pub watch_problem: Option<String>,
     pub on_scan: Arc<dyn Fn(&ScanReport) + Send + Sync>,
     pub shutdown: ShutdownHandle,
@@ -144,12 +144,13 @@ impl Shared {
     }
 
     pub(crate) fn watch_status(&self) -> WatchStatus {
-        match lock(&self.watcher).as_ref() {
+        let mut status = match lock(&self.watcher).as_ref() {
             Some(watcher) => watcher.status(),
-            None => WatchStatus {
-                problem: self.watch_problem.clone(),
-                ..WatchStatus::default()
-            },
+            None => WatchStatus::default(),
+        };
+        if status.problem.is_none() {
+            status.problem = self.watch_problem.clone();
         }
+        status
     }
 }

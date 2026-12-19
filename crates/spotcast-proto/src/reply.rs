@@ -51,6 +51,8 @@ pub mod error_code {
     pub const FOLDER_OVERLAP: &str = "folder_overlap";
     pub const INVALID: &str = "invalid";
     pub const BUSY: &str = "busy";
+    /// A folder cannot be read right now.
+    pub const UNAVAILABLE: &str = "unavailable";
     pub const INTERNAL: &str = "internal";
 }
 

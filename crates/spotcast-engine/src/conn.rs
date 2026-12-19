@@ -171,13 +171,21 @@ impl Conn {
         let id = request.id;
         let handled = catch_unwind(AssertUnwindSafe(|| match request.body {
             Body::Search { query, limit } => self.submit_search(id, query, limit),
-            other => match requests::handle(&self.shared, other) {
-                Ok(body) => self.send(id, body),
-                Err(e) => {
-                    self.send_error(id, e.code, &e.message);
-                    true
+            other => {
+                let shutdown = matches!(other, Body::Shutdown);
+                let sent = match requests::handle(&self.shared, other) {
+                    Ok(body) => self.send(id, body),
+                    Err(e) => {
+                        self.send_error(id, e.code, &e.message);
+                        true
+                    }
+                };
+                // The reply goes first, because stopping closes the connections.
+                if shutdown {
+                    self.shared.shutdown.trigger();
                 }
-            },
+                sent
+            }
         }));
         if handled.is_err() {
             eprintln!("spotcastd: a request failed unexpectedly");
