@@ -1,8 +1,9 @@
 //! Photo data: sizes, thumbnails and vectors. See "Photos" in `docs/ENGINE.md`.
 
-use rusqlite::{Connection, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::error::Result;
+use crate::files::{FileEntry, SELECT_ENTRY, row_to_entry};
 use crate::jobs::{self, JobKind};
 use crate::policy;
 use crate::vectors::Quantized;
@@ -151,6 +152,64 @@ pub fn count(conn: &Connection, model: &str) -> Result<u64> {
         |row| row.get(0),
     )?;
     Ok(u64::try_from(n).unwrap_or(0))
+}
+
+/// One stored vector, as read from the database.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VectorRow {
+    pub file_id: i64,
+    pub seq: i64,
+    pub scale: f32,
+    pub bytes: Vec<u8>,
+}
+
+/// Vectors of this model with a `seq` above `after_seq`, oldest first, at most `limit`.
+pub fn vectors_after(
+    conn: &Connection,
+    model: &str,
+    after_seq: i64,
+    limit: usize,
+) -> Result<Vec<VectorRow>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT file_id, seq, scale, vector FROM image_vectors \
+         WHERE model = ?1 AND seq > ?2 ORDER BY seq LIMIT ?3",
+    )?;
+    let rows = stmt.query_map(params![model, after_seq, limit as i64], |row| {
+        Ok(VectorRow {
+            file_id: row.get(0)?,
+            seq: row.get(1)?,
+            scale: row.get(2)?,
+            bytes: row.get(3)?,
+        })
+    })?;
+    Ok(rows.collect::<std::result::Result<_, _>>()?)
+}
+
+/// Looks up photos found in memory. A hit counts only if the database still has that
+/// vector for that file, with that `seq`. Everything is read in one transaction, so the
+/// answers fit together. The result has one entry per hit, in order.
+pub fn current_hits(
+    conn: &Connection,
+    model: &str,
+    hits: &[(i64, i64)],
+) -> Result<Vec<Option<FileEntry>>> {
+    let tx = conn.unchecked_transaction()?;
+    let sql = format!(
+        "{} WHERE id = (SELECT file_id FROM image_vectors \
+           WHERE file_id = ?1 AND seq = ?2 AND model = ?3)",
+        SELECT_ENTRY
+    );
+    let mut stmt = tx.prepare_cached(&sql)?;
+    let mut out = Vec::with_capacity(hits.len());
+    for &(file_id, seq) in hits {
+        out.push(
+            stmt.query_row(params![file_id, seq, model], row_to_entry)
+                .optional()?,
+        );
+    }
+    drop(stmt);
+    tx.finish()?;
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -321,5 +380,68 @@ mod tests {
         assert_eq!(db.write(|tx| enqueue_missing(tx, MODEL)).unwrap(), 1);
         assert_eq!(count(&db.reader().unwrap(), MODEL).unwrap(), 0);
         assert_eq!(count(&db.reader().unwrap(), "old-model").unwrap(), 1);
+    }
+
+    #[test]
+    fn vectors_are_read_in_order_after_a_seq() {
+        let (dir, db) = temp_db();
+        let ids: Vec<i64> = (0..5)
+            .map(|i| add_photo(&db, dir.path(), &format!("p{i}.jpg")))
+            .collect();
+        for id in &ids {
+            db.write(|tx| save(tx, *id, MODEL, &data(300, 200, 1)))
+                .unwrap();
+        }
+        db.write(|tx| save(tx, ids[0], "other-model", &data(300, 200, 1)))
+            .unwrap();
+        let conn = db.reader().unwrap();
+        let all = vectors_after(&conn, MODEL, 0, 100).unwrap();
+        assert_eq!(all.iter().map(|r| r.file_id).collect::<Vec<_>>(), ids);
+        assert!(all.windows(2).all(|w| w[0].seq < w[1].seq));
+        assert_eq!(all[0].bytes.len(), 2);
+        let page = vectors_after(&conn, MODEL, all[1].seq, 2).unwrap();
+        assert_eq!(
+            page.iter().map(|r| r.file_id).collect::<Vec<_>>(),
+            ids[2..4]
+        );
+        assert!(
+            vectors_after(&conn, MODEL, all[4].seq, 10)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_hit_counts_only_with_its_file_and_seq() {
+        let (dir, db) = temp_db();
+        let a = add_photo(&db, dir.path(), "a.jpg");
+        let b = add_photo(&db, dir.path(), "b.jpg");
+        db.write(|tx| save(tx, a, MODEL, &data(300, 200, 1)))
+            .unwrap();
+        db.write(|tx| save(tx, b, MODEL, &data(300, 200, 1)))
+            .unwrap();
+        let conn = db.reader().unwrap();
+        let rows = vectors_after(&conn, MODEL, 0, 10).unwrap();
+        let (sa, sb) = (rows[0].seq, rows[1].seq);
+        let found = current_hits(&conn, MODEL, &[(a, sa), (b, sb)]).unwrap();
+        assert_eq!(found[0].as_ref().unwrap().name, "a.jpg");
+        assert_eq!(found[1].as_ref().unwrap().name, "b.jpg");
+        // The wrong seq, the wrong model and a missing file are all refused.
+        let none = current_hits(&conn, MODEL, &[(a, sb), (a, sa + 100), (999, sa)]).unwrap();
+        assert!(none.iter().all(Option::is_none));
+        assert!(current_hits(&conn, "other", &[(a, sa)]).unwrap()[0].is_none());
+        // A replaced photo has a new seq, so the old one no longer counts.
+        db.write(|tx| save(tx, a, MODEL, &data(300, 200, 2)))
+            .unwrap();
+        let conn = db.reader().unwrap();
+        assert!(current_hits(&conn, MODEL, &[(a, sa)]).unwrap()[0].is_none());
+        // A removed file does not count either.
+        db.write(|tx| {
+            tx.execute("DELETE FROM files WHERE id = ?1", [b])?;
+            Ok(())
+        })
+        .unwrap();
+        let conn = db.reader().unwrap();
+        assert!(current_hits(&conn, MODEL, &[(b, sb)]).unwrap()[0].is_none());
     }
 }

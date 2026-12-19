@@ -1,22 +1,54 @@
-//! One search: names first, then keywords, merged.
+//! One search: names first, then keywords, merged, then photos.
+
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use rusqlite::Connection;
 use spotcast_core::keywords;
 use spotcast_core::names::NameIndex;
 use spotcast_core::{Error, Result};
-use spotcast_proto::ResultItem;
+use spotcast_proto::{Part, Reason, ResultItem};
 
 use crate::merge::{merge, to_item};
+use crate::photo_index::{PhotoHit, PhotoIndex};
+use crate::photo_query::is_description;
+use crate::query_model::{QueryModel, QueryModelError};
+
+/// Photos with a lower score are left out, so a search with no good match shows none.
+/// Chosen from the scores of SigLIP2 on 1,000 public photos (decision 12 in
+/// `docs/DECISIONS.md`): this keeps 98% of the correct photos for their captions and
+/// every short description, and cuts the photos shown for text that is not about
+/// pictures from 24 to under 2 on average.
+pub(crate) const MIN_PHOTO_SCORE: f32 = 0.09;
+/// The most photos in one reply.
+pub(crate) const MAX_PHOTOS: usize = 24;
+/// How often photos are searched again after an interrupt that was not meant for them.
+const PHOTO_ATTEMPTS: usize = 3;
+
+/// What a search needs to look among photos.
+pub(crate) struct PhotoSearch<'a> {
+    pub index: &'a PhotoIndex,
+    pub model: &'a QueryModel,
+    /// Set when the text model failed, cleared when it worked.
+    pub failed: &'a AtomicBool,
+}
+
+/// The lists of a finished search.
+pub(crate) struct Found {
+    pub items: Vec<ResultItem>,
+    pub photos: Vec<ResultItem>,
+}
 
 /// How often a search that was interrupted by mistake is started again.
 const MAX_RESTARTS: usize = 20;
 
 pub(crate) enum Outcome {
-    Done(Vec<ResultItem>),
+    Done(Found),
     Cancelled,
 }
 
-/// Runs a search. `partial` gets the name matches as soon as they are known.
+/// Runs a search. `partial` gets the name matches as soon as they are known, and then
+/// names with contents if photos are still to come. Photos are looked for last, so they
+/// never hold up names and contents, not even while the text model loads.
 ///
 /// An interrupt meant for an older search can land just after that search ended and hit
 /// this one instead. So a search that was interrupted while `cancelled` is still false
@@ -26,20 +58,31 @@ pub(crate) fn run(
     conn: &Connection,
     query: &str,
     limit: usize,
+    photos: Option<&PhotoSearch<'_>>,
     cancelled: &(dyn Fn() -> bool + Sync),
     partial: &mut dyn FnMut(Vec<ResultItem>),
 ) -> Result<Outcome> {
-    run_with(names, query, limit, cancelled, partial, &|| {
-        keywords::search(conn, query, limit)
-    })
+    run_with(
+        names,
+        conn,
+        query,
+        limit,
+        photos,
+        cancelled,
+        partial,
+        &|| keywords::search(conn, query, limit),
+    )
 }
 
 type KeywordSearch<'a> = &'a dyn Fn() -> Result<Vec<keywords::KeywordHit>>;
 
+#[allow(clippy::too_many_arguments)]
 fn run_with(
     names: &NameIndex,
+    conn: &Connection,
     query: &str,
     limit: usize,
+    photos: Option<&PhotoSearch<'_>>,
     cancelled: &(dyn Fn() -> bool + Sync),
     partial: &mut dyn FnMut(Vec<ResultItem>),
     keyword_search: KeywordSearch<'_>,
@@ -68,7 +111,97 @@ fn run_with(
     if cancelled() {
         return Ok(Outcome::Cancelled);
     }
-    Ok(Outcome::Done(items(merge(name_hits, keyword_hits, limit))))
+    let items = items(merge(name_hits, keyword_hits, limit));
+    let Some(photos) = photos.filter(|p| photos_will_follow(p, conn, query)) else {
+        return Ok(Outcome::Done(Found {
+            items,
+            photos: Vec::new(),
+        }));
+    };
+    // Names and contents are shown now. Photos come when the model has answered.
+    partial(items.clone());
+    let Some(photos) = search_photos(photos, conn, query, limit, cancelled) else {
+        return Ok(Outcome::Cancelled);
+    };
+    Ok(Outcome::Done(Found { items, photos }))
+}
+
+/// True if photos are worth looking at: the text may be a description, the model's files
+/// are there, and there are photos with vectors.
+fn photos_will_follow(photos: &PhotoSearch<'_>, conn: &Connection, query: &str) -> bool {
+    is_description(&photo_text(query))
+        && photos.model.installed()
+        && refreshed(photos.index, conn)
+        && !photos.index.is_empty()
+}
+
+/// Brings the index up to date. An interrupt for an older search may hit the first try.
+fn refreshed(index: &PhotoIndex, conn: &Connection) -> bool {
+    (0..PHOTO_ATTEMPTS).any(|_| index.refresh(conn).is_ok())
+}
+
+/// Quotes mean "this exact text" for keywords. They mean nothing to a picture.
+fn photo_text(query: &str) -> String {
+    query.replace('"', "")
+}
+
+/// The photos for a query. None if the search was cancelled. A failure of the model
+/// gives no photos and is remembered for `status`. It never fails the search.
+fn search_photos(
+    photos: &PhotoSearch<'_>,
+    conn: &Connection,
+    query: &str,
+    limit: usize,
+    cancelled: &(dyn Fn() -> bool + Sync),
+) -> Option<Vec<ResultItem>> {
+    let vector = match photos.model.embed(&photo_text(query), cancelled) {
+        Ok(Some(vector)) => {
+            photos.failed.store(false, Ordering::Relaxed);
+            vector
+        }
+        Ok(None) => return None,
+        Err(QueryModelError::NotInstalled) => return Some(Vec::new()),
+        Err(QueryModelError::Failed(_)) => {
+            photos.failed.store(true, Ordering::Relaxed);
+            return Some(Vec::new());
+        }
+    };
+    let count = limit.min(MAX_PHOTOS);
+    for _ in 0..PHOTO_ATTEMPTS {
+        match photos
+            .index
+            .search(conn, &vector, count, MIN_PHOTO_SCORE, None, cancelled)
+        {
+            Ok(hits) => {
+                return if cancelled() {
+                    None
+                } else {
+                    Some(hits.iter().map(photo_item).collect())
+                };
+            }
+            // An interrupt meant for an older search can land here. If this search is
+            // still the newest, it is tried again.
+            Err(_) if cancelled() => return None,
+            Err(_) => {}
+        }
+    }
+    Some(Vec::new())
+}
+
+fn photo_item(hit: &PhotoHit) -> ResultItem {
+    ResultItem {
+        id: hit.file.id,
+        path: hit.file.path.clone(),
+        name: hit.file.name.clone(),
+        kind: hit.file.kind.as_str().to_string(),
+        modified: hit.file.mtime_ns.div_euclid(1_000_000_000),
+        name_parts: vec![Part::plain(hit.file.name.clone())],
+        snippet_parts: Vec::new(),
+        line: None,
+        page: None,
+        reason: Reason::LooksLike,
+        score: Some(hit.score),
+    }
 }
 
 fn items(merged: Vec<crate::merge::Merged>) -> Vec<ResultItem> {
@@ -136,13 +269,13 @@ pub(crate) mod tests {
     fn search(ix: &Indexed, query: &str, limit: usize) -> Vec<ResultItem> {
         let conn = ix.db.reader().unwrap();
         let mut partials = 0;
-        let outcome = run(&ix.names, &conn, query, limit, &|| false, &mut |_| {
+        let outcome = run(&ix.names, &conn, query, limit, None, &|| false, &mut |_| {
             partials += 1;
         })
         .unwrap();
         assert_eq!(partials, 1);
         match outcome {
-            Outcome::Done(items) => items,
+            Outcome::Done(found) => found.items,
             Outcome::Cancelled => panic!("cancelled"),
         }
     }
@@ -186,7 +319,7 @@ pub(crate) mod tests {
         let ix = index(&[("a.txt", "hello")]);
         let conn = ix.db.reader().unwrap();
         let mut partials = 0;
-        let outcome = run(&ix.names, &conn, "hello", 5, &|| true, &mut |_| {
+        let outcome = run(&ix.names, &conn, "hello", 5, None, &|| true, &mut |_| {
             partials += 1
         })
         .unwrap();
@@ -199,28 +332,45 @@ pub(crate) mod tests {
         let ix = index(&[("a.txt", "hello world")]);
         let conn = ix.db.reader().unwrap();
         let calls = std::cell::Cell::new(0);
-        let outcome = run_with(&ix.names, "hello", 5, &|| false, &mut |_| {}, &|| {
-            calls.set(calls.get() + 1);
-            if calls.get() < 3 {
-                Err(Error::Cancelled)
-            } else {
-                keywords::search(&conn, "hello", 5)
-            }
-        })
+        let outcome = run_with(
+            &ix.names,
+            &conn,
+            "hello",
+            5,
+            None,
+            &|| false,
+            &mut |_| {},
+            &|| {
+                calls.set(calls.get() + 1);
+                if calls.get() < 3 {
+                    Err(Error::Cancelled)
+                } else {
+                    keywords::search(&conn, "hello", 5)
+                }
+            },
+        )
         .unwrap();
         assert_eq!(calls.get(), 3);
-        let Outcome::Done(items) = outcome else {
+        let Outcome::Done(found) = outcome else {
             panic!("cancelled")
         };
-        assert_eq!(items.len(), 1);
+        assert_eq!(found.items.len(), 1);
     }
 
     #[test]
     fn an_interrupt_that_always_comes_back_ends_in_an_error() {
         let ix = index(&[("a.txt", "hello world")]);
-        let result = run_with(&ix.names, "hello", 5, &|| false, &mut |_| {}, &|| {
-            Err(Error::Cancelled)
-        });
+        let conn = ix.db.reader().unwrap();
+        let result = run_with(
+            &ix.names,
+            &conn,
+            "hello",
+            5,
+            None,
+            &|| false,
+            &mut |_| {},
+            &|| Err(Error::Cancelled),
+        );
         assert!(matches!(result, Err(Error::Invalid(_))));
     }
 
@@ -228,10 +378,13 @@ pub(crate) mod tests {
     fn an_interrupt_after_the_search_was_replaced_gives_cancelled() {
         let ix = index(&[("a.txt", "hello world")]);
         let replaced = AtomicBool::new(false);
+        let conn = ix.db.reader().unwrap();
         let outcome = run_with(
             &ix.names,
+            &conn,
             "hello",
             5,
+            None,
             &|| replaced.load(Ordering::SeqCst),
             &mut |_| replaced.store(true, Ordering::SeqCst),
             &|| Err(Error::Cancelled),
@@ -250,5 +403,241 @@ pub(crate) mod tests {
         let first = keywords::search(&conn, "hello", 5);
         assert!(matches!(first, Ok(_) | Err(Error::Cancelled)));
         assert_eq!(keywords::search(&conn, "hello", 5).unwrap().len(), 1);
+    }
+
+    // Photos ------------------------------------------------------------------------
+
+    use crate::query_model::{QueryModel, TextModel, TextModelSource};
+    use spotcast_core::photos::{self, PhotoData};
+    use spotcast_core::vectors::Quantized;
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    const PHOTO_MODEL: &str = "test-model";
+
+    /// Gives every query the same vector. Can be made to fail or to wait.
+    struct FakeText {
+        installed: AtomicBool,
+        fail: AtomicBool,
+        open: Mutex<bool>,
+        changed: std::sync::Condvar,
+    }
+
+    impl FakeText {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                installed: AtomicBool::new(true),
+                fail: AtomicBool::new(false),
+                open: Mutex::new(true),
+                changed: std::sync::Condvar::new(),
+            })
+        }
+        fn set_open(&self, open: bool) {
+            *self.open.lock().unwrap() = open;
+            self.changed.notify_all();
+        }
+    }
+
+    struct FakeTextModel;
+
+    impl TextModel for FakeTextModel {
+        fn embed(&mut self, _text: &str) -> std::result::Result<Vec<f32>, String> {
+            Ok(vec![1.0, 0.0])
+        }
+    }
+
+    impl TextModelSource for Arc<FakeText> {
+        fn installed(&self) -> bool {
+            self.installed.load(Ordering::SeqCst)
+        }
+        fn load(&self) -> std::result::Result<Box<dyn TextModel>, String> {
+            let mut open = self.open.lock().unwrap();
+            while !*open {
+                open = self.changed.wait(open).unwrap();
+            }
+            if self.fail.load(Ordering::SeqCst) {
+                return Err("no".into());
+            }
+            Ok(Box::new(FakeTextModel))
+        }
+    }
+
+    struct PhotoFixture {
+        ix: Indexed,
+        text: Arc<FakeText>,
+        model: QueryModel,
+        index: PhotoIndex,
+        failed: AtomicBool,
+    }
+
+    /// Photos with these angles in a plane: the query vector is at angle 0.
+    fn photo_fixture(photos_at: &[(&str, f32)]) -> PhotoFixture {
+        let ix = index(&[("quarterly.txt", "revenue grew")]);
+        for (name, angle) in photos_at {
+            ix.db
+                .write(|tx| {
+                    let folder: i64 = tx.query_row("SELECT id FROM folders", [], |r| r.get(0))?;
+                    tx.execute(
+                        "INSERT INTO files (folder_id, path, name, kind, size, mtime_ns) \
+                         VALUES (?1, ?2, ?3, 'image', 1, 5000000000)",
+                        (folder, format!("/pics/{name}"), name),
+                    )?;
+                    let id = tx.last_insert_rowid();
+                    let data = PhotoData {
+                        width: 300,
+                        height: 200,
+                        hash: vec![1],
+                        thumbnail: None,
+                        vector: Quantized::from_unit(&[angle.cos(), angle.sin()]),
+                    };
+                    photos::save(tx, id, PHOTO_MODEL, &data)
+                })
+                .unwrap();
+        }
+        let text = FakeText::new();
+        let model = QueryModel::new(Arc::new(text.clone()), Duration::from_secs(3600));
+        PhotoFixture {
+            ix,
+            text,
+            model,
+            index: PhotoIndex::new(PHOTO_MODEL),
+            failed: AtomicBool::new(false),
+        }
+    }
+
+    impl PhotoFixture {
+        fn run(
+            &self,
+            query: &str,
+            limit: usize,
+            cancelled: &(dyn Fn() -> bool + Sync),
+        ) -> (Outcome, Vec<usize>) {
+            let conn = self.ix.db.reader().unwrap();
+            let photo_search = PhotoSearch {
+                index: &self.index,
+                model: &self.model,
+                failed: &self.failed,
+            };
+            let mut partial_sizes = Vec::new();
+            let outcome = run(
+                &self.ix.names,
+                &conn,
+                query,
+                limit,
+                Some(&photo_search),
+                cancelled,
+                &mut |items| partial_sizes.push(items.len()),
+            )
+            .unwrap();
+            (outcome, partial_sizes)
+        }
+
+        fn photo_names(&self, query: &str, limit: usize) -> Vec<String> {
+            match self.run(query, limit, &|| false).0 {
+                Outcome::Done(found) => found.photos.into_iter().map(|p| p.name).collect(),
+                Outcome::Cancelled => panic!("cancelled"),
+            }
+        }
+    }
+
+    #[test]
+    fn photos_come_after_names_and_contents_and_best_first() {
+        let f = photo_fixture(&[
+            ("far.jpg", 1.4),
+            ("near.jpg", 0.1),
+            ("best.jpg", 0.0),
+            ("mid.jpg", 0.9),
+        ]);
+        let (outcome, partials) = f.run("quarterly", 10, &|| false);
+        // Names, then names with contents because photos follow.
+        assert_eq!(partials.len(), 2);
+        let Outcome::Done(found) = outcome else {
+            panic!("cancelled")
+        };
+        assert_eq!(found.items.len(), 1);
+        let names: Vec<&str> = found.photos.iter().map(|p| p.name.as_str()).collect();
+        // cos(1.4) = 0.17 is above the minimum score, so far.jpg stays.
+        assert_eq!(names, ["best.jpg", "near.jpg", "mid.jpg", "far.jpg"]);
+        assert!(found.photos.iter().all(|p| p.reason == Reason::LooksLike));
+        assert!(found.photos[0].score.unwrap() > 0.99);
+        assert_eq!(found.photos[0].modified, 5);
+    }
+
+    #[test]
+    fn photos_below_the_minimum_score_are_left_out() {
+        let f = photo_fixture(&[("ok.jpg", 1.2), ("low.jpg", 1.5), ("away.jpg", 3.0)]);
+        // cos(1.2) = 0.36, cos(1.5) = 0.07, cos(3.0) < 0.
+        assert_eq!(f.photo_names("quarterly", 10), ["ok.jpg"]);
+    }
+
+    #[test]
+    fn the_limit_applies_to_photos_and_at_most_24_come() {
+        let many: Vec<(String, f32)> = (0..40)
+            .map(|i| (format!("p{i:02}.jpg"), i as f32 * 0.01))
+            .collect();
+        let refs: Vec<(&str, f32)> = many.iter().map(|(n, a)| (n.as_str(), *a)).collect();
+        let f = photo_fixture(&refs);
+        assert_eq!(
+            f.photo_names("quarterly", 3),
+            ["p00.jpg", "p01.jpg", "p02.jpg"]
+        );
+        assert_eq!(f.photo_names("quarterly", 200).len(), MAX_PHOTOS);
+    }
+
+    #[test]
+    fn text_that_is_not_a_description_does_not_look_for_photos() {
+        let f = photo_fixture(&[("a.jpg", 0.0)]);
+        for query in ["setup.exe", "ab", "123", "--help", "src/main"] {
+            let (outcome, partials) = f.run(query, 10, &|| false);
+            assert_eq!(partials.len(), 1, "{query}");
+            let Outcome::Done(found) = outcome else {
+                panic!("cancelled")
+            };
+            assert!(found.photos.is_empty(), "{query}");
+        }
+        // The model was never asked, so it was never loaded.
+        assert!(!f.model.is_loaded());
+    }
+
+    #[test]
+    fn without_the_model_or_photo_vectors_the_second_reply_is_already_complete() {
+        let f = photo_fixture(&[("a.jpg", 0.0)]);
+        f.text.installed.store(false, Ordering::SeqCst);
+        let (outcome, partials) = f.run("quarterly", 10, &|| false);
+        assert_eq!(partials.len(), 1);
+        assert!(matches!(outcome, Outcome::Done(found) if found.photos.is_empty()));
+
+        let empty = photo_fixture(&[]);
+        let (_, partials) = empty.run("quarterly", 10, &|| false);
+        assert_eq!(partials.len(), 1);
+    }
+
+    #[test]
+    fn a_failing_model_gives_no_photos_but_the_search_works() {
+        let f = photo_fixture(&[("a.jpg", 0.0)]);
+        f.text.fail.store(true, Ordering::SeqCst);
+        let (outcome, partials) = f.run("quarterly", 10, &|| false);
+        assert_eq!(partials.len(), 2);
+        let Outcome::Done(found) = outcome else {
+            panic!("cancelled")
+        };
+        assert_eq!(found.items.len(), 1);
+        assert!(found.photos.is_empty());
+        assert!(f.failed.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn a_cancelled_search_does_not_wait_for_the_model_and_names_came_first() {
+        let f = photo_fixture(&[("a.jpg", 0.0)]);
+        f.text.set_open(false);
+        let started = std::time::Instant::now();
+        let (outcome, partials) = f.run("quarterly", 10, &|| {
+            started.elapsed() > Duration::from_millis(50)
+        });
+        assert!(matches!(outcome, Outcome::Cancelled));
+        // Names, and names with contents, were sent before the model was waited for.
+        assert_eq!(partials.len(), 2);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        f.text.set_open(true);
     }
 }

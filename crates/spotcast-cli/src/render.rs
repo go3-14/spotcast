@@ -61,6 +61,38 @@ pub fn result_lines(item: &ResultItem, home: Option<&Path>, bold: bool) -> Vec<S
     lines
 }
 
+/// The files, then a "Photos" part with the folder of each photo. A blank line stands
+/// between results.
+pub fn search_lines(
+    items: &[ResultItem],
+    photos: &[ResultItem],
+    home: Option<&Path>,
+    bold: bool,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    for item in items {
+        if !lines.is_empty() {
+            lines.push(String::new());
+        }
+        lines.extend(result_lines(item, home, bold));
+    }
+    if !photos.is_empty() {
+        if !lines.is_empty() {
+            lines.push(String::new());
+        }
+        lines.push(if bold {
+            format!("{BOLD}Photos{RESET}")
+        } else {
+            "Photos".to_string()
+        });
+        for photo in photos {
+            lines.push(String::new());
+            lines.extend(result_lines(photo, home, bold));
+        }
+    }
+    lines
+}
+
 pub fn folder_line(folder: &FolderInfo, home: Option<&Path>) -> String {
     let path = escape_control(&shorten_home(&folder.path, home));
     match folder.state.as_str() {
@@ -180,7 +212,68 @@ mod tests {
             line: Some(12),
             page: None,
             reason: Reason::Contents,
+            score: None,
         }
+    }
+
+    fn photo(name: &str) -> ResultItem {
+        ResultItem {
+            id: 2,
+            path: format!("/home/u/Pictures/trip/{name}"),
+            name: name.into(),
+            kind: "image".into(),
+            modified: 0,
+            name_parts: vec![Part::plain(name)],
+            snippet_parts: vec![],
+            line: None,
+            page: None,
+            reason: Reason::LooksLike,
+            score: Some(0.2),
+        }
+    }
+
+    #[test]
+    fn photos_come_after_the_files_with_their_folders() {
+        let home = Path::new("/home/u");
+        let lines = search_lines(
+            &[item()],
+            &[photo("bus.jpg"), photo("car.jpg")],
+            Some(home),
+            false,
+        );
+        // Windows shows its own separator after the `~`.
+        let lines: Vec<String> = lines.iter().map(|l| l.replace('\\', "/")).collect();
+        assert_eq!(
+            lines,
+            [
+                "quarterly.txt",
+                "  ~/docs",
+                "  12: the quarterly plan",
+                "",
+                "Photos",
+                "",
+                "bus.jpg",
+                "  ~/Pictures/trip",
+                "",
+                "car.jpg",
+                "  ~/Pictures/trip",
+            ]
+        );
+    }
+
+    #[test]
+    fn only_photos_still_get_the_heading_and_no_files_means_no_blank_start() {
+        let lines = search_lines(&[], &[photo("bus.jpg")], None, false);
+        assert_eq!(lines[0], "Photos");
+        assert!(search_lines(&[], &[], None, false).is_empty());
+        // Files alone have no heading.
+        assert!(!search_lines(&[item()], &[], None, false).contains(&"Photos".to_string()));
+    }
+
+    #[test]
+    fn photo_names_cannot_inject_escape_codes() {
+        let lines = search_lines(&[], &[photo("bad\x1b[2Jname.jpg")], None, false);
+        assert!(lines.iter().all(|l| !l.contains('\x1b')));
     }
 
     fn status() -> StatusInfo {

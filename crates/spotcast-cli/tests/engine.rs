@@ -131,6 +131,9 @@ fn the_commands_work_from_adding_a_folder_to_removing_it() {
     assert_eq!(json[0]["snippet_parts"][1]["hit"], true);
 
     assert_eq!(setup.ok(&["search", "nothingmatchesthis"]), "No matches.\n");
+    // The switch is accepted. The test engine has no photo model, so nothing differs.
+    let found = setup.ok(&["search", "quarterly", "--no-photos"]);
+    assert_eq!(found, "quarterly.txt\n  ~/docs\n");
 
     setup.ok(&["rescan"]);
     assert!(setup.ok(&["pause"]).contains("paused"));

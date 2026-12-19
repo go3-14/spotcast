@@ -206,11 +206,13 @@ impl Client {
         let body = Body::Search {
             query: query.to_string(),
             limit: 50,
+            photos: true,
         };
         match self.request(body).pop().unwrap().body {
             ReplyBody::Results {
                 complete: true,
                 items,
+                ..
             } => items,
             other => panic!("not a complete result: {other:?}"),
         }
@@ -220,11 +222,13 @@ impl Client {
         let body = Body::Search {
             query: query.to_string(),
             limit,
+            photos: true,
         };
         match self.request(body).pop().unwrap().body {
             ReplyBody::Results {
                 complete: true,
                 items,
+                ..
             } => items,
             other => panic!("not a complete result: {other:?}"),
         }

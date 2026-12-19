@@ -4,7 +4,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
 use spotcast_core::folders::{self, Folder, FolderState};
-use spotcast_core::names::NameIndex;
 use spotcast_core::scan::{ScanOptions, ScanOutcome};
 use spotcast_core::{ChangeSink, Database, Error, FileChange};
 use spotcast_proto::{
@@ -90,6 +89,10 @@ pub(crate) fn handle(shared: &Shared, body: Body) -> Reply {
             shared.queue.wake();
             Ok(done())
         }
+        Body::WarmUp => {
+            shared.query_model.warm_up();
+            Ok(done())
+        }
         // The connection sends the reply, then asks the engine to stop.
         Body::Shutdown => Ok(done()),
         // Handled by the connection, which owns the searches.
@@ -158,19 +161,19 @@ fn find_folder(shared: &Shared, path: &str) -> Result<Folder, ApiError> {
 
 fn remove_folder(shared: &Shared, path: &str) -> Reply {
     let folder = find_folder(shared, path)?;
-    remove_folder_row(&shared.db, &shared.names, folder.id)?;
+    remove_folder_row(&shared.db, shared.sink.as_ref(), folder.id)?;
     shared.folders_changed();
     Ok(done())
 }
 
-/// Removes the folder and tells the name index in the same locked step, so a scan that
+/// Removes the folder and tells the in-memory copies in the same locked step, so a scan that
 /// is still running cannot add entries between the two.
-fn remove_folder_row(db: &Database, names: &NameIndex, id: i64) -> Result<(), Error> {
+fn remove_folder_row(db: &Database, sink: &dyn ChangeSink, id: i64) -> Result<(), Error> {
     db.write_then(
         |tx| folders::remove(tx, id),
         |ids| {
             let changes: Vec<FileChange> = ids.iter().map(|&id| FileChange::Removed(id)).collect();
-            names.apply(&changes);
+            sink.apply(&changes);
         },
     )?;
     Ok(())
@@ -252,6 +255,11 @@ fn status(shared: &Shared) -> Reply {
     if queue.failed > 0 {
         problems.push(failed_problem(queue.failed));
     }
+    if shared.photo_search_failed.load(Ordering::Relaxed) {
+        problems.push(PHOTO_SEARCH_PROBLEM.to_string());
+    } else if photos.indexed > 0 && !shared.query_model.installed() {
+        problems.push(NO_TEXT_MODEL_PROBLEM.to_string());
+    }
     Ok(ReplyBody::Status(StatusInfo {
         version: env!("CARGO_PKG_VERSION").to_string(),
         files: u64::try_from(files).unwrap_or(0),
@@ -269,6 +277,13 @@ fn status(shared: &Shared) -> Reply {
         problems,
     }))
 }
+
+const PHOTO_SEARCH_PROBLEM: &str = "Photo search is not working: its text model could not be \
+     loaded or run. Names and contents are still searched. Run `spotcast photos setup` to \
+     download the model again.";
+
+const NO_TEXT_MODEL_PROBLEM: &str = "Photo search is off, because its text model is not \
+     downloaded. Run `spotcast photos setup`.";
 
 fn failed_problem(failed: u64) -> String {
     let what = if failed == 1 {
@@ -325,6 +340,7 @@ mod tests {
     use std::sync::atomic::AtomicBool;
     use std::sync::{Arc, Mutex};
 
+    use spotcast_core::names::NameIndex;
     use spotcast_core::scan::{ScanOutcome, Scanner};
 
     /// Removes the folder, the way `remove_folder_row` does, right after the first batch

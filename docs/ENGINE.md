@@ -100,9 +100,12 @@ Photos can be found by a description. The photo model turns a picture into a vec
 
 - Vectors are kept in memory and compared with the query directly. Before each search, rows with a higher `seq` than the last one seen are read.
 - Every hit is checked against the database, by file and `seq`, before it is shown. A photo that was deleted or replaced is dropped and the next best one takes its place.
-- Photos below a minimum score are left out, so a search with no good match shows none.
+- Photos below a minimum score (0.09, decision 12) are left out, so a search with no good match shows none. At most 24 photos are shown.
+- Text that is not a description does not look for photos: text with no letter, text shorter than 3 characters, and any word that looks like a file name, path, option or identifier (a dot, slash, backslash, underscore, `=` or `::` before a letter or digit, as in `setup.exe`, `src/main`, `grep_regex`, `.env`; or a word that starts with `-` or `--` and a letter). A full stop or comma at the end of a word, hyphens inside words and apostrophes are fine.
+- A search sends names first, then names with contents (`complete` false) if photos will follow, then everything with `complete` true. If the model is not installed or no photo has a vector, the second reply is already complete. If the model fails, the last reply has no photos, `status` lists a problem and the search does not fail.
 - Photos are a list of their own in the results, beside names and contents. The scores cannot be compared, and a common word would otherwise push every photo out of the list.
 - The text model is loaded by the first search, or by a `warm_up` message when the launcher opens, and unloaded after 10 minutes without a search. Names and contents never wait for it.
+- `warm_up` starts loading the text model and replies `done` at once. A search with `photos: false` leaves photos out.
 
 ## Searching
 

@@ -18,7 +18,7 @@ use spotcast_proto::{
 };
 
 use crate::requests::{self, ApiError};
-use crate::search::{self, Outcome};
+use crate::search::{self, Outcome, PhotoSearch};
 use crate::shared::{Admission, Shared, lock};
 
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -29,6 +29,7 @@ struct Job {
     number: u64,
     query: String,
     limit: usize,
+    photos: bool,
 }
 
 #[derive(Default)]
@@ -170,7 +171,11 @@ impl Conn {
         };
         let id = request.id;
         let handled = catch_unwind(AssertUnwindSafe(|| match request.body {
-            Body::Search { query, limit } => self.submit_search(id, query, limit),
+            Body::Search {
+                query,
+                limit,
+                photos,
+            } => self.submit_search(id, query, limit, photos),
             other => {
                 let shutdown = matches!(other, Body::Shutdown);
                 let sent = match requests::handle(&self.shared, other) {
@@ -197,7 +202,7 @@ impl Conn {
         }
     }
 
-    fn submit_search(&self, id: u64, query: String, limit: u32) -> bool {
+    fn submit_search(&self, id: u64, query: String, limit: u32, photos: bool) -> bool {
         if !(1..=MAX_SEARCH_LIMIT).contains(&limit) {
             let e = ApiError::new(
                 error_code::INVALID,
@@ -214,6 +219,7 @@ impl Conn {
             number,
             query,
             limit: limit as usize,
+            photos,
         });
         if let Some(old) = replaced {
             self.send(old.id, ReplyBody::Cancelled);
@@ -293,8 +299,14 @@ impl Conn {
                 ReplyBody::Results {
                     complete: false,
                     items,
+                    photos: Vec::new(),
                 },
             );
+        };
+        let photo_search = PhotoSearch {
+            index: &self.shared.photo_index,
+            model: &self.shared.query_model,
+            failed: &self.shared.photo_search_failed,
         };
         let outcome = catch_unwind(AssertUnwindSafe(|| {
             search::run(
@@ -302,14 +314,16 @@ impl Conn {
                 conn,
                 &job.query,
                 job.limit,
+                job.photos.then_some(&photo_search),
                 &cancelled,
                 &mut partial,
             )
         }));
         match outcome {
-            Ok(Ok(Outcome::Done(items))) => ReplyBody::Results {
+            Ok(Ok(Outcome::Done(found))) => ReplyBody::Results {
                 complete: true,
-                items,
+                items: found.items,
+                photos: found.photos,
             },
             Ok(Ok(Outcome::Cancelled)) => ReplyBody::Cancelled,
             Ok(Err(_)) | Err(_) => internal_error(),

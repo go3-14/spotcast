@@ -19,6 +19,9 @@ pub enum Body {
         query: String,
         #[serde(default = "default_limit")]
         limit: u32,
+        /// False leaves photos out of the results.
+        #[serde(default = "yes", skip_serializing_if = "is_true")]
+        photos: bool,
     },
     Status,
     Folders,
@@ -43,7 +46,17 @@ pub enum Body {
     },
     /// Looks again for the photo model's files, and starts photo jobs if they are there.
     CheckModels,
+    /// Starts loading the text model, so the first search is quick. Replies `done` at once.
+    WarmUp,
     Shutdown,
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
 }
 
 fn default_limit() -> u32 {
@@ -111,8 +124,18 @@ mod tests {
             Body::Search {
                 query: "quar".into(),
                 limit: 50,
+                photos: true,
             },
         );
+        roundtrip(
+            r#"{"id":7,"type":"search","query":"quar","limit":50,"photos":false}"#,
+            Body::Search {
+                query: "quar".into(),
+                limit: 50,
+                photos: false,
+            },
+        );
+        roundtrip(r#"{"id":7,"type":"warm_up"}"#, Body::WarmUp);
         roundtrip(r#"{"id":7,"type":"status"}"#, Body::Status);
         roundtrip(r#"{"id":7,"type":"check_models"}"#, Body::CheckModels);
         roundtrip(r#"{"id":7,"type":"folders"}"#, Body::Folders);
@@ -155,7 +178,8 @@ mod tests {
             request.body,
             Body::Search {
                 query: "a".into(),
-                limit: 50
+                limit: 50,
+                photos: true,
             }
         );
         let request = parse_request(br#"{"id":1,"type":"failures"}"#).unwrap();

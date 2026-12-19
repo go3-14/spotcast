@@ -1,13 +1,13 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Reply {
     pub id: u64,
     #[serde(flatten)]
     pub body: ReplyBody,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ReplyBody {
     Hello {
@@ -17,9 +17,14 @@ pub enum ReplyBody {
     },
     /// The whole merged list so far, not a difference. The client replaces its list.
     /// `complete` is true on the last one.
+    ///
+    /// `photos` is a list of its own, best first, because photo scores cannot be
+    /// compared with the order of names and contents. It is left out when empty.
     Results {
         complete: bool,
         items: Vec<ResultItem>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        photos: Vec<ResultItem>,
     },
     /// The search was replaced by a newer one, or the client went away.
     Cancelled,
@@ -65,6 +70,8 @@ pub enum Reason {
     SimilarName,
     Spelling,
     Contents,
+    /// A photo whose picture matches the description. `score` says how well.
+    LooksLike,
 }
 
 /// A piece of text, and whether the search matched it. Parts are sent instead of byte
@@ -96,7 +103,7 @@ impl Part {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ResultItem {
     pub id: i64,
     pub path: String,
@@ -113,6 +120,9 @@ pub struct ResultItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page: Option<u32>,
     pub reason: Reason,
+    /// How well a photo matches, from 0 to 1. Only for `looks_like`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub score: Option<f32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -220,9 +230,32 @@ mod tests {
                     line: Some(12),
                     page: None,
                     reason: Reason::Contents,
+                    score: None,
                 }],
+                photos: vec![],
             },
             r#"{"id":2,"type":"results","complete":true,"items":[{"id":9,"path":"/data/docs/quarterly.txt","name":"quarterly.txt","kind":"text","modified":1700000000,"name_parts":[{"text":"quar","hit":true},{"text":"terly.txt"}],"snippet_parts":[{"text":"the "},{"text":"quarterly","hit":true},{"text":" plan"}],"line":12,"reason":"contents"}]}"#,
+        );
+        check(
+            3,
+            ReplyBody::Results {
+                complete: true,
+                items: vec![],
+                photos: vec![ResultItem {
+                    id: 4,
+                    path: "/data/pics/bus.jpg".into(),
+                    name: "bus.jpg".into(),
+                    kind: "image".into(),
+                    modified: 1700000000,
+                    name_parts: vec![Part::plain("bus.jpg")],
+                    snippet_parts: vec![],
+                    line: None,
+                    page: None,
+                    reason: Reason::LooksLike,
+                    score: Some(0.125),
+                }],
+            },
+            r#"{"id":3,"type":"results","complete":true,"items":[],"photos":[{"id":4,"path":"/data/pics/bus.jpg","name":"bus.jpg","kind":"image","modified":1700000000,"name_parts":[{"text":"bus.jpg"}],"reason":"looks_like","score":0.125}]}"#,
         );
         check(3, ReplyBody::Cancelled, r#"{"id":3,"type":"cancelled"}"#);
         check(
