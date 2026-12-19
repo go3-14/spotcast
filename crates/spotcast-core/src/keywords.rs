@@ -14,17 +14,24 @@ use crate::text::{MARK_END, MARK_START};
 
 /// Only this many characters of a query are used.
 const MAX_QUERY_CHARS: usize = 500;
-/// Most sections fetched for one search. Sections that fail the phrase check use this up.
+/// Most sections ranked for one search. Sections that fail the phrase check use this up,
+/// so a common phrase cannot make a search read the whole index.
 const CANDIDATE_CAP: usize = 1_000;
 const SNIPPET_CHARS: usize = 160;
 const ELLIPSIS: &str = "\u{2026}";
 
-const CANDIDATES_SQL: &str = "SELECT s.id, s.start_line, s.page, s.heading, s.text, \
-     f.id, f.folder_id, f.parent_id, f.path, f.name, f.kind, f.size, f.mtime_ns, \
-     bm25(sections_fts) \
-     FROM sections_fts JOIN sections s ON s.id = sections_fts.rowid \
-     JOIN files f ON f.id = s.file_id \
-     WHERE sections_fts MATCH ?1 ORDER BY bm25(sections_fts), f.path, s.id LIMIT ?2";
+/// Ranks the matching sections inside FTS, so only the top rows are joined to `files`.
+/// Rows with equal rank are cut by row id at the limit. The rest is sorted by path in Rust.
+const RANKED_SQL: &str = "SELECT t.id, t.rank, f.path, s.file_id FROM \
+     (SELECT rowid AS id, rank FROM sections_fts WHERE sections_fts MATCH ?1 \
+      ORDER BY rank, rowid LIMIT ?2) t \
+     JOIN sections s ON s.id = t.id JOIN files f ON f.id = s.file_id";
+
+const TEXT_SQL: &str = "SELECT text FROM sections WHERE id = ?1";
+
+const SECTION_SQL: &str = "SELECT s.start_line, s.page, s.heading, s.text, \
+     f.id, f.folder_id, f.parent_id, f.path, f.name, f.kind, f.size, f.mtime_ns \
+     FROM sections s JOIN files f ON f.id = s.file_id WHERE s.id = ?1";
 
 const HIGHLIGHT_SQL: &str = "SELECT highlight(sections_fts, 0, char(1), char(2)) \
      FROM sections_fts WHERE sections_fts MATCH ?1 AND rowid = ?2";
@@ -51,15 +58,21 @@ struct Term {
     prefix: bool,
 }
 
-/// A section that matched, before its highlights are read.
+/// A section that matched. Its text is read only when it is checked or shown.
 struct Candidate {
     section_id: i64,
+    file_id: i64,
+    path: String,
+    rank: f64,
+}
+
+/// A section with what is needed to show it.
+struct Loaded {
     start_line: Option<i64>,
     page: Option<i64>,
     heading: Option<String>,
     text: String,
     file: FileEntry,
-    rank: f64,
 }
 
 /// The line chosen for a snippet, and the trimmed text shown.
@@ -71,8 +84,20 @@ struct Shown {
 
 /// Finds files whose text matches the query. Returns at most `limit` hits, one per
 /// file, best first. Fails with `Error::Cancelled` if the connection was interrupted.
+///
+/// All reads run in one read transaction, so every statement sees the same snapshot.
+/// Without it, the writer could change a section between two statements.
 pub fn search(conn: &Connection, query: &str, limit: usize) -> Result<Vec<KeywordHit>> {
-    run(conn, query, limit).map_err(cancelled_if_interrupted)
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| cancelled_if_interrupted(Error::Sqlite(e)))?;
+    let result = run(&tx, query, limit).map_err(cancelled_if_interrupted);
+    // Dropping the transaction rolls it back. Nothing was written, so nothing is lost.
+    drop(tx);
+    if !conn.is_autocommit() {
+        return Err(Error::invalid("the read transaction could not be ended"));
+    }
+    result
 }
 
 fn cancelled_if_interrupted(e: Error) -> Error {
@@ -94,75 +119,106 @@ fn run(conn: &Connection, query: &str, limit: usize) -> Result<Vec<KeywordHit>> 
     let expr = fts_expression(&terms);
     let mut fetch = limit.saturating_mul(4).clamp(16, CANDIDATE_CAP);
     loop {
-        let rows = candidates(conn, &expr, fetch)?;
-        let exhausted = rows.len() < fetch;
-        let picked = pick(rows, &terms, limit);
+        let ranked = ranked(conn, &expr, fetch)?;
+        let exhausted = ranked.len() < fetch;
+        let picked = pick(conn, ranked, &terms, limit)?;
         if picked.len() >= limit || exhausted || fetch >= CANDIDATE_CAP {
-            return picked
-                .into_iter()
-                .map(|c| hit(conn, &expr, &terms, c))
-                .collect();
+            return picked.iter().map(|c| hit(conn, &expr, &terms, c)).collect();
         }
         fetch = fetch.saturating_mul(4).min(CANDIDATE_CAP);
     }
 }
 
-/// Keeps the best section of each file that passes the phrase check, in order.
-fn pick(rows: Vec<Candidate>, terms: &[Term], limit: usize) -> Vec<Candidate> {
+/// The best `fetch` sections, sorted by rank, then path, then section id.
+fn ranked(conn: &Connection, expr: &str, fetch: usize) -> Result<Vec<Candidate>> {
+    let mut stmt = conn.prepare_cached(RANKED_SQL)?;
+    let fetch = i64::try_from(fetch).unwrap_or(i64::MAX);
+    let rows = stmt.query_map(params![expr, fetch], |row| {
+        Ok(Candidate {
+            section_id: row.get(0)?,
+            rank: row.get(1)?,
+            path: row.get(2)?,
+            file_id: row.get(3)?,
+        })
+    })?;
+    let mut found = rows.collect::<rusqlite::Result<Vec<Candidate>>>()?;
+    found.sort_by(|a, b| {
+        a.rank
+            .total_cmp(&b.rank)
+            .then_with(|| a.path.cmp(&b.path))
+            .then(a.section_id.cmp(&b.section_id))
+    });
+    Ok(found)
+}
+
+/// Keeps the best section of each file that passes the phrase check, in order. Text is
+/// read only when a phrase has to be checked.
+fn pick(
+    conn: &Connection,
+    ranked: Vec<Candidate>,
+    terms: &[Term],
+    limit: usize,
+) -> Result<Vec<Candidate>> {
+    let needs_text = terms.iter().any(|t| t.phrase);
     let mut seen = HashSet::new();
     let mut picked = Vec::new();
-    for c in rows {
+    for c in ranked {
         if picked.len() >= limit {
             break;
         }
-        if seen.contains(&c.file.id) || !phrases_found(&c.text, terms) {
+        if seen.contains(&c.file_id) {
             continue;
         }
-        seen.insert(c.file.id);
+        if needs_text && !phrases_found(&section_text(conn, c.section_id)?, terms) {
+            continue;
+        }
+        seen.insert(c.file_id);
         picked.push(c);
     }
-    picked
+    Ok(picked)
 }
 
-fn candidates(conn: &Connection, expr: &str, fetch: usize) -> Result<Vec<Candidate>> {
-    let mut stmt = conn.prepare_cached(CANDIDATES_SQL)?;
-    let fetch = i64::try_from(fetch).unwrap_or(i64::MAX);
-    let rows = stmt.query_map(params![expr, fetch], candidate_row)?;
-    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+fn section_text(conn: &Connection, section_id: i64) -> Result<String> {
+    let mut stmt = conn.prepare_cached(TEXT_SQL)?;
+    Ok(stmt.query_row([section_id], |row| row.get(0))?)
 }
 
-fn candidate_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Candidate> {
-    let size: i64 = row.get(11)?;
-    Ok(Candidate {
-        section_id: row.get(0)?,
-        start_line: row.get(1)?,
-        page: row.get(2)?,
-        heading: row.get(3)?,
-        text: row.get(4)?,
+fn load_section(conn: &Connection, section_id: i64) -> Result<Loaded> {
+    let mut stmt = conn.prepare_cached(SECTION_SQL)?;
+    Ok(stmt.query_row([section_id], loaded_row)?)
+}
+
+fn loaded_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Loaded> {
+    let size: i64 = row.get(10)?;
+    Ok(Loaded {
+        start_line: row.get(0)?,
+        page: row.get(1)?,
+        heading: row.get(2)?,
+        text: row.get(3)?,
         file: FileEntry {
-            id: row.get(5)?,
-            folder_id: row.get(6)?,
-            parent_id: row.get(7)?,
-            path: row.get(8)?,
-            name: row.get(9)?,
-            kind: row.get::<_, FileKind>(10)?,
+            id: row.get(4)?,
+            folder_id: row.get(5)?,
+            parent_id: row.get(6)?,
+            path: row.get(7)?,
+            name: row.get(8)?,
+            kind: row.get::<_, FileKind>(9)?,
             size: u64::try_from(size)
-                .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(11, size))?,
-            mtime_ns: row.get(12)?,
+                .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(10, size))?,
+            mtime_ns: row.get(11)?,
         },
-        rank: row.get(13)?,
     })
 }
 
-fn hit(conn: &Connection, expr: &str, terms: &[Term], c: Candidate) -> Result<KeywordHit> {
+fn hit(conn: &Connection, expr: &str, terms: &[Term], c: &Candidate) -> Result<KeywordHit> {
+    let loaded = load_section(conn, c.section_id)?;
     let marks = highlights(conn, expr, c.section_id)?;
-    let start_line = c.start_line.and_then(|n| u32::try_from(n).ok());
-    let shown = snippet(&c.text, start_line, &marks, terms);
+    let start_line = loaded.start_line.and_then(|n| u32::try_from(n).ok());
+    let shown = snippet(&loaded.text, start_line, &marks, terms);
     Ok(KeywordHit {
-        file: c.file,
+        file: loaded.file,
         line: shown.line,
-        page: c.page.and_then(|p| u32::try_from(p).ok()),
-        heading: c.heading,
+        page: loaded.page.and_then(|p| u32::try_from(p).ok()),
+        heading: loaded.heading,
         snippet: shown.text,
         matched: shown.matched,
         score: -c.rank,
