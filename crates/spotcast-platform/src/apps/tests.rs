@@ -311,8 +311,9 @@ fn name_escapes_are_applied_to_the_name() {
 #[test]
 fn an_id_is_relative_to_its_folder_with_dashes() {
     let d = dirs();
-    write(&d.system, "kde/foo.desktop", BASIC);
-    write(&d.system, "kde/deeper/bar.desktop", BASIC);
+    let kde = d.system.join("kde");
+    write(&kde, "foo.desktop", BASIC);
+    write(&kde.join("deeper"), "bar.desktop", BASIC);
     assert_eq!(
         ids(&env(&d)),
         vec![
