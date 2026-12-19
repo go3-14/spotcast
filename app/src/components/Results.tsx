@@ -88,6 +88,8 @@ export function Results({ state, home, engineUp, onSelect, onActivate, onView }:
   const showPhotosWait =
     state.photosSlow && !state.complete && v.photos.length === 0 && (state.view === "all" || state.view === "photos");
   const empty = !state.pending && state.complete && rows === 0;
+  // Rows exist, but in a view other than the one chosen.
+  const elsewhere = empty && state.view !== "all" && total.apps.length + total.files.length + total.photos.length > 0;
 
   return (
     <div className="results" ref={box}>
@@ -138,10 +140,15 @@ export function Results({ state, home, engineUp, onSelect, onActivate, onView }:
           </div>
         )}
       </div>
-      {engineUp && empty && state.query.trim() !== "" && (
+      {engineUp && elsewhere && (
+        <p className="notice">
+          Nothing of this kind for “{state.query}”. <kbd>Ctrl</kbd> <kbd>1</kbd> shows everything.
+        </p>
+      )}
+      {engineUp && empty && !elsewhere && state.query.trim() !== "" && (
         <p className="notice">Nothing found for “{state.query}”.</p>
       )}
-      {engineUp && empty && state.query.trim() === "" && (
+      {engineUp && empty && !elsewhere && state.query.trim() === "" && (
         <p className="notice">Type to search files, photos and apps.</p>
       )}
     </div>

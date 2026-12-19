@@ -95,6 +95,8 @@ describe("App", () => {
   });
 
   it("reports a painted frame after two animation frames", async () => {
+    // Let frames asked for by an earlier test pass, so they do not land in this one.
+    await new Promise((resolve) => setTimeout(resolve, 100));
     const frames: FrameRequestCallback[] = [];
     vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => frames.push(cb));
     try {
@@ -224,6 +226,16 @@ describe("results", () => {
     expect(screen.getByRole("tab", { selected: true }).textContent).toContain("Files");
     await userEvent.keyboard("{Control>}{Shift>}{Tab}{/Shift}{/Control}");
     expect(screen.getByRole("tab", { selected: true }).textContent).toContain("Apps");
+  });
+
+  it("does not say nothing was found when only another view is empty", async () => {
+    const f = await open();
+    await userEvent.type(screen.getByRole("combobox"), "zz");
+    const g = f.searches[f.searches.length - 1]!.generation;
+    await f.reply({ generation: g, complete: true, items: [wire(1)] });
+    await userEvent.keyboard("{Control>}4{/Control}");
+    expect(screen.queryByText(/Nothing found/)).toBeNull();
+    expect(screen.getByText(/Nothing of this kind/)).toBeTruthy();
   });
 
   it("says the engine is not running, and recovers", async () => {
