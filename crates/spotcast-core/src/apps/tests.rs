@@ -154,6 +154,49 @@ fn fuzzy_matches_need_three_characters() {
 }
 
 #[test]
+fn a_fuzzy_match_must_start_at_a_word_start() {
+    // "f", "i", "r", "e" all occur in order in "LibreOffice Impress", but no word starts
+    // with "f", so it must not be found.
+    let index = AppIndex::new(vec![app("impress", "LibreOffice Impress")]);
+    assert!(index.search("fire", &none(), NOW, 10).is_empty());
+}
+
+#[test]
+fn a_fuzzy_match_can_use_word_initials() {
+    let index = AppIndex::new(vec![app("code", "Visual Studio Code")]);
+    let hits = index.search("vsc", &none(), NOW, 10);
+    assert_eq!(names(&hits), vec!["Visual Studio Code"]);
+    // The first alignment in the name: the "s" of "Visual" comes before the one of "Studio".
+    assert_eq!(hits[0].matched, vec![0..1, 2..3, 14..15]);
+}
+
+#[test]
+fn a_fuzzy_match_may_skip_a_word_start_that_is_not_first() {
+    // "cmk" starts at the word "Coffee", and "Maker" and "Kit" follow it in order.
+    let index = AppIndex::new(vec![app("maker", "Coffee Maker Kit")]);
+    assert_eq!(
+        names(&index.search("cmk", &none(), NOW, 10)),
+        vec!["Coffee Maker Kit"]
+    );
+}
+
+#[test]
+fn spelling_is_only_tried_for_five_characters_or_more() {
+    // "fires" is one letter from "Files": a spelling match.
+    let index = AppIndex::new(vec![app("files", "Files")]);
+    assert!(index.search("fire", &none(), NOW, 10).is_empty());
+    assert_eq!(
+        names(&index.search("fires", &none(), NOW, 10)),
+        vec!["Files"]
+    );
+    let index = AppIndex::new(vec![app("firefox", "Firefox")]);
+    assert_eq!(
+        names(&index.search("firefix", &none(), NOW, 10)),
+        vec!["Firefox"]
+    );
+}
+
+#[test]
 fn a_blank_query_gives_apps_by_usage_then_name() {
     let index = AppIndex::new(vec![app("b", "Beta"), app("a", "Alpha"), app("c", "Gamma")]);
     let hits = index.search("   ", &none(), NOW, 10);

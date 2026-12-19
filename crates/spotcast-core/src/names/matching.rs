@@ -501,6 +501,9 @@ fn fold_dirs(path: &str) -> String {
 /// Applications need at least this many query characters for fuzzy matching, so that a
 /// short query does not show apps with unrelated letters.
 const MIN_APP_FUZZY_CHARS: usize = 3;
+/// Applications need at least this many query characters for spelling matches. A short
+/// word has too many near misses ("fire" is one letter from "files").
+const MIN_APP_SPELLING_CHARS: usize = 5;
 /// Where a match on the generic name or a keyword ranks: after word-start name matches.
 const META_RANK: u8 = 3;
 
@@ -544,7 +547,15 @@ pub(crate) fn app_match(name: &str, meta: &str, raw: &str) -> Option<AppMatch> {
         tier,
         meta: false,
         score,
-        ranges: entry.matched_chars(&q, tier, &mut s),
+        ranges: match tier {
+            // The fuzzy rule has its own alignment, which the matcher may not choose.
+            NameTier::Fuzzy => word_start_alignment(&entry, &q)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|i| i..i + 1)
+                .collect(),
+            _ => entry.matched_chars(&q, tier, &mut s),
+        },
     });
     let meta_words: Vec<String> = fold(meta)
         .split(|c: char| !c.is_alphanumeric())
@@ -568,8 +579,8 @@ pub(crate) fn app_match(name: &str, meta: &str, raw: &str) -> Option<AppMatch> {
     }
 }
 
-/// The name tiers for applications: the same as for files, with fuzzy matching only for
-/// longer queries.
+/// The name tiers for applications: the same as for files, except that fuzzy matches
+/// must start at a word, and spelling needs longer queries.
 fn name_tier(entry: &Entry, q: &Query, s: &mut Scratch) -> Option<(NameTier, u32)> {
     if entry.mask & q.required == q.required {
         if entry.is_exact(q) {
@@ -585,10 +596,36 @@ fn name_tier(entry: &Entry, q: &Query, s: &mut Scratch) -> Option<(NameTier, u32
             return Some((NameTier::Contains, CONTAINS_SCORE));
         }
     }
-    if q.compact.len() >= MIN_APP_FUZZY_CHARS
-        && let Some(score) = entry.fuzzy(q, s)
-    {
-        return Some((NameTier::Fuzzy, score));
+    if q.compact.len() >= MIN_APP_FUZZY_CHARS && word_start_alignment(entry, q).is_some() {
+        // The score only orders matches within the tier. It is 0 when the matcher
+        // would not have accepted the match on its own.
+        return Some((NameTier::Fuzzy, entry.fuzzy(q, s).unwrap_or(0)));
     }
-    spelling_match(entry, q, s)
+    if q.compact.len() >= MIN_APP_SPELLING_CHARS {
+        return spelling_match(entry, q, s);
+    }
+    None
+}
+
+/// The positions in the folded name of one alignment of the query: the first query
+/// character is the first character of a word, and the rest follow in order after it.
+/// The first word that works is used. None if no word works.
+fn word_start_alignment(entry: &Entry, q: &Query) -> Option<Vec<usize>> {
+    let (&first, rest) = q.compact.split_first()?;
+    entry.word_starts.iter().find_map(|&start| {
+        let text = &entry.folded[start..];
+        if text.chars().next() != Some(first) {
+            return None;
+        }
+        let base = entry.char_index(start);
+        let mut found = vec![base];
+        let mut wanted = rest.iter().peekable();
+        for (offset, c) in text.chars().enumerate().skip(1) {
+            if wanted.peek() == Some(&&c) {
+                wanted.next();
+                found.push(base + offset);
+            }
+        }
+        wanted.peek().is_none().then_some(found)
+    })
 }
