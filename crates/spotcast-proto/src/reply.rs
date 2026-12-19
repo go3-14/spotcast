@@ -1,0 +1,278 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reply {
+    pub id: u64,
+    #[serde(flatten)]
+    pub body: ReplyBody,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ReplyBody {
+    Hello {
+        protocol: u32,
+        /// The engine's version.
+        version: String,
+    },
+    /// The whole merged list so far, not a difference. The client replaces its list.
+    /// `complete` is true on the last one.
+    Results {
+        complete: bool,
+        items: Vec<ResultItem>,
+    },
+    /// The search was replaced by a newer one, or the client went away.
+    Cancelled,
+    Status(StatusInfo),
+    Folders {
+        folders: Vec<FolderInfo>,
+    },
+    /// The folder that was added.
+    Folder {
+        folder: FolderInfo,
+    },
+    Done {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        count: Option<u64>,
+    },
+    Failures {
+        failures: Vec<FailureInfo>,
+    },
+    Error {
+        code: String,
+        message: String,
+    },
+}
+
+/// Error codes. Clients should cope with codes they do not know.
+pub mod error_code {
+    pub const BAD_REQUEST: &str = "bad_request";
+    pub const NOT_FOUND: &str = "not_found";
+    pub const FOLDER_OVERLAP: &str = "folder_overlap";
+    pub const INVALID: &str = "invalid";
+    pub const BUSY: &str = "busy";
+    pub const INTERNAL: &str = "internal";
+}
+
+/// Why a file is in the results.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reason {
+    Name,
+    Path,
+    SimilarName,
+    Spelling,
+    Contents,
+}
+
+/// A piece of text, and whether the search matched it. Parts are sent instead of byte
+/// offsets, because Rust counts bytes and JavaScript counts UTF-16 units.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Part {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hit: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+impl Part {
+    pub fn plain(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            hit: false,
+        }
+    }
+
+    pub fn hit(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            hit: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResultItem {
+    pub id: i64,
+    pub path: String,
+    pub name: String,
+    pub kind: String,
+    /// Unix seconds.
+    pub modified: i64,
+    pub name_parts: Vec<Part>,
+    /// Empty when the file was not found by its contents.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub snippet_parts: Vec<Part>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<u32>,
+    pub reason: Reason,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderInfo {
+    pub id: i64,
+    pub path: String,
+    /// new, ready, unavailable or emptied.
+    pub state: String,
+    /// Unix seconds.
+    pub added_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FailureInfo {
+    pub file_id: i64,
+    pub path: String,
+    pub job: String,
+    pub attempts: u32,
+    pub error: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatusInfo {
+    pub version: String,
+    /// Files found, not counting folders inside the chosen ones.
+    pub files: u64,
+    pub folders: u64,
+    /// Text jobs that have never been tried.
+    pub waiting: u64,
+    /// Text jobs that failed and will be tried again.
+    pub retrying: u64,
+    pub running: u64,
+    pub failed: u64,
+    pub paused: bool,
+    pub on_battery: bool,
+    pub scanning: bool,
+    /// Folders the engine receives change events for, and folders it does not.
+    pub watched: u64,
+    pub unwatched: u64,
+    /// Plain sentences about things the user may want to fix.
+    pub problems: Vec<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{encode_line, parse_reply};
+
+    fn check(id: u64, body: ReplyBody, expected: &str) {
+        let reply = Reply { id, body };
+        let line = encode_line(&reply);
+        assert_eq!(
+            String::from_utf8(line.clone()).unwrap(),
+            format!("{expected}\n")
+        );
+        assert_eq!(parse_reply(&line).unwrap(), reply);
+    }
+
+    fn folder() -> FolderInfo {
+        FolderInfo {
+            id: 2,
+            path: "/data/docs".into(),
+            state: "ready".into(),
+            added_at: 1700000000,
+        }
+    }
+
+    #[test]
+    fn every_reply_has_this_exact_json() {
+        check(
+            1,
+            ReplyBody::Hello {
+                protocol: 1,
+                version: "0.1.0".into(),
+            },
+            r#"{"id":1,"type":"hello","protocol":1,"version":"0.1.0"}"#,
+        );
+        check(
+            2,
+            ReplyBody::Results {
+                complete: true,
+                items: vec![ResultItem {
+                    id: 9,
+                    path: "/data/docs/quarterly.txt".into(),
+                    name: "quarterly.txt".into(),
+                    kind: "text".into(),
+                    modified: 1700000000,
+                    name_parts: vec![Part::hit("quar"), Part::plain("terly.txt")],
+                    snippet_parts: vec![
+                        Part::plain("the "),
+                        Part::hit("quarterly"),
+                        Part::plain(" plan"),
+                    ],
+                    line: Some(12),
+                    page: None,
+                    reason: Reason::Contents,
+                }],
+            },
+            r#"{"id":2,"type":"results","complete":true,"items":[{"id":9,"path":"/data/docs/quarterly.txt","name":"quarterly.txt","kind":"text","modified":1700000000,"name_parts":[{"text":"quar","hit":true},{"text":"terly.txt"}],"snippet_parts":[{"text":"the "},{"text":"quarterly","hit":true},{"text":" plan"}],"line":12,"reason":"contents"}]}"#,
+        );
+        check(3, ReplyBody::Cancelled, r#"{"id":3,"type":"cancelled"}"#);
+        check(
+            4,
+            ReplyBody::Status(StatusInfo {
+                version: "0.1.0".into(),
+                files: 98112,
+                folders: 2,
+                waiting: 1204,
+                retrying: 1,
+                running: 0,
+                failed: 3,
+                paused: false,
+                on_battery: false,
+                scanning: false,
+                watched: 40,
+                unwatched: 0,
+                problems: vec!["The folder /mnt/usb cannot be read right now.".into()],
+            }),
+            r#"{"id":4,"type":"status","version":"0.1.0","files":98112,"folders":2,"waiting":1204,"retrying":1,"running":0,"failed":3,"paused":false,"on_battery":false,"scanning":false,"watched":40,"unwatched":0,"problems":["The folder /mnt/usb cannot be read right now."]}"#,
+        );
+        check(
+            5,
+            ReplyBody::Folders {
+                folders: vec![folder()],
+            },
+            r#"{"id":5,"type":"folders","folders":[{"id":2,"path":"/data/docs","state":"ready","added_at":1700000000}]}"#,
+        );
+        check(
+            6,
+            ReplyBody::Folder { folder: folder() },
+            r#"{"id":6,"type":"folder","folder":{"id":2,"path":"/data/docs","state":"ready","added_at":1700000000}}"#,
+        );
+        check(
+            7,
+            ReplyBody::Done { count: None },
+            r#"{"id":7,"type":"done"}"#,
+        );
+        check(
+            8,
+            ReplyBody::Done { count: Some(3) },
+            r#"{"id":8,"type":"done","count":3}"#,
+        );
+        check(
+            9,
+            ReplyBody::Failures {
+                failures: vec![FailureInfo {
+                    file_id: 9,
+                    path: "/data/docs/broken.txt".into(),
+                    job: "text".into(),
+                    attempts: 4,
+                    error: "the file could not be read".into(),
+                }],
+            },
+            r#"{"id":9,"type":"failures","failures":[{"file_id":9,"path":"/data/docs/broken.txt","job":"text","attempts":4,"error":"the file could not be read"}]}"#,
+        );
+        check(
+            0,
+            ReplyBody::Error {
+                code: error_code::BAD_REQUEST.into(),
+                message: "the request is not valid JSON".into(),
+            },
+            r#"{"id":0,"type":"error","code":"bad_request","message":"the request is not valid JSON"}"#,
+        );
+    }
+}
