@@ -370,11 +370,11 @@ export function App({ backend, onActivate, onSelect }: Props) {
       </div>
       {settingsOpen && <Settings api={api} home={home} live={live} onClose={closeSettings} />}
       {welcomeWanted && (
-        <div hidden={!welcome || settingsOpen}>
+        <div className="body" hidden={!welcome || settingsOpen}>
           <Welcome api={api} home={home} onStarting={() => setWelcomeHeld(true)} onLeave={leaveWelcome} />
         </div>
       )}
-      <div hidden={!resultsShown}>
+      <div className="body" hidden={!resultsShown}>
         <Tabs view={state.view} counts={counts(state.sections)} onView={onView} />
         <div className="split">
           <Results
