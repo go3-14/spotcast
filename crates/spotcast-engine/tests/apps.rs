@@ -76,6 +76,17 @@ fn names(apps: &[AppItem]) -> Vec<&str> {
     apps.iter().map(|a| a.name.as_str()).collect()
 }
 
+/// Writes two files whose names match "report" equally well. Without usage the newer one,
+/// `report-a.txt`, comes first. The times are fixed, so the order does not depend on how
+/// fast the files are written.
+fn write_reports(docs: &std::path::Path) {
+    for (name, seconds) in [("report-a.txt", 2_000_000), ("report-b.txt", 1_000_000)] {
+        let file = std::fs::File::create(docs.join(name)).unwrap();
+        file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds))
+            .unwrap();
+    }
+}
+
 #[test]
 fn a_new_app_appears_in_a_running_engine_without_a_restart() {
     let home = Home::new();
@@ -204,8 +215,7 @@ fn used_apps_rank_higher_and_unknown_keys_are_not_found() {
 fn an_opened_file_ranks_first_among_names_of_the_same_tier() {
     let home = Home::new();
     let docs = home.docs();
-    std::fs::write(docs.join("report-a.txt"), "x").unwrap();
-    std::fs::write(docs.join("report-b.txt"), "x").unwrap();
+    write_reports(&docs);
     let (_list, source) = live(Vec::new());
     let engine = start(&home, source);
     let mut client = Client::connect(&home.socket());
@@ -252,8 +262,7 @@ fn an_opened_file_ranks_first_among_names_of_the_same_tier() {
 fn usage_of_files_in_a_removed_folder_is_forgotten() {
     let home = Home::new();
     let docs = home.docs();
-    std::fs::write(docs.join("report-a.txt"), "x").unwrap();
-    std::fs::write(docs.join("report-b.txt"), "x").unwrap();
+    write_reports(&docs);
     let (_list, source) = live(Vec::new());
     let engine = start(&home, source.clone());
     let mut client = Client::connect(&home.socket());
@@ -276,7 +285,7 @@ fn usage_of_files_in_a_removed_folder_is_forgotten() {
     wait_until("the files are gone", WAIT, || {
         client.search_names("report").is_empty()
     });
-    // Adding the folder again, in the same engine, the names are in alphabetical order.
+    // Adding the folder again, in the same engine, the newer file comes first again.
     client.add_folder(&docs);
     client.wait_indexed(2);
     wait_until("both names are found again", WAIT, || {
