@@ -29,6 +29,12 @@ pub enum Body {
         #[serde(default = "default_limit", skip_serializing_if = "is_default_limit")]
         limit: u32,
     },
+    /// Asks whether `path` is the indexed file `file_id`. The engine answers only for an exact
+    /// match inside a chosen folder. The field is not called `id`, which is the request's own.
+    Resolve {
+        file_id: i64,
+        path: String,
+    },
     Status,
     Folders,
     AddFolder {
@@ -158,6 +164,13 @@ mod tests {
             Body::Similar {
                 path: "/data/pics/a.jpg".into(),
                 limit: 5,
+            },
+        );
+        roundtrip(
+            r#"{"id":7,"type":"resolve","file_id":42,"path":"/data/docs/a b.txt"}"#,
+            Body::Resolve {
+                file_id: 42,
+                path: "/data/docs/a b.txt".into(),
             },
         );
         roundtrip(r#"{"id":7,"type":"status"}"#, Body::Status);

@@ -10,6 +10,7 @@ mod photo_query;
 pub mod photos;
 pub mod query_model;
 mod requests;
+mod resolve;
 mod search;
 mod shared;
 mod similar;
