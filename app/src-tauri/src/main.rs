@@ -4,7 +4,9 @@
 // No console window on Windows.
 #![cfg_attr(all(not(debug_assertions), windows), windows_subsystem = "windows")]
 
+mod bridge;
 mod control;
+mod engine;
 mod machine;
 mod start;
 mod window;
