@@ -210,11 +210,11 @@ struct System;
 
 impl Opener for System {
     fn open(&self, path: &Path) -> Result<(), OpenError> {
-        open::open(path)
+        open::open_with_env(path, &child_env_changes())
     }
 
     fn reveal(&self, path: &Path) -> Result<(), OpenError> {
-        open::reveal(path)
+        open::reveal_with_env(path, &child_env_changes())
     }
 }
 

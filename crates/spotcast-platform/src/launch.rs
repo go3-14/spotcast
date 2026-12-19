@@ -79,12 +79,20 @@ pub fn terminal_prefix(
     if has("xdg-terminal-exec") {
         return Some(vec!["xdg-terminal-exec".to_string()]);
     }
-    // `$TERMINAL` names one program. A value with spaces is not a program name, so it is skipped.
-    if let Some(name) = terminal_var.map(str::trim).filter(|v| !v.is_empty())
-        && !name.contains(char::is_whitespace)
-        && has(name)
+    // `$TERMINAL` names one program, or gives its absolute path. A bare name with spaces is
+    // not a program name, so it is skipped. A known terminal gets its own argument, others `-e`.
+    if let Some(program) = terminal_var.map(str::trim).filter(|v| !v.is_empty())
+        && (Path::new(program).is_absolute() || !program.contains(char::is_whitespace))
+        && has(program)
     {
-        return Some(vec![name.to_string(), "-e".to_string()]);
+        let file_name = Path::new(program)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(program);
+        let args = execute_args(file_name).unwrap_or(&["-e"]);
+        let mut words = vec![program.to_string()];
+        words.extend(args.iter().map(|a| (*a).to_string()));
+        return Some(words);
     }
     for (name, flag) in TERMINALS {
         if has(name) {
@@ -107,6 +115,14 @@ const TERMINALS: &[(&str, &[&str])] = &[
     ("gnome-terminal", &["--"]),
     ("xterm", &["-e"]),
 ];
+
+/// The argument of a known terminal that comes before the command, if it is one we know.
+fn execute_args(name: &str) -> Option<&'static [&'static str]> {
+    TERMINALS
+        .iter()
+        .find(|(known, _)| *known == name)
+        .map(|(_, args)| *args)
+}
 
 /// The full command that runs `argv` in a terminal: the terminal's words, then `argv`
 /// unchanged, one argument each.
@@ -518,6 +534,26 @@ mod terminal_tests {
     #[test]
     fn no_terminal_means_none() {
         assert_eq!(terminal_prefix(None, |_| false), None);
+    }
+
+    #[test]
+    fn a_named_terminal_gets_its_own_argument_not_the_default() {
+        let has = |name: &str| name != "xdg-terminal-exec";
+        assert_eq!(terminal_prefix(Some("gnome-terminal"), has), words(&["gnome-terminal", "--"]));
+        assert_eq!(terminal_prefix(Some("kitty"), has), words(&["kitty"]));
+        assert_eq!(terminal_prefix(Some("foot"), has), words(&["foot", "-e"]));
+        assert_eq!(terminal_prefix(Some("mything"), has), words(&["mything", "-e"]));
+    }
+
+    #[test]
+    fn an_absolute_terminal_path_is_matched_by_its_file_name() {
+        let has = |name: &str| name == "/usr/bin/gnome-terminal";
+        assert_eq!(
+            terminal_prefix(Some("/usr/bin/gnome-terminal"), has),
+            words(&["/usr/bin/gnome-terminal", "--"])
+        );
+        // Not an executable file, so the known list is tried instead.
+        assert_eq!(terminal_prefix(Some("/no/such/kitty"), |n| n == "xterm"), words(&["xterm", "-e"]));
     }
 
     #[test]
