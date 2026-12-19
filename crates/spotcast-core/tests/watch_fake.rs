@@ -215,7 +215,11 @@ fn a_burst_of_events_is_one_scan() {
         ..quick()
     };
     let watcher = h.start_fake(options, &fake);
-    wait_for("start", || fake.is_watched(&h.root));
+    // Placing the watch is followed by one more scan, which must not be counted below.
+    wait_for("start", || {
+        let status = watcher.status();
+        status.watched > 0 && !status.scanning
+    });
     let before = h.scans.load(Ordering::SeqCst);
     for i in 0..300 {
         h.write(&format!("burst/f{i}.txt"), "x");
