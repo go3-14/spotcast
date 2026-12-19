@@ -85,6 +85,18 @@ describe("the launcher's settings, status and first run", () => {
     await waitFor(() => expect(screen.queryByRole("heading", { name: "Choose what to search" })).toBeNull());
   });
 
+  it("gives the search box the focus after Start", async () => {
+    const engine = fakeEngine({ folders: [] });
+    const user = userEvent.setup();
+    await act(async () => {
+      render(<App backend={engine.backend} />);
+    });
+    act(() => engine.show());
+    const start = await screen.findByRole("button", { name: "Start" });
+    await user.click(start);
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("combobox")));
+  });
+
   it("searches while indexing goes on", async () => {
     const engine = fakeEngine({
       folders: [{ id: 1, path: `${HOME}/Documents`, state: "ready", added_at: 0 }],

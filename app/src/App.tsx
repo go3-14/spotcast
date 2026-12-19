@@ -352,6 +352,8 @@ export function App({ backend, onActivate, onSelect }: Props) {
   const leaveWelcome = useCallback(() => {
     setWelcomeHeld(false);
     setWelcomeGone(true);
+    // The button that was pressed is gone; the next thing is to type.
+    input.current?.focus();
     live.refresh();
   }, [live.refresh]);
 
