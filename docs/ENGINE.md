@@ -126,3 +126,5 @@ Photos can be found by a description. The photo model turns a picture into a vec
 ## Messages
 
 One JSON object per line over a local socket that only the current user can open. A lock file ensures one engine at a time. Whoever holds the lock may safely replace a leftover socket. A malformed message gets an error reply and the connection stays open.
+
+`resolve` (file id and path) checks a result before an action such as open or reveal runs on it. The engine answers with the file's id, path, kind and `exists` only if the database has a file with that id stored at exactly that path, inside a chosen folder. Any other pair gets `not_found`: a path outside the chosen folders, a path with `..`, a removed folder, or an id that belongs to another path. Stored paths are compared exactly and no links are followed. `exists` is checked without following links, so a missing file is still answered, and the launcher can say so. Chosen folders are kept apart from files, so they never appear as results and cannot be resolved.
