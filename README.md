@@ -43,6 +43,20 @@ target/release/spotcast search quarterly report
 target/release/spotcast similar ~/Pictures/bus.jpg   # photos that look like this one
 ```
 
+### Settings
+
+```sh
+target/release/spotcast settings                          # show the settings
+target/release/spotcast settings set contents off         # on or off: read the text of files
+target/release/spotcast settings set photos off           # on or off: index photos
+target/release/spotcast settings set battery pause        # slow (the default), pause or normal, on battery
+target/release/spotcast settings exclude ~/Documents/private   # leave a folder out, and remove its files
+target/release/spotcast settings include ~/Documents/private   # index it again
+```
+
+Changes take effect at once. What is already indexed stays searchable while text is switched
+off. `spotcast status` says how long indexing has left once it has measured enough files.
+
 Photos are indexed in the background once their models are downloaded, which takes about
 690 MB: run `target/release/spotcast photos setup` first. Until then, photos are only found by name.
 

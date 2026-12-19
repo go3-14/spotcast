@@ -4,8 +4,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use super::{Queue, Step};
+use super::{POWER_CHECK_EVERY, Queue, Step};
 use crate::error::{Error, Result};
+use crate::user_settings::Battery;
 
 const FIRST_ERROR_WAIT: Duration = Duration::from_secs(1);
 const MAX_ERROR_WAIT: Duration = Duration::from_secs(60);
@@ -136,8 +137,10 @@ fn run_loop(queue: &Queue) {
         match queue.run_once() {
             Ok(Step::Ran { took, .. }) => {
                 error_wait = FIRST_ERROR_WAIT;
-                if queue.power.on_battery() {
+                if queue.power.on_battery() && queue.battery() == Battery::Slow {
+                    let rested = Instant::now();
                     signal.sleep(seen, Some(rest_time(took)), false);
+                    queue.add_rest(rested.elapsed());
                 }
             }
             Ok(Step::Idle { next_due }) => {
@@ -147,7 +150,10 @@ fn run_loop(queue: &Queue) {
             }
             Ok(Step::Paused) => {
                 error_wait = FIRST_ERROR_WAIT;
-                signal.sleep(seen, queue.idle_hooks(), true);
+                // Held by the battery setting: look at the power again soon, because no
+                // wake comes when the power changes.
+                let poll = queue.held_by_battery().then_some(POWER_CHECK_EVERY);
+                signal.sleep(seen, earliest(poll, queue.idle_hooks()), true);
             }
             Err(_) => {
                 signal.sleep(seen, Some(error_wait), true);

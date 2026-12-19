@@ -69,6 +69,27 @@ pub struct RescanArgs {
     pub accept_empty: Option<PathBuf>,
 }
 
+#[derive(Args)]
+pub struct SettingsArgs {
+    #[command(subcommand)]
+    pub command: Option<SettingsCommand>,
+}
+
+#[derive(Subcommand)]
+pub enum SettingsCommand {
+    /// Change one setting: `contents` or `photos` as on or off, `battery` as slow,
+    /// pause or normal.
+    Set {
+        #[arg(value_parser = ["contents", "photos", "battery"])]
+        name: String,
+        value: String,
+    },
+    /// Leave a folder inside a chosen folder out of the index, and remove what is in it.
+    Exclude { path: PathBuf },
+    /// Index a folder that was left out again.
+    Include { path: PathBuf },
+}
+
 #[derive(Subcommand)]
 pub enum ServiceCommand {
     /// Start the engine at login, and now.
@@ -223,6 +244,109 @@ pub fn pause() -> Result<()> {
 pub fn resume() -> Result<()> {
     Client::connect()?.call(Body::Resume)?;
     say(["Indexing has resumed.".to_string()])
+}
+
+pub fn settings(args: SettingsArgs) -> Result<()> {
+    let mut client = Client::connect()?;
+    let home = home();
+    match args.command {
+        None => {
+            let settings = current_settings(&mut client)?;
+            say(render::settings_lines(&settings, home.as_deref()))
+        }
+        Some(SettingsCommand::Set { name, value }) => {
+            let change = change_for(&name, &value)?;
+            let ReplyBody::Settings { settings } = client.call(change)? else {
+                bail!("the engine gave an unexpected answer");
+            };
+            say(render::settings_lines(&settings, home.as_deref()))
+        }
+        Some(SettingsCommand::Exclude { path }) => {
+            let path = absolute(&path)?;
+            let mut list = current_settings(&mut client)?.excluded;
+            if list.iter().any(|e| same_path(e, &path)) {
+                return say([format!(
+                    "{} is already left out.",
+                    render::folder_line_for(&path, home.as_deref())
+                )]);
+            }
+            list.push(path.clone());
+            client.call(Body::ChangeSettings {
+                contents: None,
+                photos: None,
+                battery: None,
+                excluded: Some(list),
+            })?;
+            say([format!(
+                "Left out {}. Its files are removed from the index.",
+                render::folder_line_for(&path, home.as_deref())
+            )])
+        }
+        Some(SettingsCommand::Include { path }) => {
+            let path = absolute(&path)?;
+            let mut list = current_settings(&mut client)?.excluded;
+            let before = list.len();
+            list.retain(|e| !same_path(e, &path));
+            if list.len() == before {
+                return say([format!("{path} was not left out.")]);
+            }
+            client.call(Body::ChangeSettings {
+                contents: None,
+                photos: None,
+                battery: None,
+                excluded: Some(list),
+            })?;
+            say([format!(
+                "Indexing {} again. Its files come back in a moment.",
+                render::folder_line_for(&path, home.as_deref())
+            )])
+        }
+    }
+}
+
+fn current_settings(client: &mut Client) -> Result<spotcast_proto::SettingsInfo> {
+    let ReplyBody::Settings { settings } = client.call(Body::Settings)? else {
+        bail!("the engine gave an unexpected answer");
+    };
+    Ok(settings)
+}
+
+/// The request that sets one named setting. Checks the value here, so that a typo
+/// gets a plain message before anything is sent.
+fn change_for(name: &str, value: &str) -> Result<Body> {
+    let on_off = |value: &str| match value {
+        "on" => Ok(true),
+        "off" => Ok(false),
+        _ => bail!("{name} is on or off, not {value:?}"),
+    };
+    Ok(match name {
+        "contents" => Body::ChangeSettings {
+            contents: Some(on_off(value)?),
+            photos: None,
+            battery: None,
+            excluded: None,
+        },
+        "photos" => Body::ChangeSettings {
+            contents: None,
+            photos: Some(on_off(value)?),
+            battery: None,
+            excluded: None,
+        },
+        _ => match value {
+            "slow" | "pause" | "normal" => Body::ChangeSettings {
+                contents: None,
+                photos: None,
+                battery: Some(value.to_string()),
+                excluded: None,
+            },
+            _ => bail!("battery is slow, pause or normal, not {value:?}"),
+        },
+    })
+}
+
+/// Two paths name the same folder when their components are the same.
+fn same_path(a: &str, b: &str) -> bool {
+    Path::new(a).components().eq(Path::new(b).components())
 }
 
 pub fn failures() -> Result<()> {

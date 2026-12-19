@@ -11,8 +11,8 @@ mod request;
 pub use preview::{DEFAULT_PREVIEW_PX, MAX_PREVIEW_PX, MIN_PREVIEW_PX, Preview, PreviewContent};
 
 pub use reply::{
-    AppItem, FailureInfo, FileRef, FolderInfo, Part, PhotoStatus, Reason, Reply, ReplyBody,
-    ResultItem, StatusInfo, error_code,
+    AppItem, FailureInfo, FileRef, FolderInfo, KindProgress, Part, PhotoStatus, ProgressInfo,
+    Reason, Reply, ReplyBody, ResultItem, SettingsInfo, StatusInfo, error_code,
 };
 pub use request::{Body, Request, RequestError, parse_request};
 
