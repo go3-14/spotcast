@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { EngineError, type CommonFolder, type EngineApi, type Failure, type Folder } from "../engine";
 import { expandPath, folderStateWords } from "../folders";
 import { SettingsStore } from "../settingsStore";
@@ -23,6 +23,13 @@ interface Props {
   home: string | null;
   live: Live;
   onClose: () => void;
+}
+
+/** Enter in a field does what its Add button does. */
+function enterAdds(event: KeyboardEvent<HTMLInputElement>, add: () => void) {
+  if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+  event.preventDefault();
+  add();
 }
 
 /** Errors next to the field they belong to. */
@@ -70,7 +77,7 @@ function Switch({
  */
 export function Settings({ api, home, live, onClose }: Props) {
   const heading = useRef<HTMLHeadingElement>(null);
-  const store = useMemo(() => new SettingsStore(api), [api]);
+  const store = useMemo(() => new SettingsStore(api, live.refresh), [api, live.refresh]);
   const view = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const s = view.settings;
 
@@ -117,6 +124,7 @@ export function Settings({ api, home, live, onClose }: Props) {
   };
 
   const addTyped = () => {
+    if (typedFolder.trim() === "") return;
     const expanded = expandPath(typedFolder, home);
     if ("error" in expanded) {
       setFolderError(expanded.error);
@@ -144,6 +152,7 @@ export function Settings({ api, home, live, onClose }: Props) {
   const [typedExcluded, setTypedExcluded] = useState("");
   const [excludedFormError, setExcludedFormError] = useState<string>();
   const addExcluded = () => {
+    if (typedExcluded.trim() === "") return;
     const expanded = expandPath(typedExcluded, home);
     if ("error" in expanded) {
       setExcludedFormError(expanded.error);
@@ -160,6 +169,8 @@ export function Settings({ api, home, live, onClose }: Props) {
   const [failures, setFailures] = useState<Failure[] | null>(null);
   const [failureError, setFailureError] = useState<string>();
   const [copied, setCopied] = useState(false);
+  const [copyNote, setCopyNote] = useState<string>();
+  const commandRef = useRef<HTMLElement>(null);
   const st = live.status;
 
   const togglePause = async () => {
@@ -197,10 +208,31 @@ export function Settings({ api, home, live, onClose }: Props) {
     }
   };
 
+  // "Copied" only after the clipboard said so. Otherwise the command is selected for Ctrl+C.
+  const selectCommand = () => {
+    setCopied(false);
+    const el = commandRef.current;
+    if (el) {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+    }
+    setCopyNote("Copying did not work here. The command is selected: press Ctrl+C to copy it.");
+  };
   const copyCommand = () => {
-    void navigator.clipboard?.writeText("spotcast photos setup").then(
-      () => setCopied(true),
-      () => setCopied(false),
+    const clipboard = typeof navigator !== "undefined" ? navigator.clipboard : undefined;
+    if (!clipboard) {
+      selectCommand();
+      return;
+    }
+    clipboard.writeText("spotcast photos setup").then(
+      () => {
+        setCopyNote(undefined);
+        setCopied(true);
+      },
+      () => selectCommand(),
     );
   };
 
@@ -260,6 +292,7 @@ export function Settings({ api, home, live, onClose }: Props) {
             spellCheck={false}
             autoComplete="off"
             onChange={(e) => setTypedFolder(e.target.value)}
+            onKeyDown={(e) => enterAdds(e, addTyped)}
           />
           <button
             type="button"
@@ -306,11 +339,16 @@ export function Settings({ api, home, live, onClose }: Props) {
           <div className="model-note">
             <p>
               Photos by description need a one-time download of about 690 MB. Run{" "}
-              <code>spotcast photos setup</code> in a terminal.
+              <code ref={commandRef}>spotcast photos setup</code> in a terminal.
             </p>
             <button type="button" onClick={copyCommand}>
               {copied ? "Copied" : "Copy command"}
             </button>
+            {copyNote && (
+              <p className="copy-note" role="status">
+                {copyNote}
+              </p>
+            )}
           </div>
         )}
       </fieldset>
@@ -348,6 +386,7 @@ export function Settings({ api, home, live, onClose }: Props) {
             spellCheck={false}
             autoComplete="off"
             onChange={(e) => setTypedExcluded(e.target.value)}
+            onKeyDown={(e) => enterAdds(e, addExcluded)}
           />
           <button
             type="button"

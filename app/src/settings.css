@@ -102,8 +102,11 @@
   font-size: 16px;
 }
 
-.settings h3 {
+/* Section headings and legends look the same, and every section has the same rule above it. */
+.settings h3,
+.settings legend {
   margin: 0 0 6px;
+  padding: 0;
   font-size: 13px;
   font-weight: 600;
   color: var(--text);
@@ -131,12 +134,6 @@
   border: 0;
 }
 
-.settings-group legend {
-  padding: 0;
-  margin-bottom: 6px;
-  font-size: 13px;
-  font-weight: 600;
-}
 
 .plain-list {
   list-style: none;
@@ -374,4 +371,19 @@
 
 .privacy {
   margin: 12px 0 0;
+}
+
+.copy-note {
+  flex: 1 0 100%;
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.welcome-refused {
+  margin-top: 10px;
+}
+
+.welcome-refused .folder-row {
+  align-items: baseline;
 }

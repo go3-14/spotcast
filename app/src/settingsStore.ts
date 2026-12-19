@@ -30,7 +30,11 @@ export class SettingsStore {
   private view: SettingsView = { settings: null, saving: false, errors: {} };
   private listeners = new Set<() => void>();
 
-  constructor(private readonly api: EngineApi) {}
+  /** Called after each change the engine confirmed, so that the status can be asked again. */
+  constructor(
+    private readonly api: EngineApi,
+    private readonly onSaved?: () => void,
+  ) {}
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -100,6 +104,7 @@ export class SettingsStore {
       this.committed = next;
       // Fields changed again while this was on its way stay as the user left them.
       this.intended = { ...next, ...this.pick(this.intended, this.dirty) };
+      this.onSaved?.();
     } catch (error) {
       const message = messageOf(error);
       for (const field of fields) {

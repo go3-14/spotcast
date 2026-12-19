@@ -32,6 +32,47 @@ describe("Settings", () => {
     expect(screen.getByText(/spotcast service install/)).toBeTruthy();
   });
 
+  it("Enter in the folder field adds the folder, as its Add button does", async () => {
+    const engine = fakeEngine({ folders: [folder(1, `${HOME}/Documents`)] });
+    const user = userEvent.setup();
+    await open(engine);
+    await user.type(screen.getByLabelText("Folder to search"), "~/Projects{Enter}");
+    await waitFor(() => expect(engine.state.folders.map((f) => f.path)).toContain(`${HOME}/Projects`));
+  });
+
+  it("Enter in the excluded field adds the excluded folder", async () => {
+    const engine = fakeEngine({ folders: [folder(1, `${HOME}/Documents`)] });
+    const user = userEvent.setup();
+    await open(engine);
+    await user.type(screen.getByLabelText("Folder to leave out"), "~/Documents/cache{Enter}");
+    await waitFor(() => expect(engine.state.settings.excluded).toEqual([`${HOME}/Documents/cache`]));
+  });
+
+  it("asks the live status to refresh once a change is confirmed", async () => {
+    const engine = fakeEngine({ folders: [folder(1, `${HOME}/Documents`)], settings: { contents: true } });
+    const user = userEvent.setup();
+    const { refresh } = await open(engine);
+    await user.click(screen.getByRole("switch", { name: "Text inside files" }));
+    await waitFor(() => expect(engine.state.settings.contents).toBe(false));
+    await waitFor(() => expect(refresh).toHaveBeenCalled());
+  });
+
+  it("does not say Copied when the copy fails; it selects the command instead", async () => {
+    const engine = fakeEngine({ folders: [folder(1, `${HOME}/Documents`)] });
+    const user = userEvent.setup();
+    await open(engine, makeStatus({ folders: 1, photos: { indexed: 0, waiting: 0, model: "missing" } }));
+    // No clipboard at all in this window.
+    Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
+    try {
+      await user.click(screen.getByRole("button", { name: "Copy command" }));
+      expect(screen.queryByText("Copied")).toBeNull();
+      expect(screen.getByRole("status").textContent).toMatch(/selected/);
+      expect(window.getSelection()?.toString()).toBe("spotcast photos setup");
+    } finally {
+      Reflect.deleteProperty(navigator, "clipboard");
+    }
+  });
+
   it("lists folders with their state in plain words, and asks once before removing", async () => {
     const engine = fakeEngine({
       folders: [folder(1, `${HOME}/Documents`), folder(2, "/mnt/usb", "unavailable"), folder(3, "/data/x", "emptied")],

@@ -162,7 +162,13 @@ engine's sentence is shown under that control. An engine that is not running is 
 search box is empty, the welcome replaces the results: "Choose what to search", the suggested
 folders as checkboxes (Documents, Pictures, Downloads and Desktop ticked when they exist; Home not
 ticked), a path field, "Start", and "Everything stays on this computer. Files are only read, never
-changed." Nothing is indexed before Start, which adds each ticked folder in turn. Typing in the
+changed." Nothing is indexed before Start, which adds each ticked folder in turn and tries all of
+them even after a refusal. If all succeed the welcome goes. If some are refused, it stays: each
+refused path is listed with the engine's words, the added folders are unticked and locked (a second
+Start sends only the refused ones), and "Continue to search" leaves the welcome. While Start runs
+the welcome is kept on screen, so a poll cannot remove it midway. Result keys (arrows, Enter, Ctrl+N
+and the like) act only when the search box or nothing focusable has the focus, and never while the
+welcome is shown; Enter in a settings or welcome field does what its Add button does. Typing in the
 search box shows normal results at once, and apps can be searched meanwhile. Ticking Home greys
 the other folders out with the reason, because the engine refuses folders inside a folder already
 chosen, and Start then adds only Home.

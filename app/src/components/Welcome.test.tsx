@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { EngineApi } from "../engine";
@@ -7,13 +7,13 @@ import { Welcome } from "./Welcome";
 
 afterEach(cleanup);
 
-async function show(engine: ReturnType<typeof fakeEngine>, onStarted = vi.fn()) {
+async function show(engine: ReturnType<typeof fakeEngine>, onLeave = vi.fn(), onStarting = vi.fn()) {
   const api = new EngineApi(engine.backend);
   await act(async () => {
-    render(<Welcome api={api} home={HOME} onStarted={onStarted} />);
+    render(<Welcome api={api} home={HOME} onStarting={onStarting} onLeave={onLeave} />);
   });
   await screen.findByRole("checkbox", { name: /Documents/ });
-  return { onStarted };
+  return { onLeave };
 }
 
 const box = (name: RegExp) => screen.getByRole("checkbox", { name });
@@ -33,10 +33,10 @@ describe("Welcome", () => {
   it("starts by adding the ticked folders, and nothing before", async () => {
     const engine = fakeEngine();
     const user = userEvent.setup();
-    const { onStarted } = await show(engine);
+    const { onLeave } = await show(engine);
     expect(engine.calls.some((c) => c.type === "add_folder")).toBe(false);
     await user.click(screen.getByRole("button", { name: "Start" }));
-    await waitFor(() => expect(onStarted).toHaveBeenCalled());
+    await waitFor(() => expect(onLeave).toHaveBeenCalled());
     expect(engine.state.folders.map((f) => f.path)).toEqual([
       `${HOME}/Documents`,
       `${HOME}/Pictures`,
@@ -78,13 +78,53 @@ describe("Welcome", () => {
     expect(box(new RegExp(`${HOME}/Projects`))).toHaveProperty("checked", true);
   });
 
-  it("shows the engine's words when it refuses, and stays usable", async () => {
+  it("Enter in the path field adds the path, as its Add button does", async () => {
+    const engine = fakeEngine();
+    const user = userEvent.setup();
+    await show(engine);
+    await user.type(screen.getByLabelText("Another folder"), "~/Projects{Enter}");
+    expect(box(new RegExp(`${HOME}/Projects`))).toHaveProperty("checked", true);
+  });
+
+  it("stays while a folder is refused, tries every folder, lists the refusal and locks the added ones", async () => {
     const engine = fakeEngine();
     engine.refuseNext("add_folder", "That folder is inside a folder you chose already.");
     const user = userEvent.setup();
-    await show(engine);
+    const { onLeave } = await show(engine);
     await user.click(screen.getByRole("button", { name: "Start" }));
-    expect(await screen.findByText("That folder is inside a folder you chose already.")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Start" })).toHaveProperty("disabled", false);
+    const alert = await screen.findByRole("alert");
+    expect(within(alert).getByText(`${HOME}/Documents`)).toBeTruthy();
+    expect(within(alert).getByText("That folder is inside a folder you chose already.")).toBeTruthy();
+    // The other three were tried and added; they are unticked and locked.
+    expect(engine.state.folders.map((f) => f.path)).toEqual([
+      `${HOME}/Pictures`,
+      `${HOME}/Downloads`,
+      `${HOME}/Desktop`,
+    ]);
+    expect(box(/Pictures/)).toHaveProperty("disabled", true);
+    expect(box(/Pictures/)).toHaveProperty("checked", false);
+    expect(onLeave).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Continue to search" })).toBeTruthy();
+
+    // A second Start sends only the refused folder again.
+    await user.click(screen.getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(onLeave).toHaveBeenCalled());
+    expect(engine.calls.filter((c) => c.type === "add_folder").map((c) => c.path)).toEqual([
+      `${HOME}/Documents`,
+      `${HOME}/Pictures`,
+      `${HOME}/Downloads`,
+      `${HOME}/Desktop`,
+      `${HOME}/Documents`,
+    ]);
+  });
+
+  it("Continue to search leaves the welcome even though some folders failed", async () => {
+    const engine = fakeEngine();
+    engine.refuseNext("add_folder", "No.");
+    const user = userEvent.setup();
+    const { onLeave } = await show(engine);
+    await user.click(screen.getByRole("button", { name: "Start" }));
+    await user.click(await screen.findByRole("button", { name: "Continue to search" }));
+    expect(onLeave).toHaveBeenCalled();
   });
 });

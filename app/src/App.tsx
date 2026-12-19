@@ -34,6 +34,8 @@ const PAGE_ROWS = 8;
 const STALE_MS = 80;
 /** After this long without the model's answer, say that photos are being looked at. */
 const SLOW_MS = 300;
+/** Controls that keep their own keys when they have the focus. */
+const FOCUSABLE = "button, input, select, textarea, a[href], [tabindex], [contenteditable]";
 /** Quiet time before the number of results is announced. */
 const ANNOUNCE_MS = 500;
 
@@ -48,7 +50,11 @@ export function App({ backend, onActivate, onSelect }: Props) {
   // Whether the window is shown, as far as the page knows: it gets no event when the program hides it.
   const [visible, setVisible] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  // The welcome: held from Start until it is left, and gone once the user has left it this show.
+  const [welcomeHeld, setWelcomeHeld] = useState(false);
+  const [welcomeGone, setWelcomeGone] = useState(false);
   const settingsRef = useRef(false);
+  const welcomeRef = useRef(false);
   settingsRef.current = settingsOpen;
   const returnFocus = useRef(false);
   const api = useMemo(() => new EngineApi(backend), [backend]);
@@ -76,8 +82,15 @@ export function App({ backend, onActivate, onSelect }: Props) {
     void backend
       .onShown(() => {
         setVisible(true);
-        input.current?.focus();
-        input.current?.select();
+        setWelcomeGone(false);
+        // Settings cannot keep the focus while hidden: close them, and the input takes it after.
+        if (settingsRef.current) {
+          returnFocus.current = true;
+          setSettingsOpen(false);
+        } else {
+          input.current?.focus();
+          input.current?.select();
+        }
         // Files may have changed while the launcher was hidden.
         search(input.current?.value ?? "");
         // The frame after the next one is the first that holds the window as shown.
@@ -175,10 +188,10 @@ export function App({ backend, onActivate, onSelect }: Props) {
     });
   }, [backend, state.pending, state.generation]);
 
-  // The seam for what comes next: opening an item.
+  // The seam for what comes next: opening an item. Never while the welcome is on screen.
   useEffect(() => {
     if (!state.toActivate) return;
-    onActivate?.(state.toActivate);
+    if (!welcomeRef.current) onActivate?.(state.toActivate);
     dispatch({ type: "activated" });
   }, [state.toActivate, onActivate]);
 
@@ -223,6 +236,13 @@ export function App({ backend, onActivate, onSelect }: Props) {
       if (settingsRef.current) return;
       const plain = !event.ctrlKey && !event.altKey && !event.metaKey;
       const ctrl = event.ctrlKey && !event.altKey && !event.metaKey;
+      // Result keys act only where the search box has the focus (or nothing does). Other controls
+      // keep their own keys: Enter presses a button, arrows move in a list.
+      // A focused control keeps its own keys. The search box, and nothing focusable, get these.
+      const target = event.target;
+      const onControl =
+        target instanceof Element && target !== input.current && target.closest(FOCUSABLE) !== null;
+      const resultKeys = !onControl && !welcomeRef.current;
       const move = (motion: Motion) => {
         event.preventDefault();
         dispatch({ type: "move", motion, page: PAGE_ROWS });
@@ -232,6 +252,14 @@ export function App({ backend, onActivate, onSelect }: Props) {
         dispatch({ type: "view", view });
       };
       const key = event.key;
+      // The view keys work wherever the focus is.
+      if (ctrl && key >= "1" && key <= "4") return show(VIEWS[Number(key) - 1] ?? "all");
+      if (ctrl && key === "Tab") {
+        const at = VIEWS.indexOf(s.view);
+        const step = event.shiftKey ? -1 : 1;
+        return show(VIEWS[(at + step + VIEWS.length) % VIEWS.length] ?? "all");
+      }
+      if (!resultKeys) return;
       if (plain && key === "ArrowDown") return move("down");
       if (plain && key === "ArrowUp") return move("up");
       if (plain && key === "PageDown") return move("pageDown");
@@ -251,12 +279,6 @@ export function App({ backend, onActivate, onSelect }: Props) {
         dispatch({ type: "enter" });
         return;
       }
-      if (ctrl && key >= "1" && key <= "4") return show(VIEWS[Number(key) - 1] ?? "all");
-      if (ctrl && key === "Tab") {
-        const at = VIEWS.indexOf(s.view);
-        const step = event.shiftKey ? -1 : 1;
-        return show(VIEWS[(at + step + VIEWS.length) % VIEWS.length] ?? "all");
-      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -268,10 +290,17 @@ export function App({ backend, onActivate, onSelect }: Props) {
     dispatch({ type: "enter" });
   }, []);
   const onView = useCallback((view: View) => dispatch({ type: "view", view }), []);
+  const leaveWelcome = useCallback(() => {
+    setWelcomeHeld(false);
+    setWelcomeGone(true);
+    live.refresh();
+  }, [live.refresh]);
 
   const rows = visibleItems(state).length;
   // First run: the engine is up, has no folders, and the search box is empty.
-  const welcome = engineUp && live.status !== null && live.status.folders === 0 && state.query.trim() === "";
+  const welcome =
+    welcomeHeld || (!welcomeGone && engineUp && live.status !== null && live.status.folders === 0 && state.query.trim() === "");
+  welcomeRef.current = welcome;
   return (
     <main className="panel">
       <div hidden={settingsOpen}>
@@ -279,14 +308,14 @@ export function App({ backend, onActivate, onSelect }: Props) {
           inputRef={input}
           onQuery={search}
           onComposing={(c) => (composing.current = c)}
-          activeId={selectedKey ? optionId(selectedKey) : undefined}
-          expanded={engineUp && rows > 0}
+          activeId={selectedKey && !welcome ? optionId(selectedKey) : undefined}
+          expanded={engineUp && rows > 0 && !welcome}
         />
       </div>
       {settingsOpen ? (
         <Settings api={api} home={home} live={live} onClose={closeSettings} />
       ) : welcome ? (
-        <Welcome api={api} home={home} onStarted={live.refresh} />
+        <Welcome api={api} home={home} onStarting={() => setWelcomeHeld(true)} onLeave={leaveWelcome} />
       ) : (
         <>
           <Tabs view={state.view} counts={counts(state.sections)} onView={onView} />
