@@ -43,11 +43,22 @@
   padding: 0 12px;
   line-height: 26px;
   font-size: 12px;
-  color: var(--accent);
+  color: var(--error);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   border-top: 1px solid var(--border);
+}
+
+/* Errors use their own colour, so they do not look like a link or a selection. */
+.panel {
+  --error: #a4141f;
+}
+
+@media (prefers-color-scheme: dark) {
+  .panel {
+    --error: #ff8f8f;
+  }
 }
 
 /* The footer keeps its keys on one line, however narrow the window is. */
