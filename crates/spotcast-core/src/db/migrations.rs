@@ -3,7 +3,10 @@ use rusqlite::{Connection, TransactionBehavior};
 use crate::error::{Error, Result};
 
 /// The SQL of each schema version. Entry `n` brings the database to version `n + 1`.
-pub(crate) const MIGRATIONS: &[&str] = &[include_str!("migrations/0001_initial.sql")];
+pub(crate) const MIGRATIONS: &[&str] = &[
+    include_str!("migrations/0001_initial.sql"),
+    include_str!("migrations/0002_photo_vectors.sql"),
+];
 
 /// Applies every migration after the one the database is at. Each runs in its own
 /// IMMEDIATE transaction, which also sets `user_version`. The version is read again

@@ -7,11 +7,13 @@ pub mod folders;
 pub mod jobs;
 pub mod keywords;
 pub mod names;
+pub mod photos;
 pub mod policy;
 pub mod queue;
 pub mod scan;
 pub mod settings;
 pub mod text;
+pub mod vectors;
 pub mod watch;
 
 pub use db::Database;

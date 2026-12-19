@@ -30,8 +30,10 @@ One file, `spotcast.db`, in the Spotcast data folder.
 | `sections` | Text taken from a file: a block of lines, a page or a slide |
 | `sections_fts` | Keyword index over `sections`, kept in step by triggers |
 | `passages` | Parts of a section sized for the text model, as byte ranges |
-| `images` | Width, height and orientation of a photo |
-| `image_vectors`, `passage_vectors` | One vector per item and model |
+| `images` | Width and height of a photo, as shown (after rotation) |
+| `thumbnails` | A small JPEG for each photo |
+| `image_vectors` | One vector per photo and model. `seq` goes up on every write |
+| `passage_vectors` | One vector per passage and model |
 | `jobs` | Work that is waiting, running or has failed |
 | `usage` | What the user opened, how often and when |
 
@@ -72,6 +74,33 @@ A partial scan uses the same walk, limited to the folders that changed, so both 
 - Finishing saves the results and deletes the job in one transaction, only if the generation is unchanged. Otherwise the file changed during the work, so the results are dropped and the newer job runs.
 - A temporary error is retried after 10 seconds, 1 minute, then 10 minutes. A permanent error, or a fourth failure, marks the job failed. It is tried again when the file changes.
 - Pausing survives a restart. On battery, the worker rests for three times as long as it works.
+
+## Photos
+
+Photos can be found by a description. The photo model turns a picture into a vector, the text model turns a query into one, and the closest vectors win. Both are halves of SigLIP2 (decision 10).
+
+**Models.** The engine never downloads anything. If the model files are missing, photos are still listed by name, their jobs wait without counting as work that is left, and `status` says how to get the files: `spotcast photos setup`.
+
+**Which files.** JPEG, PNG, WebP, GIF (first frame) and BMP, chosen by extension and only if the contents may be read. Other picture formats are found by name only. A picture whose longer side is under 128 pixels is most likely an icon. Its size is stored, but it gets no vector or thumbnail.
+
+**Photo jobs**
+
+- They have a lower priority than text jobs, so text is searchable first.
+- The file is hashed first. If the hash is unchanged and this model's vector exists, nothing else happens, so a photo that was only touched is never processed again.
+- Otherwise it is decoded with its EXIF rotation applied. The size, a thumbnail (JPEG, longer side at most 256 pixels) and the vector are saved in one transaction.
+- If the photo can no longer be decoded, its old data is removed and the job is marked failed.
+- The model runs on a quarter of the CPU threads, at most 4, so the computer stays usable. It is loaded for the first photo and unloaded after a minute without one.
+- When the engine starts, photos that have no vector for the current model are queued. This covers databases from older versions and a change of model.
+
+**Vectors.** Stored as 8-bit integers with one scale per vector. `image_vectors.seq` only ever goes up, and a changed photo gets a new one. Thumbnails are in the database too, so removing a file removes every trace of it.
+
+**Searching photos**
+
+- Vectors are kept in memory and compared with the query directly. Before each search, rows with a higher `seq` than the last one seen are read.
+- Every hit is checked against the database, by file and `seq`, before it is shown. A photo that was deleted or replaced is dropped and the next best one takes its place.
+- Photos below a minimum score are left out, so a search with no good match shows none.
+- Photos are a list of their own in the results, beside names and contents. The scores cannot be compared, and a common word would otherwise push every photo out of the list.
+- The text model is loaded by the first search, or by a `warm_up` message when the launcher opens, and unloaded after 10 minutes without a search. Names and contents never wait for it.
 
 ## Searching
 

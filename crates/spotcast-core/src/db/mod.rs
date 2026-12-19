@@ -199,6 +199,44 @@ mod tests {
     }
 
     #[test]
+    fn version_one_database_upgrades_and_keeps_its_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("spotcast.db");
+        {
+            let mut conn = Connection::open(&path).unwrap();
+            migrations::migrate(&mut conn, &MIGRATIONS[..1]).unwrap();
+            conn.execute_batch(
+                "INSERT INTO folders (path, added_at) VALUES ('folder', 0); \
+                 INSERT INTO files (folder_id, path, name, kind, size, mtime_ns) \
+                   VALUES (1, 'a.txt', 'a.txt', 'text', 1, 1); \
+                 INSERT INTO sections (file_id, ord, text) VALUES (1, 0, 'hello'); \
+                 INSERT INTO jobs (file_id, kind) VALUES (1, 'text');",
+            )
+            .unwrap();
+        }
+        let db = Database::open(&path).unwrap();
+        let conn = db.reader().unwrap();
+        assert_eq!(user_version(&conn), MIGRATIONS.len() as i64);
+        for table in ["folders", "files", "sections", "jobs"] {
+            let n: i64 = conn
+                .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(n, 1, "{table}");
+        }
+        // The new vector table has a seq column, and the thumbnail table exists.
+        conn.query_row("SELECT seq, scale FROM image_vectors", [], |_| Ok(()))
+            .or_else(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => Ok(()),
+                other => Err(other),
+            })
+            .unwrap();
+        let thumbs: i64 = conn
+            .query_row("SELECT count(*) FROM thumbnails", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(thumbs, 0);
+    }
+
+    #[test]
     fn newer_database_is_refused_untouched() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("spotcast.db");
