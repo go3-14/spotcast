@@ -7,16 +7,19 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::Connection;
+use spotcast_core::apps::AppIndex;
 use spotcast_core::filters::{self, Filters, Prepared};
 use spotcast_core::keywords;
-use spotcast_core::names::NameIndex;
+use spotcast_core::names::{NameHit, NameIndex};
+use spotcast_core::usage::Usage;
 use spotcast_core::{Error, Result};
-use spotcast_proto::{Part, Reason, ResultItem};
+use spotcast_proto::{AppItem, Part, Reason, ResultItem};
 
-use crate::merge::{Merged, merge, to_item};
+use crate::merge::{Merged, merge, parts, to_item};
 use crate::photo_index::{PhotoHit, PhotoIndex};
 use crate::photo_query::is_description;
 use crate::query_model::{QueryModel, QueryModelError};
+use crate::ranking::Maps;
 
 /// Photos with a lower score are left out, so a search with no good match shows none.
 /// Chosen from the scores of SigLIP2 on 1,000 public photos (decision 12 in
@@ -26,6 +29,8 @@ use crate::query_model::{QueryModel, QueryModelError};
 pub(crate) const MIN_PHOTO_SCORE: f32 = 0.09;
 /// The most photos in one reply.
 pub(crate) const MAX_PHOTOS: usize = 24;
+/// The most applications in one search.
+pub(crate) const MAX_APPS: usize = 8;
 /// How often photos are searched again after an interrupt that was not meant for them.
 const PHOTO_ATTEMPTS: usize = 3;
 /// How often the dates of a filter are looked up again after such an interrupt.
@@ -43,6 +48,28 @@ pub(crate) struct PhotoSearch<'a> {
 pub(crate) struct Found {
     pub items: Vec<ResultItem>,
     pub photos: Vec<ResultItem>,
+    pub apps: Vec<AppItem>,
+}
+
+/// What ranks the results besides the query: the applications to offer, if the search
+/// asked for them, and what the user has opened.
+pub(crate) struct Ranking<'a> {
+    pub apps: Option<&'a AppIndex>,
+    pub usage: Option<&'a Maps>,
+    /// Unix seconds, for scores that decay.
+    pub now: i64,
+}
+
+impl Ranking<'_> {
+    /// No applications and no usage. Searches that do not rank by usage use it.
+    #[cfg(test)]
+    pub(crate) const fn none() -> Ranking<'static> {
+        Ranking {
+            apps: None,
+            usage: None,
+            now: 0,
+        }
+    }
 }
 
 /// How often a search that was interrupted by mistake is started again.
@@ -68,8 +95,9 @@ pub(crate) fn run(
     limit: usize,
     home: Option<&Path>,
     photos: Option<&PhotoSearch<'_>>,
+    ranking: &Ranking<'_>,
     cancelled: &(dyn Fn() -> bool + Sync),
-    partial: &mut dyn FnMut(Vec<ResultItem>),
+    partial: &mut dyn FnMut(Vec<ResultItem>, Vec<AppItem>),
 ) -> Result<Outcome> {
     let parsed = filters::parse(query);
     // An interrupt meant for an older search can land here too.
@@ -93,6 +121,7 @@ pub(crate) fn run(
         limit,
         filter.as_ref(),
         photos,
+        ranking,
         cancelled,
         partial,
         &|| keywords::search(conn, text, limit, filter.as_ref()),
@@ -111,7 +140,7 @@ fn prepare_filter(
     Ok(Some(filters.prepare(conn, home, now_seconds())?))
 }
 
-fn now_seconds() -> i64 {
+pub(crate) fn now_seconds() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()
@@ -148,6 +177,7 @@ fn filter_only(
     Ok(Outcome::Done(Found {
         items,
         photos: Vec::new(),
+        apps: Vec::new(),
     }))
 }
 
@@ -161,17 +191,29 @@ fn run_with(
     limit: usize,
     filter: Option<&Prepared>,
     photos: Option<&PhotoSearch<'_>>,
+    ranking: &Ranking<'_>,
     cancelled: &(dyn Fn() -> bool + Sync),
-    partial: &mut dyn FnMut(Vec<ResultItem>),
+    partial: &mut dyn FnMut(Vec<ResultItem>, Vec<AppItem>),
     keyword_search: KeywordSearch<'_>,
 ) -> Result<Outcome> {
     // Quotes mean "this exact text" for keywords. Names are matched without them.
     let name_query = query.replace('"', "");
-    let name_hits = names.search(&name_query, limit, filter, cancelled);
+    // Applications are offered only when no filter is in the query.
+    let apps = match (ranking.apps, filter) {
+        (Some(index), None) => app_items(index, &name_query, ranking),
+        _ => Vec::new(),
+    };
+    let mut name_hits = names.search(&name_query, limit, filter, cancelled);
+    if let Some(usage) = ranking.usage {
+        reorder_by_usage(&mut name_hits, &usage.files, ranking.now);
+    }
     if cancelled() {
         return Ok(Outcome::Cancelled);
     }
-    partial(items(merge(name_hits.clone(), Vec::new(), limit)));
+    partial(
+        items(merge(name_hits.clone(), Vec::new(), limit)),
+        apps.clone(),
+    );
     let mut restarts = 0;
     let keyword_hits = loop {
         match keyword_search() {
@@ -194,16 +236,58 @@ fn run_with(
         return Ok(Outcome::Done(Found {
             items,
             photos: Vec::new(),
+            apps,
         }));
     };
     // Names and contents are shown now. Photos come when the model has answered.
-    partial(items.clone());
+    partial(items.clone(), apps.clone());
     let only = filter.map(|f| names.ids_matching(f));
     let Some(photos) = search_photos(photos, conn, query, limit, only.as_ref(), filter, cancelled)
     else {
         return Ok(Outcome::Cancelled);
     };
-    Ok(Outcome::Done(Found { items, photos }))
+    Ok(Outcome::Done(Found {
+        items,
+        photos,
+        apps,
+    }))
+}
+
+/// The applications for a query, best first, with their name highlights.
+fn app_items(index: &AppIndex, query: &str, ranking: &Ranking<'_>) -> Vec<AppItem> {
+    let usage = ranking.usage.map(|m| &m.apps);
+    let empty = std::collections::HashMap::new();
+    index
+        .search(query, usage.unwrap_or(&empty), ranking.now, MAX_APPS)
+        .into_iter()
+        .map(|hit| AppItem {
+            name_parts: parts(&hit.name, &hit.matched),
+            id: hit.id,
+            name: hit.name,
+            comment: hit.comment,
+            icon: hit.icon,
+        })
+        .collect()
+}
+
+/// Moves hits of the same tier so that the most opened come first. Hits of different
+/// tiers keep their places, and so do hits with equal scores (the sort is stable).
+fn reorder_by_usage(
+    hits: &mut [NameHit],
+    usage: &std::collections::HashMap<String, Usage>,
+    now: i64,
+) {
+    if usage.is_empty() {
+        return;
+    }
+    let score = |hit: &NameHit| usage.get(&hit.path).map_or(0.0, |u| u.score_at(now));
+    let mut start = 0;
+    while start < hits.len() {
+        let tier = hits[start].tier;
+        let len = hits[start..].iter().take_while(|h| h.tier == tier).count();
+        hits[start..start + len].sort_by(|a, b| score(b).total_cmp(&score(a)));
+        start += len;
+    }
 }
 
 /// True if photos are worth looking at: the text may be a description, the model's files
@@ -368,8 +452,9 @@ pub(crate) mod tests {
             limit,
             None,
             None,
+            &Ranking::none(),
             &|| false,
-            &mut |_| {
+            &mut |_, _| {
                 partials += 1;
             },
         )
@@ -427,8 +512,9 @@ pub(crate) mod tests {
             5,
             None,
             None,
+            &Ranking::none(),
             &|| true,
-            &mut |_| partials += 1,
+            &mut |_, _| partials += 1,
         )
         .unwrap();
         assert!(matches!(outcome, Outcome::Cancelled));
@@ -447,8 +533,9 @@ pub(crate) mod tests {
             5,
             None,
             None,
+            &Ranking::none(),
             &|| false,
-            &mut |_| {},
+            &mut |_, _| {},
             &|| {
                 calls.set(calls.get() + 1);
                 if calls.get() < 3 {
@@ -477,8 +564,9 @@ pub(crate) mod tests {
             5,
             None,
             None,
+            &Ranking::none(),
             &|| false,
-            &mut |_| {},
+            &mut |_, _| {},
             &|| Err(Error::Cancelled),
         );
         assert!(matches!(result, Err(Error::Invalid(_))));
@@ -496,8 +584,9 @@ pub(crate) mod tests {
             5,
             None,
             None,
+            &Ranking::none(),
             &|| replaced.load(Ordering::SeqCst),
-            &mut |_| replaced.store(true, Ordering::SeqCst),
+            &mut |_, _| replaced.store(true, Ordering::SeqCst),
             &|| Err(Error::Cancelled),
         )
         .unwrap();
@@ -637,8 +726,9 @@ pub(crate) mod tests {
                 limit,
                 None,
                 Some(&photo_search),
+                &Ranking::none(),
                 cancelled,
-                &mut |items| partial_sizes.push(items.len()),
+                &mut |items, _| partial_sizes.push(items.len()),
             )
             .unwrap();
             (outcome, partial_sizes)
@@ -751,5 +841,50 @@ pub(crate) mod tests {
         assert_eq!(partials.len(), 2);
         assert!(started.elapsed() < Duration::from_secs(5));
         f.text.set_open(true);
+    }
+    #[test]
+    fn usage_reorders_only_within_a_tier() {
+        use spotcast_core::files::FileKind;
+        use spotcast_core::names::{NameHit, NameTier};
+        use spotcast_core::usage::Usage;
+        let hit = |path: &str, tier: NameTier| NameHit {
+            id: 0,
+            path: path.to_string(),
+            name: path.to_string(),
+            kind: FileKind::Text,
+            mtime_ns: 0,
+            tier,
+            score: 0,
+            matched: Vec::new(),
+        };
+        let mut hits = vec![
+            hit("/d/prefix-a", NameTier::Prefix),
+            hit("/d/prefix-b", NameTier::Prefix),
+            hit("/d/word", NameTier::WordPrefix),
+        ];
+        let mut usage = std::collections::HashMap::new();
+        usage.insert(
+            "/d/prefix-b".to_string(),
+            Usage {
+                score: 5.0,
+                used_at: 100,
+            },
+        );
+        usage.insert(
+            "/d/word".to_string(),
+            Usage {
+                score: 500.0,
+                used_at: 100,
+            },
+        );
+        reorder_by_usage(&mut hits, &usage, 100);
+        let paths: Vec<&str> = hits.iter().map(|h| h.path.as_str()).collect();
+        // The word-start hit is opened far more, but stays after the prefix hits.
+        assert_eq!(paths, ["/d/prefix-b", "/d/prefix-a", "/d/word"]);
+
+        // With no usage, nothing moves.
+        let mut same = hits.clone();
+        reorder_by_usage(&mut same, &std::collections::HashMap::new(), 100);
+        assert_eq!(same, hits);
     }
 }

@@ -1,6 +1,7 @@
 //! The Spotcast engine: a background service that keeps the index and answers clients
 //! over a local socket. `spotcastd` is a thin program around `Engine`.
 
+pub mod apps;
 mod conn;
 mod engine;
 mod instance;
@@ -9,6 +10,7 @@ pub mod photo_index;
 mod photo_query;
 pub mod photos;
 pub mod query_model;
+mod ranking;
 mod requests;
 mod search;
 mod shared;

@@ -12,9 +12,11 @@ use spotcast_core::watch::{FolderWatcher, WatchStatus};
 use spotcast_core::{ChangeSink, Database, Queue};
 use spotcast_platform::ipc::Stream;
 
+use crate::apps::Catalog;
 use crate::photo_index::PhotoIndex;
 use crate::photos::ImageModelSource;
 use crate::query_model::QueryModel;
+use crate::ranking::Usages;
 
 /// The most connections at once.
 pub(crate) const MAX_CONNECTIONS: usize = 32;
@@ -142,6 +144,10 @@ pub(crate) struct Shared {
     pub registry: Registry,
     /// The home folder, for `in:~/...` filters.
     pub home_dir: Option<PathBuf>,
+    /// The applications, reloaded in the background.
+    pub apps: Arc<Catalog>,
+    /// What the user has opened, for ranking.
+    pub usages: Usages,
 }
 
 impl Shared {
