@@ -1,6 +1,58 @@
-//! Background service.
+//! The `spotcastd` program.
 
-fn main() {
-    eprintln!("spotcastd: the engine is not implemented yet");
-    std::process::exit(1);
+use std::process::ExitCode;
+
+use spotcast_engine::{Config, Engine, ShutdownHandle, StartError};
+
+/// Exit code when another engine is running.
+const EXIT_ALREADY_RUNNING: u8 = 3;
+
+fn main() -> ExitCode {
+    let config = match Config::from_env() {
+        Ok(config) => config,
+        Err(e) => {
+            eprintln!("spotcastd: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let shutdown = ShutdownHandle::new();
+    if let Err(e) = stop_on_signals(&shutdown) {
+        eprintln!("spotcastd: cannot listen for stop signals: {e}");
+        return ExitCode::FAILURE;
+    }
+    match Engine::start(config, shutdown.clone()) {
+        Ok(engine) => {
+            shutdown.wait();
+            engine.stop();
+            ExitCode::SUCCESS
+        }
+        Err(StartError::AlreadyRunning) => {
+            eprintln!("Spotcast is already running.");
+            ExitCode::from(EXIT_ALREADY_RUNNING)
+        }
+        Err(e) => {
+            eprintln!("spotcastd: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(unix)]
+fn stop_on_signals(shutdown: &ShutdownHandle) -> std::io::Result<()> {
+    use signal_hook::consts::{SIGINT, SIGTERM};
+    let mut signals = signal_hook::iterator::Signals::new([SIGTERM, SIGINT])?;
+    let shutdown = shutdown.clone();
+    std::thread::Builder::new()
+        .name("spotcast-signals".into())
+        .spawn(move || {
+            if signals.forever().next().is_some() {
+                shutdown.trigger();
+            }
+        })?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn stop_on_signals(_shutdown: &ShutdownHandle) -> std::io::Result<()> {
+    Ok(())
 }

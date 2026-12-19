@@ -1,0 +1,343 @@
+//! Requests that are answered at once. Searches are handled in `conn`.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+
+use spotcast_core::folders::{self, Folder, FolderState};
+use spotcast_core::names::NameIndex;
+use spotcast_core::scan::ScanOptions;
+use spotcast_core::{ChangeSink, Database, Error, FileChange};
+use spotcast_proto::{
+    Body, FailureInfo, FolderInfo, MAX_FAILURES_LIMIT, PROTOCOL, ReplyBody, StatusInfo, error_code,
+};
+
+use crate::shared::Shared;
+
+pub(crate) struct ApiError {
+    pub code: &'static str,
+    pub message: String,
+}
+
+impl ApiError {
+    pub(crate) fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+}
+
+impl From<Error> for ApiError {
+    fn from(e: Error) -> Self {
+        match e {
+            Error::FolderOverlap { .. } => ApiError::new(error_code::FOLDER_OVERLAP, e.to_string()),
+            Error::NotFound(_) => ApiError::new(error_code::NOT_FOUND, e.to_string()),
+            Error::Invalid(_) => ApiError::new(error_code::INVALID, e.to_string()),
+            _ => {
+                eprintln!("spotcastd: a request failed");
+                ApiError::new(
+                    error_code::INTERNAL,
+                    "the engine could not finish the request",
+                )
+            }
+        }
+    }
+}
+
+type Reply = Result<ReplyBody, ApiError>;
+
+/// Answers every request except a search.
+pub(crate) fn handle(shared: &Shared, body: Body) -> Reply {
+    match body {
+        Body::Hello { .. } => Ok(ReplyBody::Hello {
+            protocol: PROTOCOL,
+            version: env!("CARGO_PKG_VERSION").to_string(),
+        }),
+        Body::Status => status(shared),
+        Body::Folders => Ok(ReplyBody::Folders {
+            folders: folders::list(&shared.db.reader()?)?
+                .iter()
+                .map(folder_info)
+                .collect(),
+        }),
+        Body::AddFolder { path } => add_folder(shared, &path),
+        Body::RemoveFolder { path } => remove_folder(shared, &path),
+        Body::Rescan { accept_empty } => rescan(shared, accept_empty.as_deref()),
+        Body::Pause => {
+            shared.queue.pause()?;
+            Ok(done())
+        }
+        Body::Resume => {
+            shared.queue.resume()?;
+            Ok(done())
+        }
+        Body::RetryFailed => Ok(ReplyBody::Done {
+            count: Some(shared.queue.retry_failed()?),
+        }),
+        Body::Failures { limit } => failures(shared, limit),
+        Body::Shutdown => {
+            shared.shutdown.trigger();
+            Ok(done())
+        }
+        // Handled by the connection, which owns the searches.
+        Body::Search { .. } => Err(ApiError::new(error_code::INTERNAL, "not a plain request")),
+    }
+}
+
+fn done() -> ReplyBody {
+    ReplyBody::Done { count: None }
+}
+
+fn folder_info(folder: &Folder) -> FolderInfo {
+    FolderInfo {
+        id: folder.id,
+        path: folder.path.clone(),
+        state: folder.state.as_str().to_string(),
+        added_at: folder.added_at,
+    }
+}
+
+fn absolute(path: &str) -> Result<&Path, ApiError> {
+    let path = Path::new(path);
+    if path.is_absolute() {
+        Ok(path)
+    } else {
+        Err(ApiError::new(
+            error_code::INVALID,
+            "the folder path must be absolute",
+        ))
+    }
+}
+
+fn add_folder(shared: &Shared, path: &str) -> Reply {
+    let path = absolute(path)?;
+    let folder = shared.db.write(|tx| folders::add(tx, path))?;
+    shared.folders_changed();
+    Ok(ReplyBody::Folder {
+        folder: folder_info(&folder),
+    })
+}
+
+/// Finds a chosen folder by path. Separators are compared by components, so a path with
+/// a trailing slash or mixed separators still matches.
+fn find_folder(shared: &Shared, path: &str) -> Result<Folder, ApiError> {
+    let path = absolute(path)?;
+    let list = folders::list(&shared.db.reader()?)?;
+    let rebuilt = |p: &Path| p.components().collect::<PathBuf>();
+    let same = |wanted: &Path| {
+        let wanted = rebuilt(wanted);
+        list.iter().find(|f| rebuilt(Path::new(&f.path)) == wanted)
+    };
+    if let Some(found) = same(path) {
+        return Ok(found.clone());
+    }
+    // The folder may be reached through a link.
+    if let Ok(real) = path.canonicalize()
+        && let Some(found) = same(&real)
+    {
+        return Ok(found.clone());
+    }
+    Err(ApiError::new(
+        error_code::NOT_FOUND,
+        "that folder has not been added",
+    ))
+}
+
+fn remove_folder(shared: &Shared, path: &str) -> Reply {
+    let folder = find_folder(shared, path)?;
+    remove_folder_row(&shared.db, &shared.names, folder.id)?;
+    shared.folders_changed();
+    Ok(done())
+}
+
+/// Removes the folder and tells the name index in the same locked step, so a scan that
+/// is still running cannot add entries between the two.
+fn remove_folder_row(db: &Database, names: &NameIndex, id: i64) -> Result<(), Error> {
+    db.write_then(
+        |tx| folders::remove(tx, id),
+        |ids| {
+            let changes: Vec<FileChange> = ids.iter().map(|&id| FileChange::Removed(id)).collect();
+            names.apply(&changes);
+        },
+    )?;
+    Ok(())
+}
+
+fn rescan(shared: &Shared, accept_empty: Option<&str>) -> Reply {
+    if let Some(path) = accept_empty {
+        let folder = find_folder(shared, path)?;
+        // The scanner takes one scan at a time, so this waits for a running one.
+        // No lock of ours is held meanwhile.
+        let options = ScanOptions {
+            accept_empty: true,
+            ..ScanOptions::default()
+        };
+        let report = shared
+            .scanner
+            .scan_folder(&folder, &options, &shared.stopping)?;
+        (shared.on_scan)(&report);
+    }
+    shared.rescan();
+    Ok(done())
+}
+
+fn failures(shared: &Shared, limit: u32) -> Reply {
+    if !(1..=MAX_FAILURES_LIMIT).contains(&limit) {
+        return Err(ApiError::new(
+            error_code::INVALID,
+            format!("the limit must be from 1 to {MAX_FAILURES_LIMIT}"),
+        ));
+    }
+    let failed = shared.queue.failures(limit as usize)?;
+    Ok(ReplyBody::Failures {
+        failures: failed
+            .into_iter()
+            .map(|f| FailureInfo {
+                file_id: f.file_id,
+                path: f.path,
+                job: f.kind.as_str().to_string(),
+                attempts: f.attempts,
+                error: f.error,
+            })
+            .collect(),
+    })
+}
+
+fn status(shared: &Shared) -> Reply {
+    let conn = shared.db.reader()?;
+    let files: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM files WHERE kind != 'folder'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(Error::from)?;
+    let chosen = folders::list(&conn)?;
+    let queue = shared.queue.status()?;
+    let watch = shared.watch_status();
+    let mut problems = folder_problems(&chosen);
+    problems.extend(watch.problem);
+    if queue.failed > 0 {
+        problems.push(format!(
+            "{} files could not be read for their text. Run `spotcast failures` to see them.",
+            queue.failed
+        ));
+    }
+    Ok(ReplyBody::Status(StatusInfo {
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        files: u64::try_from(files).unwrap_or(0),
+        folders: chosen.len() as u64,
+        waiting: queue.waiting,
+        retrying: queue.retrying,
+        running: queue.running,
+        failed: queue.failed,
+        paused: queue.paused,
+        on_battery: queue.on_battery,
+        scanning: watch.scanning,
+        watched: watch.watched,
+        unwatched: watch.unwatched,
+        problems,
+    }))
+}
+
+fn folder_problems(chosen: &[Folder]) -> Vec<String> {
+    chosen
+        .iter()
+        .filter_map(|f| match f.state {
+            FolderState::Unavailable => Some(format!(
+                "The folder {} cannot be read right now. Its files are kept until it comes back.",
+                f.path
+            )),
+            FolderState::Emptied => Some(format!(
+                "The folder {} now reads as empty, so its files are kept. If it was emptied \
+                 on purpose, run `spotcast rescan --accept-empty {}`.",
+                f.path, f.path
+            )),
+            FolderState::New | FolderState::Ready => None,
+        })
+        .collect()
+}
+
+impl Shared {
+    /// Whether the engine has been asked to stop.
+    pub(crate) fn is_stopping(&self) -> bool {
+        self.stopping.load(Ordering::Acquire)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::{Arc, Mutex};
+
+    use spotcast_core::scan::{ScanOutcome, Scanner};
+
+    /// Removes the folder, the way `remove_folder_row` does, right after the first batch
+    /// is committed. A second connection is used, because the sink runs while the
+    /// writer's lock is held.
+    struct RemoveAfterFirstBatch {
+        db_path: std::path::PathBuf,
+        names: Arc<NameIndex>,
+        folder_id: i64,
+        done: Mutex<bool>,
+    }
+
+    impl ChangeSink for RemoveAfterFirstBatch {
+        fn apply(&self, changes: &[FileChange]) {
+            self.names.apply(changes);
+            let mut done = self.done.lock().unwrap();
+            if !*done {
+                *done = true;
+                let conn = rusqlite::Connection::open(&self.db_path).unwrap();
+                conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+                let ids: Vec<i64> = {
+                    let mut stmt = conn
+                        .prepare("SELECT id FROM files WHERE folder_id = ?1")
+                        .unwrap();
+                    stmt.query_map([self.folder_id], |r| r.get(0))
+                        .unwrap()
+                        .map(Result::unwrap)
+                        .collect()
+                };
+                conn.execute("DELETE FROM folders WHERE id = ?1", [self.folder_id])
+                    .unwrap();
+                let removed: Vec<FileChange> = ids.into_iter().map(FileChange::Removed).collect();
+                self.names.apply(&removed);
+            }
+        }
+    }
+
+    #[test]
+    fn a_scan_still_running_cannot_bring_back_a_removed_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        fs::create_dir_all(&root).unwrap();
+        // More than one batch of 500.
+        for i in 0..1300 {
+            fs::write(root.join(format!("file-{i}.txt")), "x").unwrap();
+        }
+        let db = Arc::new(Database::open(&dir.path().join("spotcast.db")).unwrap());
+        let names = Arc::new(NameIndex::new());
+        let folder = db.write(|tx| folders::add(tx, &root)).unwrap();
+        let sink = Arc::new(RemoveAfterFirstBatch {
+            db_path: db.path().to_path_buf(),
+            names: names.clone(),
+            folder_id: folder.id,
+            done: Mutex::new(false),
+        });
+        let scanner = Scanner::new(db.clone(), sink);
+        let report = scanner
+            .scan_folder(&folder, &ScanOptions::default(), &AtomicBool::new(false))
+            .unwrap();
+        assert_eq!(report.outcome, ScanOutcome::Cancelled);
+        assert_eq!(names.len(), 0);
+        let count: i64 = db
+            .reader()
+            .unwrap()
+            .query_row("SELECT count(*) FROM files", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
+    }
+}

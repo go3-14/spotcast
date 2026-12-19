@@ -1,0 +1,68 @@
+//! The Spotcast engine: a background service that keeps the index and answers clients
+//! over a local socket. `spotcastd` is a thin program around `Engine`.
+
+mod conn;
+mod engine;
+mod instance;
+mod merge;
+mod requests;
+mod search;
+mod shared;
+
+use std::fmt;
+use std::path::PathBuf;
+
+pub use engine::Engine;
+pub use merge::{Merged, merge, parts};
+pub use shared::ShutdownHandle;
+
+/// Where the engine keeps its files.
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub data_dir: PathBuf,
+    pub socket_path: PathBuf,
+    /// Make the socket's folder private (mode 0700). Off when the user chose the socket
+    /// path, because that folder may be shared with other things.
+    pub private_socket_dir: bool,
+}
+
+impl Config {
+    /// The usual places, or the ones in `SPOTCAST_DATA_DIR` and `SPOTCAST_SOCKET`.
+    pub fn from_env() -> Result<Self, spotcast_platform::paths::PathError> {
+        Ok(Self {
+            data_dir: spotcast_platform::paths::data_dir()?,
+            socket_path: spotcast_platform::paths::socket_path()?,
+            private_socket_dir: spotcast_platform::paths::socket_is_default(),
+        })
+    }
+}
+
+#[derive(Debug)]
+pub enum StartError {
+    /// Another engine holds the lock.
+    AlreadyRunning,
+    Other(String),
+}
+
+impl fmt::Display for StartError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            StartError::AlreadyRunning => write!(f, "Spotcast is already running."),
+            StartError::Other(text) => write!(f, "{text}"),
+        }
+    }
+}
+
+impl std::error::Error for StartError {}
+
+impl From<std::io::Error> for StartError {
+    fn from(e: std::io::Error) -> Self {
+        StartError::Other(e.to_string())
+    }
+}
+
+impl From<spotcast_core::Error> for StartError {
+    fn from(e: spotcast_core::Error) -> Self {
+        StartError::Other(e.to_string())
+    }
+}
