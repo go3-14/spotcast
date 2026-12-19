@@ -43,6 +43,8 @@ enum Command {
     Pause,
     /// Go on reading the text of files.
     Resume,
+    /// Show or change the settings: what is read, battery use and folders left out.
+    Settings(engine_cmds::SettingsArgs),
     /// Show files whose text could not be read.
     Failures,
     /// Try the files that failed again.
@@ -78,6 +80,7 @@ fn main() -> ExitCode {
         Some(Command::Rescan(args)) => engine_cmds::rescan(args),
         Some(Command::Pause) => engine_cmds::pause(),
         Some(Command::Resume) => engine_cmds::resume(),
+        Some(Command::Settings(args)) => engine_cmds::settings(args),
         Some(Command::Failures) => engine_cmds::failures(),
         Some(Command::Retry) => engine_cmds::retry(),
         Some(Command::Service { command }) => engine_cmds::service(command),

@@ -14,6 +14,8 @@ use spotcast_core::watch::{
     BackendFactory, EventSink, FolderWatcher, WatchBackend, WatchFailure, WatchOptions,
     system_backend,
 };
+use spotcast_core::queue::JobHandler;
+use spotcast_core::user_settings;
 use spotcast_core::{ChangeSink, Database, PowerSource, Queue, SystemClock, Worker};
 use spotcast_platform::ipc::{Listener, ListenerCloser, Stream};
 use spotcast_platform::private::{private_dir, private_file};
@@ -25,6 +27,7 @@ use crate::photos::{self, ImageModelSource, PhotoHandler, SiglipSource};
 use crate::query_model::{QueryModel, SiglipTextSource};
 use crate::ranking::Usages;
 use crate::shared::{Admission, Registry, Shared, ShutdownHandle, lock};
+use crate::settings_api;
 use crate::{Config, StartError, conn, instance};
 
 const STOP_WAIT: Duration = Duration::from_secs(3);
@@ -93,6 +96,27 @@ impl Engine {
         query_model: Arc<QueryModel>,
         apps: AppSource,
     ) -> Result<Self, StartError> {
+        Self::start_with_text(
+            config,
+            shutdown,
+            backend,
+            models,
+            query_model,
+            apps,
+            Arc::new(TextHandler),
+        )
+    }
+
+    /// Like `start_with_sources`, with another handler for text jobs. Tests use a slow one.
+    pub fn start_with_text(
+        config: Config,
+        shutdown: ShutdownHandle,
+        backend: BackendFactory,
+        models: Arc<dyn ImageModelSource>,
+        query_model: Arc<QueryModel>,
+        apps: AppSource,
+        text: Arc<dyn JobHandler>,
+    ) -> Result<Self, StartError> {
         private_dir(&config.data_dir)?;
         let lock_file = instance::take_lock(&config.data_dir.join("engine.lock"))?;
         prepare_socket_dir(&config)?;
@@ -103,19 +127,22 @@ impl Engine {
         // The name index is loaded before the first scan, so that the scan misses nothing.
         let names = Arc::new(NameIndex::load(&db.reader()?)?);
         let usages = Usages::load(&db.reader()?)?;
+        let user = user_settings::load(&db.reader()?)?;
         let photo_index = Arc::new(PhotoIndex::new(photos::MODEL_KEY));
         let sink: Arc<dyn ChangeSink> = Arc::new(Sinks(vec![
             names.clone() as Arc<dyn ChangeSink>,
             photo_index.clone() as Arc<dyn ChangeSink>,
         ]));
         let scanner = Arc::new(Scanner::new(db.clone(), sink.clone()));
+        scanner.set_excluded(settings_api::excluded_paths(&user));
         let photo_handler = PhotoHandler::new(db.clone(), models.clone(), photos::UNLOAD_AFTER);
         let queue = Arc::new(Queue::new(
             db.clone(),
-            vec![Arc::new(TextHandler), Arc::new(photo_handler)],
+            vec![text, Arc::new(photo_handler)],
             Arc::new(SystemPower),
             Arc::new(SystemClock),
         )?);
+        queue.set_gates(settings_api::disabled_kinds(&user), user.battery);
         let worker = queue.start()?;
         let on_scan = scan_callback(&queue);
         let (watcher, watch_problem) = start_watcher(&db, &scanner, &on_scan, backend);
@@ -138,6 +165,7 @@ impl Engine {
             home_dir: config.home_dir.clone(),
             apps: Catalog::new(apps),
             usages,
+            settings: Mutex::new(user),
         });
         // The list is read in the background, so that starting does not wait for it.
         shared.apps.reload_in_background();
