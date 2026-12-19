@@ -2,7 +2,7 @@
 
 use std::path::{MAIN_SEPARATOR, Path};
 
-use spotcast_proto::{FailureInfo, FolderInfo, Part, ResultItem, StatusInfo};
+use spotcast_proto::{FailureInfo, FolderInfo, Part, PhotoStatus, ResultItem, StatusInfo};
 
 use crate::photos::escape_control;
 
@@ -101,6 +101,24 @@ fn count(n: u64, one: &str, many: &str) -> String {
     format!("{} {}", number(n), if n == 1 { one } else { many })
 }
 
+/// One line about photos, while some are waiting.
+fn photo_line(photos: &PhotoStatus) -> Option<String> {
+    if photos.waiting == 0 {
+        None
+    } else if photos.model == "ready" {
+        Some(format!(
+            "Photos: {} ready, {} left",
+            number(photos.indexed),
+            number(photos.waiting)
+        ))
+    } else {
+        Some(
+            "Photo search is off, because its model is not downloaded. Run `spotcast photos setup` (about 690 MB)."
+                .to_string(),
+        )
+    }
+}
+
 /// What the engine is doing, in plain words.
 pub fn status_lines(status: &StatusInfo) -> Vec<String> {
     let left = status.waiting + status.retrying + status.running;
@@ -123,6 +141,9 @@ pub fn status_lines(status: &StatusInfo) -> Vec<String> {
             count(status.folders, "folder", "folders")
         )
     });
+    if let Some(line) = photo_line(&status.photos) {
+        lines.push(line);
+    }
     if status.on_battery && left > 0 && !status.paused {
         lines.push("On battery, so indexing goes slowly.".to_string());
     }
@@ -176,6 +197,11 @@ mod tests {
             scanning: false,
             watched: 10,
             unwatched: 0,
+            photos: PhotoStatus {
+                indexed: 0,
+                waiting: 0,
+                model: "ready".into(),
+            },
             problems: vec![],
         }
     }
@@ -291,6 +317,27 @@ mod tests {
         one.files = 1;
         one.folders = 1;
         assert_eq!(status_lines(&one), ["Up to date: 1 file in 1 folder"]);
+    }
+
+    #[test]
+    fn photos_say_how_many_are_left_or_that_search_is_off() {
+        let mut s = status();
+        s.photos = PhotoStatus {
+            indexed: 120,
+            waiting: 492,
+            model: "ready".into(),
+        };
+        assert_eq!(status_lines(&s)[1], "Photos: 120 ready, 492 left");
+
+        s.photos.model = "missing".into();
+        assert_eq!(
+            status_lines(&s)[1],
+            "Photo search is off, because its model is not downloaded. Run `spotcast photos setup` (about 690 MB)."
+        );
+
+        // Nothing waiting: no photo line, whatever the model.
+        s.photos.waiting = 0;
+        assert_eq!(status_lines(&s).len(), 1);
     }
 
     #[test]

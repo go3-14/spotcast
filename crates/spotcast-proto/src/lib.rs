@@ -8,7 +8,8 @@ mod reply;
 mod request;
 
 pub use reply::{
-    FailureInfo, FolderInfo, Part, Reason, Reply, ReplyBody, ResultItem, StatusInfo, error_code,
+    FailureInfo, FolderInfo, Part, PhotoStatus, Reason, Reply, ReplyBody, ResultItem, StatusInfo,
+    error_code,
 };
 pub use request::{Body, Request, RequestError, parse_request};
 

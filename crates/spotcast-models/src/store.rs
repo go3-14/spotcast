@@ -9,6 +9,16 @@ use crate::catalog::{self, RemoteFile};
 use crate::error::{Error, Result};
 use crate::{PhotoModel, Precision};
 
+/// Bytes of the picture model file, as downloaded.
+pub fn image_model_bytes(model: PhotoModel, precision: Precision) -> u64 {
+    catalog::image_file(model, precision).size
+}
+
+/// Bytes of the text model file and its tokenizer, as downloaded.
+pub fn text_model_bytes(model: PhotoModel, precision: Precision) -> u64 {
+    catalog::text_file(model, precision).size + catalog::tokenizer_file(model).size
+}
+
 /// What a download callback is told.
 #[derive(Debug, Clone)]
 pub struct Progress {
@@ -110,9 +120,51 @@ impl ModelStore {
         })
     }
 
+    /// The picture model, if it is already on disk and verified. Never downloads.
+    pub fn installed_image(&self, model: PhotoModel, precision: Precision) -> Option<ImageFiles> {
+        let onnx = installed_file(
+            &self.model_dir(model),
+            &catalog::image_file(model, precision),
+        )?;
+        Some(ImageFiles {
+            model,
+            precision,
+            onnx,
+        })
+    }
+
+    /// The text model and its tokenizer, if both are already on disk and verified.
+    /// Never downloads.
+    pub fn installed_text(&self, model: PhotoModel, precision: Precision) -> Option<TextFiles> {
+        let dir = self.model_dir(model);
+        let onnx = installed_file(&dir, &catalog::text_file(model, precision))?;
+        let tokenizer = installed_file(&dir, &catalog::tokenizer_file(model))?;
+        Some(TextFiles {
+            model,
+            precision,
+            onnx,
+            tokenizer,
+        })
+    }
+
     fn model_dir(&self, model: PhotoModel) -> PathBuf {
         self.root.join(catalog::dir_name(model))
     }
+}
+
+/// The text of the `.ok` marker that says a file was verified.
+fn marker_text(file: &RemoteFile) -> String {
+    format!("{} {}\n", file.sha256, file.size)
+}
+
+/// The path of `dir/<name>` if the file has the expected size and its marker matches.
+/// Reads the size and the marker only. Nothing is downloaded, hashed or written.
+fn installed_file(dir: &Path, file: &RemoteFile) -> Option<PathBuf> {
+    let dest = dir.join(file.name);
+    let marker = dir.join(format!("{}.ok", file.name));
+    let size_ok = fs::metadata(&dest).is_ok_and(|m| m.len() == file.size);
+    let marker_ok = fs::read_to_string(&marker).is_ok_and(|m| m == marker_text(file));
+    (size_ok && marker_ok).then_some(dest)
 }
 
 /// Makes `dir/<name>` exist with the right content and returns its path.
@@ -134,7 +186,7 @@ pub(crate) fn ensure_file(
     let dest = dir.join(file.name);
     let marker = dir.join(format!("{}.ok", file.name));
     let part = dir.join(format!("{}.part", file.name));
-    let marker_text = format!("{} {}\n", file.sha256, file.size);
+    let marker_text = marker_text(file);
 
     if let Ok(meta) = fs::metadata(&dest) {
         if meta.len() == file.size {

@@ -1742,8 +1742,10 @@ name = "spotcast-engine"
 version = "0.1.0"
 dependencies = [
  "rusqlite",
+ "sha2",
  "signal-hook",
  "spotcast-core",
+ "spotcast-models",
  "spotcast-platform",
  "spotcast-proto",
  "tempfile",
@@ -1769,6 +1771,7 @@ name = "spotcast-platform"
 version = "0.1.0"
 dependencies = [
  "directories",
+ "libc",
  "tempfile",
 ]
 

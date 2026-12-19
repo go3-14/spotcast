@@ -3,9 +3,14 @@ use std::io::{Cursor, Read};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 
-use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits, RgbImage};
+use image::codecs::jpeg::JpegEncoder;
+use image::imageops::FilterType;
+use image::{DynamicImage, ImageDecoder, ImageEncoder, ImageFormat, ImageReader, Limits, RgbImage};
 
 use crate::error::{Error, Result};
+
+/// JPEG quality of thumbnails.
+pub const THUMBNAIL_QUALITY: u8 = 80;
 
 /// Largest width or height accepted, in pixels.
 pub const MAX_DIMENSION: u32 = 30_000;
@@ -21,24 +26,12 @@ pub const MAX_ALLOC: u64 = 1 << 30;
 /// transparency is composited onto white. Oversized, corrupt, truncated and empty
 /// files return an error.
 pub fn decode_photo(path: &Path) -> Result<RgbImage> {
-    let image_err = |message: String| Error::Image {
-        path: path.to_path_buf(),
-        message,
-    };
-
-    // A decoder bug on hostile input must not take down the whole engine.
-    match catch_unwind(AssertUnwindSafe(|| decode_inner(path))) {
-        Ok(result) => result,
-        Err(_) => Err(image_err("the decoder crashed on this file".to_string())),
-    }
+    let bytes = read_photo(path)?;
+    decode_photo_bytes(&bytes, path)
 }
 
-fn decode_inner(path: &Path) -> Result<RgbImage> {
-    let image_err = |message: String| Error::Image {
-        path: path.to_path_buf(),
-        message,
-    };
-
+/// Reads a photo's bytes, refusing files over `MAX_FILE_BYTES`.
+pub fn read_photo(path: &Path) -> Result<Vec<u8>> {
     let io = |source| Error::Io {
         path: path.to_path_buf(),
         source,
@@ -55,8 +48,59 @@ fn decode_inner(path: &Path) -> Result<RgbImage> {
             message: format!("the file is larger than {MAX_FILE_BYTES} bytes"),
         });
     }
+    Ok(bytes)
+}
 
-    let format = match image::guess_format(&bytes) {
+/// Decodes bytes read by `read_photo`. `path` is only used in error messages.
+pub fn decode_photo_bytes(bytes: &[u8], path: &Path) -> Result<RgbImage> {
+    let image_err = |message: String| Error::Image {
+        path: path.to_path_buf(),
+        message,
+    };
+
+    // A decoder bug on hostile input must not take down the whole engine.
+    match catch_unwind(AssertUnwindSafe(|| decode_inner(bytes, path))) {
+        Ok(result) => result,
+        Err(_) => Err(image_err("the decoder crashed on this file".to_string())),
+    }
+}
+
+/// A JPEG of the picture, scaled so that its longer side is at most `longest` pixels.
+/// Pictures are never enlarged, and each side is at least one pixel.
+pub fn make_thumbnail(img: &RgbImage, longest: u32) -> Result<Vec<u8>> {
+    let (w, h) = img.dimensions();
+    let longest = longest.max(1);
+    let side = w.max(h);
+    let resized = (side > longest).then(|| {
+        let scale = f64::from(longest) / f64::from(side);
+        let nw = scaled(w, scale);
+        let nh = scaled(h, scale);
+        image::imageops::resize(img, nw, nh, FilterType::Triangle)
+    });
+    let source = resized.as_ref().unwrap_or(img);
+    let (sw, sh) = source.dimensions();
+    let mut out = Vec::new();
+    JpegEncoder::new_with_quality(&mut out, THUMBNAIL_QUALITY)
+        .write_image(source.as_raw(), sw, sh, image::ExtendedColorType::Rgb8)
+        .map_err(|e| Error::Image {
+            path: Path::new("thumbnail").to_path_buf(),
+            message: e.to_string(),
+        })?;
+    Ok(out)
+}
+
+fn scaled(side: u32, scale: f64) -> u32 {
+    // Truncation is fine here: the value is at most `side` and at least 1.
+    ((f64::from(side) * scale).round() as u32).clamp(1, side.max(1))
+}
+
+fn decode_inner(bytes: &[u8], path: &Path) -> Result<RgbImage> {
+    let image_err = |message: String| Error::Image {
+        path: path.to_path_buf(),
+        message,
+    };
+
+    let format = match image::guess_format(bytes) {
         Ok(
             f @ (ImageFormat::Jpeg
             | ImageFormat::Png
@@ -70,10 +114,10 @@ fn decode_inner(path: &Path) -> Result<RgbImage> {
     };
     // The JPEG decoder fills in what it cannot read, so a cut-off file would still
     // "decode" into a half grey picture. Every complete JPEG ends its last scan with EOI.
-    if format == ImageFormat::Jpeg && !jpeg_is_complete(&bytes) {
+    if format == ImageFormat::Jpeg && !jpeg_is_complete(bytes) {
         return Err(image_err("the JPEG is truncated".to_string()));
     }
-    let mut reader = ImageReader::with_format(Cursor::new(&bytes), format);
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
 
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_DIMENSION);

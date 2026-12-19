@@ -15,6 +15,7 @@ fn failing_engine(home: &Home) -> Engine {
             data_dir: home.data(),
             socket_path: home.socket(),
             private_socket_dir: true,
+            models_dir: Some(home.models()),
         },
         ShutdownHandle::new(),
         Box::new(|_sink| Err(spotcast_core::Error::Invalid("no watches left".into()))),

@@ -2,6 +2,7 @@
 
 mod index;
 mod search;
+mod setup;
 mod store;
 
 use std::path::PathBuf;
@@ -23,6 +24,8 @@ pub enum PhotosCommand {
     Index(index::IndexArgs),
     /// Find the photos whose content best matches a description.
     Search(search::SearchArgs),
+    /// Download the models that photo search needs.
+    Setup,
 }
 
 /// Options shared by `index` and `search`.
@@ -55,6 +58,7 @@ pub fn run(args: PhotosArgs) -> Result<()> {
     match args.command {
         PhotosCommand::Index(args) => index::run(args),
         PhotosCommand::Search(args) => search::run(args),
+        PhotosCommand::Setup => setup::run(),
     }
 }
 

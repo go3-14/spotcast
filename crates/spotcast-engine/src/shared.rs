@@ -11,6 +11,8 @@ use spotcast_core::watch::{FolderWatcher, WatchStatus};
 use spotcast_core::{Database, Queue};
 use spotcast_platform::ipc::Stream;
 
+use crate::photos::ImageModelSource;
+
 /// The most connections at once.
 pub(crate) const MAX_CONNECTIONS: usize = 32;
 
@@ -120,6 +122,7 @@ pub(crate) struct Shared {
     pub names: Arc<NameIndex>,
     pub scanner: Arc<Scanner>,
     pub queue: Arc<Queue>,
+    pub photo_models: Arc<dyn ImageModelSource>,
     pub watcher: Mutex<Option<FolderWatcher>>,
     /// Set when the system's watching could not start.
     pub watch_problem: Option<String>,

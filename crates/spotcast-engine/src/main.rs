@@ -8,6 +8,8 @@ use spotcast_engine::{Config, Engine, ShutdownHandle, StartError};
 const EXIT_ALREADY_RUNNING: u8 = 3;
 
 fn main() -> ExitCode {
+    // First, before any thread starts. See DECISIONS.md, decision 11.
+    spotcast_platform::memory::return_freed_memory_to_system();
     let config = match Config::from_env() {
         Ok(config) => config,
         Err(e) => {

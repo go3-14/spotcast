@@ -42,6 +42,9 @@ target/release/spotcast status                   # says when indexing is done
 target/release/spotcast search quarterly report
 ```
 
+Photos are indexed in the background once their models are downloaded, which takes about
+690 MB: run `target/release/spotcast photos setup` first. Until then, photos are only found by name.
+
 `spotcast service install` starts the engine at login as a systemd user service.
 Data is kept in `~/.local/share/spotcast`, and the engine listens on a socket that only
 you can open.

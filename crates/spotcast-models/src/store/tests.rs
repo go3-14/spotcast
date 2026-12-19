@@ -541,3 +541,53 @@ fn real_download_with_resume_from_hugging_face() {
     );
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn installed_file_needs_the_right_size_and_a_matching_marker() {
+    use crate::catalog::RemoteFile;
+    let dir = scratch_dir("installed-file");
+    let file = RemoteFile {
+        name: "model.onnx",
+        url: "",
+        sha256: "abc",
+        size: 3,
+    };
+    let dest = dir.join(file.name);
+    fs::write(&dest, b"xyz").unwrap();
+    assert!(installed_file(&dir, &file).is_none(), "no marker yet");
+
+    let marker = dir.join("model.onnx.ok");
+    fs::write(&marker, "other 3\n").unwrap();
+    assert!(installed_file(&dir, &file).is_none(), "marker differs");
+
+    fs::write(&marker, marker_text(&file)).unwrap();
+    assert_eq!(installed_file(&dir, &file), Some(dest.clone()));
+
+    fs::write(&dest, b"xyzw").unwrap();
+    assert!(installed_file(&dir, &file).is_none(), "wrong size");
+}
+
+#[test]
+fn installed_lookups_never_create_anything() {
+    let dir = scratch_dir("installed-none");
+    let store = ModelStore::at(dir.join("models"));
+    assert!(
+        store
+            .installed_image(PhotoModel::Siglip2B16, Precision::Full)
+            .is_none()
+    );
+    assert!(
+        store
+            .installed_text(PhotoModel::Siglip2B16, Precision::Int8)
+            .is_none()
+    );
+    assert!(!dir.join("models").exists());
+}
+
+/// An empty folder for one test. Tests in this crate do not use `tempfile`.
+fn scratch_dir(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("spotcast-models-{tag}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}

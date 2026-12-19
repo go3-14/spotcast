@@ -142,18 +142,26 @@ fn run_loop(queue: &Queue) {
             }
             Ok(Step::Idle { next_due }) => {
                 error_wait = FIRST_ERROR_WAIT;
-                let timeout = next_due.map(|due| seconds_until(due, queue.clock.now()));
-                signal.sleep(seen, timeout, true);
+                let due = next_due.map(|due| seconds_until(due, queue.clock.now()));
+                signal.sleep(seen, earliest(due, queue.idle_hooks()), true);
             }
             Ok(Step::Paused) => {
                 error_wait = FIRST_ERROR_WAIT;
-                signal.sleep(seen, None, true);
+                signal.sleep(seen, queue.idle_hooks(), true);
             }
             Err(_) => {
                 signal.sleep(seen, Some(error_wait), true);
                 error_wait = next_error_wait(error_wait);
             }
         }
+    }
+}
+
+/// The shorter of two optional waits. None means no limit.
+fn earliest(a: Option<Duration>, b: Option<Duration>) -> Option<Duration> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (one, None) | (None, one) => one,
     }
 }
 

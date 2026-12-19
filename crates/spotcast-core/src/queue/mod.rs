@@ -4,6 +4,7 @@
 mod store;
 mod worker;
 
+use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -55,6 +56,20 @@ pub trait JobHandler: Send + Sync {
     /// One result per job, in the same order. Runs outside any transaction, so slow work
     /// does not block the database. The `SaveFn` writes the results.
     fn run(&self, jobs: &[ClaimedJob]) -> Vec<std::result::Result<SaveFn, JobError>>;
+
+    /// False while the handler cannot work, such as when its model is missing. Its jobs
+    /// are then not claimed, and they count as blocked rather than waiting.
+    fn ready(&self) -> bool {
+        true
+    }
+
+    /// Called by the worker when nothing is due, or the queue is paused, so that a
+    /// handler can free memory. `idle_for` is how long since this handler last ran, or
+    /// `Duration::MAX` while the queue is paused. Returns how long until it wants to be
+    /// called again, or None if it has nothing to free.
+    fn idle(&self, _idle_for: Duration) -> Option<Duration> {
+        None
+    }
 }
 
 pub trait PowerSource: Send + Sync {
@@ -84,6 +99,10 @@ pub struct QueueStatus {
     pub retrying: u64,
     pub running: u64,
     pub failed: u64,
+    /// Queued jobs of kinds that are not ready. They are not in `waiting` or `retrying`.
+    pub blocked: u64,
+    /// Queued image jobs, blocked ones included.
+    pub waiting_images: u64,
     pub paused: bool,
     pub on_battery: bool,
 }
@@ -142,6 +161,8 @@ pub struct Queue {
     /// Set when saving the outcome of a batch failed. Jobs may then be stuck as running.
     needs_recovery: AtomicBool,
     signal: worker::Signal,
+    /// When each kind last ran a batch. Used for the idle hooks.
+    last_run: Mutex<HashMap<JobKind, Instant>>,
 }
 
 impl Queue {
@@ -170,6 +191,7 @@ impl Queue {
             run_lock: Mutex::new(()),
             needs_recovery: AtomicBool::new(false),
             signal: worker::Signal::default(),
+            last_run: Mutex::new(HashMap::new()),
         };
         queue.recover()?;
         Ok(queue)
@@ -181,8 +203,21 @@ impl Queue {
         Ok(())
     }
 
-    fn kinds(&self) -> Vec<JobKind> {
-        self.handlers.iter().map(|h| h.kind()).collect()
+    /// Kinds whose handler is ready to run jobs.
+    fn ready_kinds(&self) -> Vec<JobKind> {
+        self.handlers
+            .iter()
+            .filter(|h| h.ready())
+            .map(|h| h.kind())
+            .collect()
+    }
+
+    fn not_ready_kinds(&self) -> Vec<JobKind> {
+        self.handlers
+            .iter()
+            .filter(|h| !h.ready())
+            .map(|h| h.kind())
+            .collect()
     }
 
     fn handler(&self, kind: JobKind) -> Option<&Arc<dyn JobHandler>> {
@@ -199,7 +234,10 @@ impl Queue {
         if self.is_paused() {
             return Ok(Step::Paused);
         }
-        let kinds = self.kinds();
+        let kinds = self.ready_kinds();
+        if kinds.is_empty() {
+            return Ok(Step::Idle { next_due: None });
+        }
         let now = self.clock.now();
         let batch = self.db.write(|tx| {
             store::claim(tx, now, &kinds, |kind| {
@@ -212,6 +250,7 @@ impl Queue {
         }
         let started = Instant::now();
         let results = self.run_handler(&batch);
+        self.note_run(batch[0].kind);
         for (job, result) in batch.iter().zip(results) {
             if let Err(e) = self.finish(job, result) {
                 self.needs_recovery.store(true, Ordering::Release);
@@ -222,6 +261,36 @@ impl Queue {
             jobs: batch.len(),
             took: started.elapsed(),
         })
+    }
+
+    fn note_run(&self, kind: JobKind) {
+        let mut last = self.last_run.lock().unwrap_or_else(PoisonError::into_inner);
+        last.insert(kind, Instant::now());
+    }
+
+    /// Asks every handler whether it wants to be called again, and returns the earliest
+    /// time it gives. A panicking handler is ignored.
+    pub(super) fn idle_hooks(&self) -> Option<Duration> {
+        let paused = self.is_paused();
+        let now = Instant::now();
+        let last = self
+            .last_run
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        self.handlers
+            .iter()
+            .filter_map(|h| {
+                let idle_for = match (paused, last.get(&h.kind())) {
+                    (true, _) => Duration::MAX,
+                    (false, Some(at)) => now.saturating_duration_since(*at),
+                    (false, None) => Duration::ZERO,
+                };
+                catch_unwind(AssertUnwindSafe(|| h.idle(idle_for)))
+                    .ok()
+                    .flatten()
+            })
+            .min()
     }
 
     /// Runs the handler. A panic, or the wrong number of results, makes every job in the
@@ -320,7 +389,7 @@ impl Queue {
     }
 
     pub fn status(&self) -> Result<QueueStatus> {
-        let mut status = store::counts(&self.db.reader()?)?;
+        let mut status = store::counts(&self.db.reader()?, &self.not_ready_kinds())?;
         status.paused = self.is_paused();
         status.on_battery = self.power.on_battery();
         Ok(status)
