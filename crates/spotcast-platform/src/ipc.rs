@@ -27,6 +27,28 @@ pub struct Listener {
     inner: Never,
 }
 
+/// Ends a blocked `Listener::accept`, from any thread, without needing the socket file.
+#[derive(Debug)]
+pub struct ListenerCloser {
+    #[cfg(unix)]
+    inner: sys::UnixStream,
+    #[cfg(not(unix))]
+    inner: Never,
+}
+
+impl ListenerCloser {
+    /// Shuts the listening socket down. A thread blocked in `accept` returns an error,
+    /// and so does any later `accept`.
+    pub fn close(&self) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            self.inner.shutdown(std::net::Shutdown::Both)
+        }
+        #[cfg(not(unix))]
+        match self.inner {}
+    }
+}
+
 /// One connection. Reading and writing may happen on clones, from different threads.
 #[derive(Debug)]
 pub struct Stream {
@@ -60,17 +82,19 @@ impl Listener {
         }
     }
 
-    /// With this on, `accept` returns `WouldBlock` instead of waiting.
-    pub fn set_nonblocking(&self, on: bool) -> io::Result<()> {
+    /// A handle that can end `accept`.
+    pub fn closer(&self) -> io::Result<ListenerCloser> {
         #[cfg(unix)]
         {
-            self.inner.set_nonblocking(on)
+            use std::os::fd::OwnedFd;
+            // The same socket, seen as a stream, so that it can be shut down.
+            let copy = self.inner.try_clone()?;
+            Ok(ListenerCloser {
+                inner: sys::UnixStream::from(OwnedFd::from(copy)),
+            })
         }
         #[cfg(not(unix))]
-        {
-            let _ = on;
-            match self.inner {}
-        }
+        match self.inner {}
     }
 
     pub fn accept(&self) -> io::Result<Stream> {
@@ -131,19 +155,6 @@ impl Stream {
         #[cfg(not(unix))]
         {
             let _ = timeout;
-            match self.inner {}
-        }
-    }
-
-    /// Streams from a non-blocking listener may start non-blocking on some systems.
-    pub fn set_nonblocking(&self, on: bool) -> io::Result<()> {
-        #[cfg(unix)]
-        {
-            self.inner.set_nonblocking(on)
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = on;
             match self.inner {}
         }
     }
@@ -252,6 +263,27 @@ mod tests {
             .unwrap();
         assert_eq!(reply, "HELLO\n");
         server.join().unwrap();
+    }
+
+    #[test]
+    fn close_ends_a_blocked_accept_even_after_the_socket_file_is_deleted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("t.sock");
+        let listener = Listener::bind(&path).unwrap();
+        let closer = listener.closer().unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let blocked = std::thread::spawn(move || listener.accept().is_err());
+        std::thread::sleep(Duration::from_millis(100));
+        closer.close().unwrap();
+        assert!(blocked.join().unwrap());
+    }
+
+    #[test]
+    fn close_before_accept_makes_accept_fail_at_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let listener = Listener::bind(&tmp.path().join("t.sock")).unwrap();
+        listener.closer().unwrap().close().unwrap();
+        assert!(listener.accept().is_err());
     }
 
     #[test]

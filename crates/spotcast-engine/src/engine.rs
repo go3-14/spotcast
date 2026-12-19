@@ -14,7 +14,7 @@ use spotcast_core::watch::{
     system_backend,
 };
 use spotcast_core::{ChangeSink, Database, PowerSource, Queue, SystemClock, Worker};
-use spotcast_platform::ipc::{Listener, Stream};
+use spotcast_platform::ipc::{Listener, ListenerCloser, Stream};
 use spotcast_platform::private::{private_dir, private_file};
 use spotcast_proto::{Reply, ReplyBody, encode_line, error_code};
 
@@ -28,6 +28,7 @@ pub struct Engine {
     shared: Arc<Shared>,
     socket_path: std::path::PathBuf,
     accept: Option<JoinHandle<()>>,
+    closer: Option<ListenerCloser>,
     worker: Option<Worker>,
     /// Held to keep the lock until the engine is gone.
     lock_file: Option<std::fs::File>,
@@ -96,12 +97,21 @@ impl Engine {
                 return Err(e.into());
             }
         };
+        let closer = match listener.closer() {
+            Ok(closer) => closer,
+            Err(e) => {
+                let mut engine = Engine::unbound(shared, &config, worker, lock_file);
+                engine.stop_inner();
+                return Err(e.into());
+            }
+        };
         let accept = spawn_accept(shared.clone(), listener)?;
         eprintln!("spotcastd: started");
         Ok(Engine {
             shared,
             socket_path: config.socket_path,
             accept: Some(accept),
+            closer: Some(closer),
             worker: Some(worker),
             lock_file: Some(lock_file),
         })
@@ -117,6 +127,7 @@ impl Engine {
             shared,
             socket_path: config.socket_path.clone(),
             accept: None,
+            closer: None,
             worker: Some(worker),
             lock_file: Some(lock_file),
         }
@@ -136,6 +147,10 @@ impl Engine {
             return;
         }
         self.shared.stopping.store(true, Ordering::Release);
+        // Ends the blocked accept, or the next one if the thread has not got there yet.
+        if let Some(closer) = self.closer.take() {
+            let _ = closer.close();
+        }
         if let Some(accept) = self.accept.take() {
             let _ = accept.join();
         }
@@ -261,38 +276,23 @@ fn spawn_accept(shared: Arc<Shared>, listener: Listener) -> Result<JoinHandle<()
         .map_err(Into::into)
 }
 
-/// Waits for connections without blocking, so that stopping never depends on the socket
-/// file still being there. The wait between checks grows while idle, up to a small limit.
+/// Waits in a blocking `accept`. Stopping shuts the listening socket down, which makes
+/// `accept` return an error, whether or not the socket file still exists.
 fn accept_loop(shared: &Arc<Shared>, listener: &Listener) {
-    const MIN_WAIT: Duration = Duration::from_millis(1);
-    const MAX_WAIT: Duration = Duration::from_millis(25);
-    let mut wait = MIN_WAIT;
-    if listener.set_nonblocking(true).is_err() {
-        eprintln!("spotcastd: the socket cannot be used");
-        return;
-    }
     loop {
-        if shared.is_stopping() {
-            return;
-        }
-        let stream = match listener.accept() {
-            Ok(stream) => stream,
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                std::thread::sleep(wait);
-                wait = (wait * 2).min(MAX_WAIT);
-                continue;
+        match listener.accept() {
+            Ok(stream) => {
+                if shared.is_stopping() {
+                    return;
+                }
+                admit(shared, stream);
             }
+            Err(_) if shared.is_stopping() => return,
             Err(_) => {
                 eprintln!("spotcastd: accepting a connection failed");
                 std::thread::sleep(Duration::from_millis(100));
-                continue;
             }
-        };
-        wait = MIN_WAIT;
-        if stream.set_nonblocking(false).is_err() {
-            continue;
         }
-        admit(shared, stream);
     }
 }
 
