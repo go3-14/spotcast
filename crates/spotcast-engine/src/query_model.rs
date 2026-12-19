@@ -18,19 +18,22 @@ const POLL: Duration = Duration::from_millis(10);
 const CACHE_SIZE: usize = 64;
 /// How long after a failure the model is not loaded again.
 const RETRY_AFTER: Duration = Duration::from_secs(30);
+const THREAD_ENDED: &str = "the model thread is not running";
 
-pub(crate) trait TextModel: Send {
+/// The text half of a photo model.
+pub trait TextModel: Send {
     fn embed(&mut self, text: &str) -> Result<Vec<f32>, String>;
 }
 
-pub(crate) trait TextModelSource: Send + Sync {
+/// Where the text model comes from. Tests use a fake.
+pub trait TextModelSource: Send + Sync {
     /// A few file checks. No hashing and no network.
     fn installed(&self) -> bool;
     fn load(&self) -> Result<Box<dyn TextModel>, String>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum QueryModelError {
+pub enum QueryModelError {
     NotInstalled,
     Failed(String),
 }
@@ -79,6 +82,8 @@ struct State {
     queue: VecDeque<Request>,
     warm: bool,
     stop: bool,
+    /// When the model last did something for a caller. A cache hit counts too.
+    last_used: Option<Instant>,
 }
 
 struct Shared {
@@ -88,11 +93,13 @@ struct Shared {
     state: Mutex<State>,
     wake: Condvar,
     loaded: AtomicBool,
+    /// False once the thread has ended or could not be started.
+    alive: AtomicBool,
     /// Most recent last. Only filled while the model is loaded.
     cache: Mutex<VecDeque<(String, Arc<Vec<f32>>)>>,
 }
 
-pub(crate) struct QueryModel {
+pub struct QueryModel {
     shared: Arc<Shared>,
     thread: Mutex<Option<JoinHandle<()>>>,
 }
@@ -112,7 +119,7 @@ impl QueryModel {
         Self::with_retry(source, unload_after, RETRY_AFTER)
     }
 
-    pub(crate) fn with_retry(
+    pub fn with_retry(
         source: Arc<dyn TextModelSource>,
         unload_after: Duration,
         retry_after: Duration,
@@ -124,14 +131,18 @@ impl QueryModel {
             state: Mutex::new(State::default()),
             wake: Condvar::new(),
             loaded: AtomicBool::new(false),
+            alive: AtomicBool::new(true),
             cache: Mutex::new(VecDeque::new()),
         });
         let worker = Arc::clone(&shared);
-        // If no thread can be made, every request waits until its caller gives up.
         let thread = std::thread::Builder::new()
             .name("query-model".into())
             .spawn(move || worker.run())
             .ok();
+        if thread.is_none() {
+            // Every request then fails at once, instead of waiting for ever.
+            shared.alive.store(false, Ordering::Release);
+        }
         Self {
             shared,
             thread: Mutex::new(thread),
@@ -147,6 +158,8 @@ impl QueryModel {
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Option<Arc<Vec<f32>>>, QueryModelError> {
         if let Some(hit) = self.shared.cached(&key(text)) {
+            // A search that is answered from the cache keeps the model loaded.
+            lock(&self.shared.state).last_used = Some(Instant::now());
             return Ok(Some(hit));
         }
         if !self.shared.source.installed() {
@@ -161,6 +174,9 @@ impl QueryModel {
             let mut state = lock(&self.shared.state);
             if state.stop {
                 return Ok(None);
+            }
+            if !self.shared.alive.load(Ordering::Acquire) {
+                return Err(QueryModelError::Failed(THREAD_ENDED.to_string()));
             }
             state.queue.push_back(Request {
                 text: text.to_string(),
@@ -180,6 +196,15 @@ impl QueryModel {
             if cancelled() {
                 slot.abandoned.store(true, Ordering::Relaxed);
                 return Ok(None);
+            }
+            if !self.shared.alive.load(Ordering::Acquire) {
+                // The thread ended. Whatever it left for us is looked at once more.
+                match answer.take() {
+                    Some(Answer::Vector(v)) => return Ok(Some(v)),
+                    Some(Answer::Stopped) => return Ok(None),
+                    Some(Answer::Failed(why)) => return Err(QueryModelError::Failed(why)),
+                    None => return Err(QueryModelError::Failed(THREAD_ENDED.to_string())),
+                }
             }
             answer = slot
                 .ready
@@ -251,12 +276,13 @@ impl Shared {
     }
 
     fn run(&self) {
+        // Whatever ends this thread, callers are told and not left waiting.
+        let _end = EndGuard(self);
         let mut model: Option<Box<dyn TextModel>> = None;
-        let mut unload_at = Instant::now();
         // The last failure: when, and what to tell callers who come before the next try.
         let mut failure: Option<(Instant, String)> = None;
         loop {
-            let work = match self.next_work(model.is_some(), unload_at) {
+            let work = match self.next_work(model.is_some()) {
                 Work::Stop => break,
                 Work::Unload => {
                     model = None;
@@ -278,7 +304,7 @@ impl Shared {
                             model = Some(loaded);
                             failure = None;
                             self.set_loaded(true);
-                            unload_at = Instant::now() + self.unload_after;
+                            self.touch();
                         }
                         Err(why) => {
                             self.fail_all(&why);
@@ -297,7 +323,7 @@ impl Shared {
                             let vector = Arc::new(vector);
                             self.remember(text, Arc::clone(&vector));
                             request.slot.give(Answer::Vector(vector));
-                            unload_at = Instant::now() + self.unload_after;
+                            self.touch();
                         }
                         Ok(Err(why)) => request.slot.give(Answer::Failed(why)),
                         Err(_) => {
@@ -312,11 +338,10 @@ impl Shared {
                 Work::Stop | Work::Unload => {}
             }
         }
-        self.set_loaded(false);
-        let mut state = lock(&self.state);
-        for request in state.queue.drain(..) {
-            request.slot.give(Answer::Stopped);
-        }
+    }
+
+    fn touch(&self) {
+        lock(&self.state).last_used = Some(Instant::now());
     }
 
     fn load(&self) -> Result<Box<dyn TextModel>, String> {
@@ -333,7 +358,7 @@ impl Shared {
     }
 
     /// Sleeps until there is something to do.
-    fn next_work(&self, loaded: bool, unload_at: Instant) -> Work {
+    fn next_work(&self, loaded: bool) -> Work {
         let mut state = lock(&self.state);
         loop {
             if state.stop {
@@ -364,6 +389,7 @@ impl Shared {
                 continue;
             }
             let now = Instant::now();
+            let unload_at = state.last_used.unwrap_or(now) + self.unload_after;
             if now >= unload_at {
                 return Work::Unload;
             }
@@ -376,6 +402,26 @@ impl Shared {
     }
 }
 
+/// Runs when the model thread ends, for any reason.
+struct EndGuard<'a>(&'a Shared);
+
+impl Drop for EndGuard<'_> {
+    fn drop(&mut self) {
+        let shared = self.0;
+        shared.alive.store(false, Ordering::Release);
+        shared.set_loaded(false);
+        let mut state = lock(&shared.state);
+        let stopped = state.stop;
+        for request in state.queue.drain(..) {
+            request.slot.give(if stopped {
+                Answer::Stopped
+            } else {
+                Answer::Failed(THREAD_ENDED.to_string())
+            });
+        }
+    }
+}
+
 enum Work {
     Load,
     Embed(Request),
@@ -384,29 +430,27 @@ enum Work {
 }
 
 /// SigLIP2 B/16 with int8 weights, from the models folder.
-pub(crate) struct SiglipTextSource {
-    store: spotcast_models::ModelStore,
+pub struct SiglipTextSource {
+    store: Option<spotcast_models::ModelStore>,
 }
 
 impl SiglipTextSource {
-    const DIR: &'static str = "siglip2-b16-224";
-    const MODEL: &'static str = "text_model_int8.onnx";
-    const TOKENIZER: &'static str = "tokenizer.json";
+    const MODEL: spotcast_models::PhotoModel = spotcast_models::PhotoModel::Siglip2B16;
+    const PRECISION: spotcast_models::Precision = spotcast_models::Precision::Int8;
 
-    pub fn new(store: spotcast_models::ModelStore) -> Self {
+    /// `models_dir` is the folder to look in. None means the default location.
+    pub fn new(models_dir: Option<std::path::PathBuf>) -> Self {
+        let store = match models_dir {
+            Some(dir) => Some(spotcast_models::ModelStore::at(dir)),
+            None => spotcast_models::ModelStore::default_location().ok(),
+        };
         Self { store }
     }
 
-    fn path(&self, name: &str) -> std::path::PathBuf {
-        self.store.root().join(Self::DIR).join(name)
-    }
-
-    /// A file counts as installed if it and its `.ok` marker exist and it has content.
-    /// Sizes and checksums are not checked here. Missing: `ModelStore::installed_text`
-    /// from issue 15, which does check the size and the marker. Part B switches to it.
-    fn has(&self, name: &str) -> bool {
-        let marker = self.path(&format!("{name}.ok"));
-        std::fs::metadata(self.path(name)).is_ok_and(|m| m.len() > 0) && marker.is_file()
+    fn files(&self) -> Option<spotcast_models::TextFiles> {
+        self.store
+            .as_ref()?
+            .installed_text(Self::MODEL, Self::PRECISION)
     }
 
     /// Half of the available threads, between 1 and 8.
@@ -418,20 +462,14 @@ impl SiglipTextSource {
 
 impl TextModelSource for SiglipTextSource {
     fn installed(&self) -> bool {
-        self.has(Self::MODEL) && self.has(Self::TOKENIZER)
+        self.files().is_some()
     }
 
     fn load(&self) -> Result<Box<dyn TextModel>, String> {
-        use spotcast_models::{PhotoModel, Precision, TextEncoder, TextFiles};
-        let files = TextFiles {
-            model: PhotoModel::Siglip2B16,
-            precision: Precision::Int8,
-            onnx: self.path(Self::MODEL),
-            tokenizer: self.path(Self::TOKENIZER),
-        };
+        let files = self.files().ok_or("the model is not installed")?;
         // The error text of the models crate holds file paths, so it is not passed on.
-        let encoder =
-            TextEncoder::load(&files, Self::threads()).map_err(|_| "cannot load it".to_string())?;
+        let encoder = spotcast_models::TextEncoder::load(&files, Self::threads())
+            .map_err(|_| "cannot load it".to_string())?;
         Ok(Box::new(SiglipText(encoder)))
     }
 }
@@ -545,6 +583,36 @@ mod tests {
             assert!(Instant::now() < limit, "timed out waiting for {what}");
             std::thread::sleep(Duration::from_millis(2));
         }
+    }
+
+    #[test]
+    fn a_thread_that_could_not_start_fails_the_caller_at_once() {
+        let fake = Fake::ready();
+        let qm = model(&fake, LONG);
+        qm.stop();
+        // Same state as a thread that never started, apart from the stop flag.
+        lock(&qm.shared.state).stop = false;
+        qm.shared.alive.store(false, Ordering::Release);
+        let started = Instant::now();
+        let got = qm.embed("a", NEVER);
+        assert!(matches!(got, Err(QueryModelError::Failed(_))));
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_cache_hit_keeps_the_model_loaded() {
+        let fake = Fake::ready();
+        let qm = model(&fake, Duration::from_millis(300));
+        qm.embed("same", NEVER).unwrap();
+        // Ask again, from the cache, for longer than the unload time.
+        let until = Instant::now() + Duration::from_millis(900);
+        while Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+            qm.embed("same", NEVER).unwrap();
+            assert!(qm.is_loaded());
+        }
+        assert_eq!(fake.loads(), 1);
+        wait_until("the unload", || !qm.is_loaded());
     }
 
     #[test]

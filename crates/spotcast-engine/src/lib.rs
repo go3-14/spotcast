@@ -6,8 +6,7 @@ mod engine;
 mod instance;
 mod merge;
 pub mod photos;
-#[allow(dead_code)] // part B of issue 16 uses it
-mod query_model;
+pub mod query_model;
 mod requests;
 mod search;
 mod shared;
