@@ -80,10 +80,11 @@ pub fn terminal_prefix(
         return Some(vec!["xdg-terminal-exec".to_string()]);
     }
     // `$TERMINAL` names one program. A value with spaces is not a program name, so it is skipped.
-    if let Some(name) = terminal_var.map(str::trim).filter(|v| !v.is_empty()) {
-        if !name.contains(char::is_whitespace) && has(name) {
-            return Some(vec![name.to_string(), "-e".to_string()]);
-        }
+    if let Some(name) = terminal_var.map(str::trim).filter(|v| !v.is_empty())
+        && !name.contains(char::is_whitespace)
+        && has(name)
+    {
+        return Some(vec![name.to_string(), "-e".to_string()]);
     }
     for (name, flag) in TERMINALS {
         if has(name) {
