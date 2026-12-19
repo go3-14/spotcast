@@ -482,13 +482,19 @@ mod terminal_tests {
             terminal_prefix(Some("mything"), &has),
             words(&["mything", "-e"])
         );
-        assert_eq!(terminal_prefix(Some("missing"), &has), words(&["foot", "-e"]));
+        assert_eq!(
+            terminal_prefix(Some("missing"), &has),
+            words(&["foot", "-e"])
+        );
     }
 
     #[test]
     fn a_terminal_variable_with_spaces_is_not_a_program_name() {
         let has = only(&["xterm"]);
-        assert_eq!(terminal_prefix(Some("my term -x"), &has), words(&["xterm", "-e"]));
+        assert_eq!(
+            terminal_prefix(Some("my term -x"), &has),
+            words(&["xterm", "-e"])
+        );
         assert_eq!(terminal_prefix(Some("  "), &has), words(&["xterm", "-e"]));
     }
 

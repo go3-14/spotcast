@@ -11,9 +11,9 @@ use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 
 use crate::actions;
 use crate::bridge;
-use crate::icons;
 use crate::control::{self, CONNECTION_TIME};
 use crate::engine::Engine;
+use crate::icons;
 use crate::machine::{Action, Input, Machine};
 use crate::start::{Options, timing_enabled};
 

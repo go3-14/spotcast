@@ -91,12 +91,7 @@ fn existing(deps: &Deps, file_id: i64, path: &str) -> Result<FileRef, String> {
 /// Opens an indexed file. `accepted` is called once the engine has confirmed the file and
 /// before opening starts, so the launcher can go away first. Opening can take a second or
 /// so; a failure comes back as the error.
-pub fn file_open(
-    deps: &Deps,
-    file_id: i64,
-    path: &str,
-    accepted: &dyn Fn(),
-) -> Result<(), String> {
+pub fn file_open(deps: &Deps, file_id: i64, path: &str, accepted: &dyn Fn()) -> Result<(), String> {
     let file = existing(deps, file_id, path)?;
     accepted();
     deps.opener
@@ -138,7 +133,10 @@ pub fn app_launch(deps: &Deps, id: &str, accepted: &dyn Fn()) -> Result<(), Stri
     }
     let command = (deps.lookup)(id).map_err(|e| e.to_string())?;
     let argv = if command.terminal {
-        let prefix = deps.spawner.terminal().ok_or_else(|| NO_TERMINAL.to_string())?;
+        let prefix = deps
+            .spawner
+            .terminal()
+            .ok_or_else(|| NO_TERMINAL.to_string())?;
         launch::in_terminal(&prefix, &command.argv)
     } else {
         command.argv
@@ -300,7 +298,10 @@ pub async fn copy_path(app: AppHandle, file_id: i64, path: String) -> Result<(),
 
 #[tauri::command]
 pub async fn launch_app(app: AppHandle, id: String) -> Result<(), String> {
-    run(app, true, move |deps, accepted| app_launch(deps, &id, accepted)).await
+    run(app, true, move |deps, accepted| {
+        app_launch(deps, &id, accepted)
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -369,7 +370,11 @@ mod tests {
     impl Opener for FakeOpener {
         fn open(&self, path: &Path) -> Result<(), OpenError> {
             self.calls.borrow_mut().push(("open", path.to_path_buf()));
-            if self.fail { Err(OpenError::Failed) } else { Ok(()) }
+            if self.fail {
+                Err(OpenError::Failed)
+            } else {
+                Ok(())
+            }
         }
 
         fn reveal(&self, path: &Path) -> Result<(), OpenError> {
@@ -475,7 +480,9 @@ mod tests {
         });
         assert_eq!(result, Err(ENGINE_DOWN.to_string()));
         assert!(opener.calls.borrow().is_empty());
-        let copy = with_deps(&engine, &opener, &spawner, &clip, |deps| file_copy(deps, 7, "/x/a"));
+        let copy = with_deps(&engine, &opener, &spawner, &clip, |deps| {
+            file_copy(deps, 7, "/x/a")
+        });
         assert_eq!(copy, Err(ENGINE_DOWN.to_string()));
         assert!(clip.text.borrow().is_empty());
     }
@@ -597,9 +604,15 @@ mod tests {
         assert_eq!(result, Ok(()));
         assert!(accepted.get());
         let calls = spawner.calls.borrow();
-        assert_eq!(calls[0].0, vec![OsString::from("tool"), OsString::from("-x")]);
+        assert_eq!(
+            calls[0].0,
+            vec![OsString::from("tool"), OsString::from("-x")]
+        );
         assert_eq!(calls[0].1, Some(PathBuf::from("/work")));
-        assert_eq!(engine.used(), vec![("app".to_string(), "tool.desktop".to_string())]);
+        assert_eq!(
+            engine.used(),
+            vec![("app".to_string(), "tool.desktop".to_string())]
+        );
     }
 
     #[test]
@@ -693,8 +706,20 @@ mod tests {
             lookup: &lookup,
             home: None,
         };
-        for id in ["../x.desktop", "/usr/share/applications/x.desktop", "a\\b.desktop", ".hidden.desktop", "x.txt", ".desktop", ""] {
-            assert_eq!(app_launch(&deps, id, &no_op), Err(BAD_APP.to_string()), "{id}");
+        for id in [
+            "../x.desktop",
+            "/usr/share/applications/x.desktop",
+            "a\\b.desktop",
+            ".hidden.desktop",
+            "x.txt",
+            ".desktop",
+            "",
+        ] {
+            assert_eq!(
+                app_launch(&deps, id, &no_op),
+                Err(BAD_APP.to_string()),
+                "{id}"
+            );
         }
         assert!(!looked.get());
         assert!(spawner.calls.borrow().is_empty());
@@ -730,7 +755,11 @@ mod tests {
                 .map(|(k, v)| (OsString::from(k), OsString::from(v)))
                 .collect()
         };
-        let startup = map(&[("HOME", "/home/u"), ("GDK_BACKEND", "wayland"), ("OLD", "1")]);
+        let startup = map(&[
+            ("HOME", "/home/u"),
+            ("GDK_BACKEND", "wayland"),
+            ("OLD", "1"),
+        ]);
         let now = map(&[
             ("HOME", "/home/u"),
             ("GST_PLUGIN_PATH", "/tmp/plugins"),
@@ -738,9 +767,8 @@ mod tests {
         ]);
         let mut changes = env_changes(&startup, &now);
         changes.sort();
-        let expect = |name: &str, value: Option<&str>| {
-            (OsString::from(name), value.map(OsString::from))
-        };
+        let expect =
+            |name: &str, value: Option<&str>| (OsString::from(name), value.map(OsString::from));
         assert_eq!(
             changes,
             vec![

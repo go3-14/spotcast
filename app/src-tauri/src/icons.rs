@@ -53,7 +53,11 @@ impl Cache {
 static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(|| Mutex::new(Cache::default()));
 
 /// The scheme's handler. It answers on a thread of its own, so the UI thread never waits.
-pub fn serve(ctx: UriSchemeContext<'_, Wry>, request: Request<Vec<u8>>, responder: UriSchemeResponder) {
+pub fn serve(
+    ctx: UriSchemeContext<'_, Wry>,
+    request: Request<Vec<u8>>,
+    responder: UriSchemeResponder,
+) {
     let id = request.uri().path().trim_start_matches('/').to_string();
     let app = ctx.app_handle().clone();
     std::thread::spawn(move || {
@@ -91,7 +95,10 @@ fn png_for(app: &AppHandle, id: &str) -> Option<Arc<[u8]>> {
         .unwrap_or(1)
         .clamp(1, 4);
     let key = (id.to_string(), scale);
-    let cached = CACHE.lock().unwrap_or_else(PoisonError::into_inner).get(&key);
+    let cached = CACHE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&key);
     if let Some(answer) = cached {
         return answer;
     }
