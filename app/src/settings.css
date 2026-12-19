@@ -86,6 +86,12 @@
 }
 
 .settings input[type="radio"],
+.settings input::placeholder,
+.welcome input::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+
 .welcome input[type="checkbox"] {
   accent-color: var(--accent);
   margin: 0;
