@@ -26,6 +26,9 @@ pub enum Error {
 
     #[error("invalid: {0}")]
     Invalid(String),
+
+    #[error("the search was cancelled")]
+    Cancelled,
 }
 
 impl Error {

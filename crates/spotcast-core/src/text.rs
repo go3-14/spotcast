@@ -18,6 +18,10 @@ pub const MAX_TEXT_BYTES: u64 = 2 * 1024 * 1024;
 /// The longest section that is stored, in bytes.
 pub const SECTION_BYTES: usize = 32 * 1024;
 
+/// Highlight markers for search. Control characters never reach the stored text.
+pub(crate) const MARK_START: char = '\u{1}';
+pub(crate) const MARK_END: char = '\u{2}';
+
 const SNIFF_BYTES: usize = 8 * 1024;
 const UTF8_BOM: &[u8] = &[0xEF, 0xBB, 0xBF];
 const UTF16_LE_BOM: &[u8] = &[0xFF, 0xFE];
