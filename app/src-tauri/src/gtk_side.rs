@@ -9,6 +9,8 @@ const MAIN_THREAD_WAIT: Duration = Duration::from_secs(2);
 
 /// The answer for one icon. `TryAgain` means the main thread did not answer in time, which
 /// says nothing about the icon, so it must not be remembered.
+// Only Linux makes a png or asks the theme in time; elsewhere only `NoIcon` is built.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 #[derive(Debug, PartialEq, Eq)]
 pub enum Lookup {
     Png(Vec<u8>),

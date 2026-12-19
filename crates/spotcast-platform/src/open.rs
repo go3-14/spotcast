@@ -61,7 +61,7 @@ pub fn open_with_env(path: &Path, env: &[(OsString, Option<OsString>)]) -> Resul
     }
     #[cfg(not(unix))]
     {
-        let _ = path;
+        let _ = (path, env);
         Err(OpenError::Unsupported)
     }
 }
@@ -85,7 +85,7 @@ pub fn reveal_with_env(path: &Path, env: &[(OsString, Option<OsString>)]) -> Res
     }
     #[cfg(not(unix))]
     {
-        let _ = path;
+        let _ = (path, env);
         Err(OpenError::Unsupported)
     }
 }
