@@ -5,6 +5,7 @@ use std::sync::atomic::Ordering;
 
 use spotcast_core::folders::{self, Folder, FolderState};
 use spotcast_core::scan::{ScanOptions, ScanOutcome};
+use spotcast_core::usage::{self, Kind};
 use spotcast_core::{ChangeSink, Database, Error, FileChange};
 use spotcast_proto::{
     Body, FailureInfo, FolderInfo, MAX_FAILURES_LIMIT, MAX_SEARCH_LIMIT, PROTOCOL, PhotoStatus,
@@ -12,7 +13,9 @@ use spotcast_proto::{
 };
 
 use crate::photos::MODEL_KEY;
-use crate::search::photo_item;
+use crate::ranking::Usages;
+use crate::resolve;
+use crate::search::{now_seconds, photo_item};
 use crate::shared::Shared;
 use crate::similar;
 
@@ -67,6 +70,7 @@ pub(crate) fn handle(shared: &Shared, body: Body) -> Reply {
             version: env!("CARGO_PKG_VERSION").to_string(),
         }),
         Body::Similar { path, limit } => similar(shared, &path, limit),
+        Body::Resolve { file_id, path } => resolve::resolve(&shared.db, file_id, &path),
         Body::Status => status(shared),
         Body::Folders => Ok(ReplyBody::Folders {
             folders: folders::list(&shared.db.reader()?)?
@@ -95,8 +99,10 @@ pub(crate) fn handle(shared: &Shared, body: Body) -> Reply {
         }
         Body::WarmUp => {
             shared.query_model.warm_up();
+            shared.apps.reload_in_background();
             Ok(done())
         }
+        Body::Used { kind, key } => used(shared, &kind, &key),
         // The connection sends the reply, then asks the engine to stop.
         Body::Shutdown => Ok(done()),
         // Handled by the connection, which owns the searches.
@@ -165,19 +171,33 @@ fn find_folder(shared: &Shared, path: &str) -> Result<Folder, ApiError> {
 
 fn remove_folder(shared: &Shared, path: &str) -> Reply {
     let folder = find_folder(shared, path)?;
-    remove_folder_row(&shared.db, shared.sink.as_ref(), folder.id)?;
+    remove_folder_row(&shared.db, shared.sink.as_ref(), &shared.usages, folder.id)?;
     shared.folders_changed();
     Ok(done())
 }
 
 /// Removes the folder and tells the in-memory copies in the same locked step, so a scan that
 /// is still running cannot add entries between the two.
-fn remove_folder_row(db: &Database, sink: &dyn ChangeSink, id: i64) -> Result<(), Error> {
+///
+/// The usage of the files that are gone is deleted too, so that a folder added again does
+/// not rank its files by what the user opened before.
+fn remove_folder_row(
+    db: &Database,
+    sink: &dyn ChangeSink,
+    usages: &Usages,
+    id: i64,
+) -> Result<(), Error> {
     db.write_then(
-        |tx| folders::remove(tx, id),
-        |ids| {
-            let changes: Vec<FileChange> = ids.iter().map(|&id| FileChange::Removed(id)).collect();
+        |tx| {
+            let file_ids = folders::remove(tx, id)?;
+            let forgotten = usage::forget_missing_files(tx)?;
+            Ok((file_ids, forgotten))
+        },
+        |(file_ids, forgotten)| {
+            let changes: Vec<FileChange> =
+                file_ids.iter().map(|&id| FileChange::Removed(id)).collect();
             sink.apply(&changes);
+            usages.forget_files(forgotten);
         },
     )?;
     Ok(())
@@ -225,7 +245,41 @@ fn similar(shared: &Shared, path: &str, limit: u32) -> Reply {
         complete: true,
         items: Vec::new(),
         photos: hits.iter().map(photo_item).collect(),
+        apps: Vec::new(),
     })
+}
+
+/// Records that the user opened an app or a file. The key must be a known app id, or a
+/// path that is in the index.
+fn used(shared: &Shared, kind: &str, key: &str) -> Reply {
+    let Some(kind) = Kind::parse(kind) else {
+        return Err(ApiError::new(
+            error_code::INVALID,
+            "the kind must be app or file",
+        ));
+    };
+    let known = match kind {
+        Kind::App => shared.apps.snapshot().contains(key),
+        Kind::File => indexed(&shared.db.reader()?, key)?,
+    };
+    if !known {
+        return Err(ApiError::new(
+            error_code::NOT_FOUND,
+            "that app or file is not known",
+        ));
+    }
+    shared.usages.record(&shared.db, kind, key, now_seconds())?;
+    Ok(done())
+}
+
+/// True if a file or folder with this path is in the index.
+fn indexed(conn: &rusqlite::Connection, path: &str) -> spotcast_core::Result<bool> {
+    let count: i64 = conn.query_row(
+        "SELECT count(*) FROM files WHERE path = ?1",
+        [path],
+        |row| row.get(0),
+    )?;
+    Ok(count > 0)
 }
 
 fn failures(shared: &Shared, limit: u32) -> Reply {

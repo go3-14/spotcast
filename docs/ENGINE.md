@@ -35,7 +35,7 @@ One file, `spotcast.db`, in the Spotcast data folder.
 | `image_vectors` | One vector per photo and model. `seq` goes up on every write |
 | `passage_vectors` | One vector per passage and model |
 | `jobs` | Work that is waiting, running or has failed |
-| `usage` | What the user opened, how often and when |
+| `usage` | What the user opened: apps and files, with a score that halves every 14 days |
 
 Notes:
 
@@ -110,7 +110,7 @@ Photos can be found by a description. The photo model turns a picture into a vec
 
 ## Searching
 
-- **Names** are kept in memory. The order is: exact name, name starts with the query, a word in the name starts with it, name contains it, fuzzy match, then spelling mistakes. Spelling is checked only for queries of 4 letters or more.
+- **Names** are kept in memory. The order is: exact name, name starts with the query, a word in the name starts with it, name contains it, fuzzy match, then spelling mistakes. Spelling is checked only for queries of 4 letters or more. Files the user opened move up within their tier, by score (see Usage).
 - **Keywords** use SQLite FTS5. Every word must appear in the same section, and the last word also matches as a prefix. `snake_case` and `AB-1234` are searched as neighbouring parts. Text in quotes must match exactly, ignoring only case and the amount of white space.
 - A newer query from the same client cancels the older one.
 
@@ -123,6 +123,26 @@ Photos can be found by a description. The photo model turns a picture into a vec
 - A query with filters and no words gives the newest matching names, in one complete reply with the reason `filter`. No photos are looked for when no picture can pass.
 - A photo found through the filters is checked against them again, after the database check.
 
+**Applications** (`crates/spotcast-core/src/apps.rs`, `crates/spotcast-engine/src/apps.rs`)
+
+- The list comes from the desktop entries of the platform (`spotcast-platform`). Hidden and `NoDisplay` entries, entries for other desktops and entries whose `TryExec` is missing are not listed.
+- A search finds apps only if its request has `apps: true` and the query has no filter. At most 8 apps are sent, in every reply of that search, from the first.
+- Names use the same tiers as files, except that fuzzy matching needs 3 characters or more. A match on the generic name or a keyword comes after word-start name matches and has no highlight.
+- Within a tier apps are ordered by usage, then match score, then name, then id. A blank query gives apps by usage, then name.
+- The list is read at start, on `warm_up`, and by a search with `apps: true` when the list is more than 10 seconds old. Reads run in the background, one at a time, and a search never waits for one.
+
+**Usage**
+
+- Each open adds 1 to a score, which halves every 14 days. The score is kept with the time it was made, so it is worked out when read.
+- At most 2,000 rows per kind. When a record makes more, the lowest current scores are dropped.
+- Usage is loaded at start and kept in memory, and each record is written to the database at once.
+
 ## Messages
 
-One JSON object per line over a local socket that only the current user can open. A lock file ensures one engine at a time. Whoever holds the lock may safely replace a leftover socket. A malformed message gets an error reply and the connection stays open.
+One JSON object per line over a local socket that only the current user can open.
+
+- `search` takes `apps` (default false, left out when false). When true, `results` carries `apps`, left out when empty.
+- `used` with `kind` `app` (key: an app id) or `file` (key: an indexed path) records an open and replies `done`. An unknown key replies `not_found`, and an unknown kind `invalid`.
+- `warm_up` also starts a background reload of the applications. A lock file ensures one engine at a time. Whoever holds the lock may safely replace a leftover socket. A malformed message gets an error reply and the connection stays open.
+
+`resolve` (file id and path) checks a result before an action such as open or reveal runs on it. The engine answers with the file's id, path, kind and `exists` only if the database has a file with that id stored at exactly that path, inside a chosen folder. Any other pair gets `not_found`: a path outside the chosen folders, a path with `..`, a removed folder, or an id that belongs to another path. Stored paths are compared exactly and no links are followed. `exists` is checked without following links, so a missing file is still answered, and the launcher can say so. Chosen folders are kept apart from files, so they never appear as results and cannot be resolved.

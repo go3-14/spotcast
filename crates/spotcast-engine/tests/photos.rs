@@ -74,6 +74,7 @@ fn start(home: &Home, fake: &Fake) -> Engine {
             loads: fake.loads.clone(),
             embeds: fake.embeds.clone(),
         }),
+        spotcast_engine::apps::fixed_apps(Vec::new()),
     )
     .unwrap()
 }

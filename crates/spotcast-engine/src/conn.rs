@@ -17,8 +17,9 @@ use spotcast_proto::{
     parse_request, read_line,
 };
 
+use crate::apps;
 use crate::requests::{self, ApiError};
-use crate::search::{self, Outcome, PhotoSearch};
+use crate::search::{self, Outcome, PhotoSearch, Ranking, now_seconds};
 use crate::shared::{Admission, Shared, lock};
 
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -30,6 +31,7 @@ struct Job {
     query: String,
     limit: usize,
     photos: bool,
+    apps: bool,
 }
 
 #[derive(Default)]
@@ -141,7 +143,8 @@ impl Conn {
                 query,
                 limit,
                 photos,
-            } => self.submit_search(id, query, limit, photos),
+                apps,
+            } => self.submit_search(id, query, limit, photos, apps),
             other => {
                 let shutdown = matches!(other, Body::Shutdown);
                 let sent = match requests::handle(&self.shared, other) {
@@ -168,7 +171,7 @@ impl Conn {
         }
     }
 
-    fn submit_search(&self, id: u64, query: String, limit: u32, photos: bool) -> bool {
+    fn submit_search(&self, id: u64, query: String, limit: u32, photos: bool, apps: bool) -> bool {
         if !(1..=MAX_SEARCH_LIMIT).contains(&limit) {
             let e = ApiError::new(
                 error_code::INVALID,
@@ -186,6 +189,7 @@ impl Conn {
             query,
             limit: limit as usize,
             photos,
+            apps,
         });
         if let Some(old) = replaced {
             self.send(old.id, ReplyBody::Cancelled);
@@ -259,15 +263,27 @@ impl Conn {
             return internal_error();
         };
         let cancelled = || !self.is_current(job.number);
-        let mut partial = |items| {
+        let mut partial = |items, apps| {
             self.send(
                 job.id,
                 ReplyBody::Results {
                     complete: false,
                     items,
                     photos: Vec::new(),
+                    apps,
                 },
             );
+        };
+        // A stale list is reloaded in the background. This search uses what it has.
+        if job.apps {
+            self.shared.apps.reload_if_older_than(apps::MAX_AGE);
+        }
+        let apps_index = job.apps.then(|| self.shared.apps.snapshot());
+        let usage = self.shared.usages.snapshot();
+        let ranking = Ranking {
+            apps: apps_index.as_deref(),
+            usage: Some(usage.as_ref()),
+            now: now_seconds(),
         };
         let photo_search = PhotoSearch {
             index: &self.shared.photo_index,
@@ -282,6 +298,7 @@ impl Conn {
                 job.limit,
                 self.shared.home_dir.as_deref(),
                 job.photos.then_some(&photo_search),
+                &ranking,
                 &cancelled,
                 &mut partial,
             )
@@ -291,6 +308,7 @@ impl Conn {
                 complete: true,
                 items: found.items,
                 photos: found.photos,
+                apps: found.apps,
             },
             Ok(Ok(Outcome::Cancelled)) => ReplyBody::Cancelled,
             Ok(Err(_)) | Err(_) => internal_error(),

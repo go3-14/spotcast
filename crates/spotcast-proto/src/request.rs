@@ -22,12 +22,28 @@ pub enum Body {
         /// False leaves photos out of the results.
         #[serde(default = "yes", skip_serializing_if = "is_true")]
         photos: bool,
+        /// True adds applications to every reply of this search, at most 8. A query with
+        /// a filter gets none.
+        #[serde(default, skip_serializing_if = "is_false")]
+        apps: bool,
+    },
+    /// Records that the user opened an item, to rank it higher next time. `kind` is `app`
+    /// (a key is an app id) or `file` (a key is an indexed path). Replies `done`.
+    Used {
+        kind: String,
+        key: String,
     },
     /// Photos that look like the photo at `path`, without that photo itself.
     Similar {
         path: String,
         #[serde(default = "default_limit", skip_serializing_if = "is_default_limit")]
         limit: u32,
+    },
+    /// Asks whether `path` is the indexed file `file_id`. The engine answers only for an exact
+    /// match inside a chosen folder. The field is not called `id`, which is the request's own.
+    Resolve {
+        file_id: i64,
+        path: String,
     },
     Status,
     Folders,
@@ -63,6 +79,10 @@ fn yes() -> bool {
 
 fn is_true(value: &bool) -> bool {
     *value
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 fn default_limit() -> u32 {
@@ -135,6 +155,7 @@ mod tests {
                 query: "quar".into(),
                 limit: 50,
                 photos: true,
+                apps: false,
             },
         );
         roundtrip(
@@ -143,6 +164,23 @@ mod tests {
                 query: "quar".into(),
                 limit: 50,
                 photos: false,
+                apps: false,
+            },
+        );
+        roundtrip(
+            r#"{"id":7,"type":"search","query":"quar","limit":50,"apps":true}"#,
+            Body::Search {
+                query: "quar".into(),
+                limit: 50,
+                photos: true,
+                apps: true,
+            },
+        );
+        roundtrip(
+            r#"{"id":7,"type":"used","kind":"app","key":"firefox.desktop"}"#,
+            Body::Used {
+                kind: "app".into(),
+                key: "firefox.desktop".into(),
             },
         );
         roundtrip(r#"{"id":7,"type":"warm_up"}"#, Body::WarmUp);
@@ -158,6 +196,13 @@ mod tests {
             Body::Similar {
                 path: "/data/pics/a.jpg".into(),
                 limit: 5,
+            },
+        );
+        roundtrip(
+            r#"{"id":7,"type":"resolve","file_id":42,"path":"/data/docs/a b.txt"}"#,
+            Body::Resolve {
+                file_id: 42,
+                path: "/data/docs/a b.txt".into(),
             },
         );
         roundtrip(r#"{"id":7,"type":"status"}"#, Body::Status);
@@ -204,6 +249,7 @@ mod tests {
                 query: "a".into(),
                 limit: 50,
                 photos: true,
+                apps: false,
             }
         );
         let request = parse_request(br#"{"id":1,"type":"failures"}"#).unwrap();

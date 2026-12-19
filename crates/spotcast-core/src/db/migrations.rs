@@ -6,6 +6,7 @@ use crate::error::{Error, Result};
 pub(crate) const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0001_initial.sql"),
     include_str!("migrations/0002_photo_vectors.sql"),
+    include_str!("migrations/0003_usage.sql"),
 ];
 
 /// Applies every migration after the one the database is at. Each runs in its own
@@ -63,6 +64,30 @@ mod tests {
         migrate(&mut conn, MIGRATIONS).unwrap();
         assert_eq!(version(&conn), MIGRATIONS.len() as i64);
         assert!(table_exists(&conn, "files"));
+    }
+
+    #[test]
+    fn usage_has_the_kind_key_score_and_time_columns() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        migrate(&mut conn, MIGRATIONS).unwrap();
+        let columns = |table: &str| -> Vec<String> {
+            let mut stmt = conn
+                .prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))
+                .unwrap();
+            let names: Vec<String> = stmt
+                .query_map([], |row| row.get::<_, String>(0))
+                .unwrap()
+                .map(|name| name.unwrap())
+                .collect();
+            names
+        };
+        assert_eq!(columns("usage"), ["kind", "key", "score", "used_at"]);
+        // The kind is checked by the database itself.
+        let bad = conn.execute(
+            "INSERT INTO usage (kind, key, score, used_at) VALUES ('folder', 'x', 1, 0)",
+            [],
+        );
+        assert!(bad.is_err());
     }
 
     #[test]

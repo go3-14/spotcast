@@ -11,8 +11,8 @@ mod request;
 
 pub use lines::{Line, read_line};
 pub use reply::{
-    FailureInfo, FolderInfo, Part, PhotoStatus, Reason, Reply, ReplyBody, ResultItem, StatusInfo,
-    error_code,
+    AppItem, FailureInfo, FileRef, FolderInfo, Part, PhotoStatus, Reason, Reply, ReplyBody,
+    ResultItem, StatusInfo, error_code,
 };
 pub use request::{Body, Request, RequestError, parse_request};
 

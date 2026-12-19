@@ -93,6 +93,7 @@ fn timed_search(client: &mut Client, query: &str) -> (Vec<Duration>, Reply) {
         query: query.to_string(),
         limit: 50,
         photos: true,
+        apps: false,
     });
     let mut times = Vec::new();
     loop {
@@ -147,6 +148,7 @@ fn recall_speed_and_memory_with_the_real_models() {
         Box::new(spotcast_core::watch::system_backend),
         Arc::new(SiglipSource::new(None)),
         query_model.clone(),
+        spotcast_engine::apps::fixed_apps(Vec::new()),
     )
     .unwrap();
     let mut client = Client::connect(&home.socket());

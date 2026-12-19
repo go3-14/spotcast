@@ -20,9 +20,11 @@ use spotcast_platform::ipc::{Listener, ListenerCloser, Stream};
 use spotcast_platform::private::{private_dir, private_file};
 use spotcast_proto::{Reply, ReplyBody, encode_line, error_code};
 
+use crate::apps::{AppSource, Catalog, system_apps};
 use crate::photo_index::{PhotoIndex, Sinks};
 use crate::photos::{self, ImageModelSource, PhotoHandler, SiglipSource};
 use crate::query_model::{QueryModel, SiglipTextSource};
+use crate::ranking::Usages;
 use crate::shared::{Admission, Registry, Shared, ShutdownHandle, lock};
 use crate::{Config, StartError, conn};
 
@@ -53,18 +55,20 @@ impl PowerSource for SystemPower {
 impl Engine {
     /// Starts the engine and returns when it answers on the socket.
     pub fn start(config: Config, shutdown: ShutdownHandle) -> Result<Self, StartError> {
-        Self::start_with_backend(config, shutdown, Box::new(system_backend))
+        Self::start_with_backend(config, shutdown, Box::new(system_backend), system_apps())
     }
 
-    /// Like `start`, with another folder watching backend. Tests use it to make the
-    /// system's backend fail.
+    /// Like `start`, with another folder watching backend and another application list.
+    /// Tests use them to make the system's backend fail and to keep the system's
+    /// applications out of the results.
     pub fn start_with_backend(
         config: Config,
         shutdown: ShutdownHandle,
         backend: BackendFactory,
+        apps: AppSource,
     ) -> Result<Self, StartError> {
         let models = Arc::new(SiglipSource::new(config.models_dir.clone()));
-        Self::start_with_models(config, shutdown, backend, models)
+        Self::start_with_models(config, shutdown, backend, models, apps)
     }
 
     /// Like `start_with_backend`, with another photo model source. Tests use a fake.
@@ -74,10 +78,11 @@ impl Engine {
         shutdown: ShutdownHandle,
         backend: BackendFactory,
         models: Arc<dyn ImageModelSource>,
+        apps: AppSource,
     ) -> Result<Self, StartError> {
         let text = Arc::new(SiglipTextSource::new(config.models_dir.clone()));
         let query_model = Arc::new(QueryModel::new(text, QUERY_MODEL_UNLOAD_AFTER));
-        Self::start_with_sources(config, shutdown, backend, models, query_model)
+        Self::start_with_sources(config, shutdown, backend, models, query_model, apps)
     }
 
     /// Like `start_with_models`, with the text model for queries too.
@@ -87,6 +92,7 @@ impl Engine {
         backend: BackendFactory,
         models: Arc<dyn ImageModelSource>,
         query_model: Arc<QueryModel>,
+        apps: AppSource,
     ) -> Result<Self, StartError> {
         private_dir(&config.data_dir)?;
         let lock_file = instance::take_lock(&config.data_dir.join("engine.lock"))?;
@@ -97,6 +103,7 @@ impl Engine {
         db.write(|tx| core_photos::enqueue_missing(tx, photos::MODEL_KEY))?;
         // The name index is loaded before the first scan, so that the scan misses nothing.
         let names = Arc::new(NameIndex::load(&db.reader()?)?);
+        let usages = Usages::load(&db.reader()?)?;
         let photo_index = Arc::new(PhotoIndex::new(photos::MODEL_KEY));
         let sink: Arc<dyn ChangeSink> = Arc::new(Sinks(vec![
             names.clone() as Arc<dyn ChangeSink>,
@@ -130,7 +137,11 @@ impl Engine {
             stopping: false.into(),
             registry: Registry::default(),
             home_dir: config.home_dir.clone(),
+            apps: Catalog::new(apps),
+            usages,
         });
+        // The list is read in the background, so that starting does not wait for it.
+        shared.apps.reload_in_background();
         let listener = match Listener::bind(&config.socket_path) {
             Ok(listener) => listener,
             Err(e) => {
@@ -422,6 +433,7 @@ mod tests {
             query: "x".into(),
             limit: 5,
             photos: true,
+            apps: false,
         };
         assert!(matches!(
             call(&mut stream, &mut reader, 3, search),

@@ -73,6 +73,7 @@ fn start(home: &Home) -> Engine {
         Box::new(spotcast_core::watch::system_backend),
         Arc::new(FakeImages),
         Arc::new(query_model),
+        spotcast_engine::apps::fixed_apps(Vec::new()),
     )
     .unwrap()
 }
@@ -109,6 +110,7 @@ fn similar(client: &mut Client, path: &std::path::Path, limit: u32) -> Vec<Resul
             complete: true,
             items,
             photos,
+            ..
         } => {
             assert!(items.is_empty());
             photos
