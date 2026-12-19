@@ -64,6 +64,22 @@ Photos are indexed in the background once their models are downloaded, which tak
 Data is kept in `~/.local/share/spotcast`, and the engine listens on a socket that only
 you can open.
 
+### Launcher
+
+A search window that appears at once. It is a Tauri app, so it needs WebKit and Node to
+build (Debian and Ubuntu: `libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev
+libayatana-appindicator3-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev
+build-essential pkg-config`, Node 22 or newer; Arch: `webkit2gtk-4.1 gtk3 librsvg`):
+
+```sh
+(cd app && npm ci && npm run build)
+cargo build --release -p spotcast-launcher
+target/release/spotcast toggle      # starts the launcher if needed, then shows or hides it
+```
+
+Bind `spotcast toggle` to a key. Window rules and measurements for Hyprland are in
+[docs/LAUNCHER.md](docs/LAUNCHER.md). It does not search yet.
+
 ### Filters
 
 Filters go inside the search text and narrow every part of the results:

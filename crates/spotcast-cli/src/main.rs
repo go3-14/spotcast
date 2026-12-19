@@ -2,6 +2,7 @@
 
 mod client;
 mod engine_cmds;
+mod launcher_cmds;
 mod photos;
 mod render;
 
@@ -49,6 +50,8 @@ enum Command {
     Failures,
     /// Try the files that failed again.
     Retry,
+    /// Show the launcher window, or hide it if it is shown. Starts it if it is not running.
+    Toggle,
     /// Start the engine at login.
     Service {
         #[command(subcommand)]
@@ -83,6 +86,7 @@ fn main() -> ExitCode {
         Some(Command::Settings(args)) => engine_cmds::settings(args),
         Some(Command::Failures) => engine_cmds::failures(),
         Some(Command::Retry) => engine_cmds::retry(),
+        Some(Command::Toggle) => launcher_cmds::toggle(),
         Some(Command::Service { command }) => engine_cmds::service(command),
     };
     match result {

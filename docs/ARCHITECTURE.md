@@ -26,6 +26,7 @@ CLI (spotcast) ────┘                                        ├── 
 | `spotcast-platform` | Code that differs by operating system |
 | `spotcast-engine` | The `spotcastd` background service |
 | `spotcast-cli` | The `spotcast` command |
+| `app/src-tauri` (`spotcast-launcher`) | The launcher window (Tauri, React page in `app/`), controlled over its own socket; see [LAUNCHER.md](LAUNCHER.md) |
 
 `spotcast-core` does not depend on `spotcast-models`. It defines the interfaces it needs, and the engine connects the two. Storage and search can then be tested without downloading a model.
 

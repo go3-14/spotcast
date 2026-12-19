@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["crates/*"]
+members = ["crates/*", "app/src-tauri"]
+# Plain `cargo build` leaves out the launcher, which needs the WebKit system packages.
+default-members = ["crates/*"]
 
 [workspace.package]
 version = "0.1.0"

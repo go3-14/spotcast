@@ -17,6 +17,7 @@ use spotcast_core::watch::{
     system_backend,
 };
 use spotcast_core::{ChangeSink, Database, PowerSource, Queue, SystemClock, Worker};
+use spotcast_platform::instance;
 use spotcast_platform::ipc::{Listener, ListenerCloser, Stream};
 use spotcast_platform::private::{private_dir, private_file};
 use spotcast_proto::{Reply, ReplyBody, encode_line, error_code};
@@ -28,7 +29,7 @@ use crate::query_model::{QueryModel, SiglipTextSource};
 use crate::ranking::Usages;
 use crate::settings_api;
 use crate::shared::{Admission, Registry, Shared, ShutdownHandle, lock};
-use crate::{Config, StartError, conn, instance};
+use crate::{Config, StartError, conn};
 
 const STOP_WAIT: Duration = Duration::from_secs(3);
 /// The text model is freed this long after the last search.
@@ -120,7 +121,7 @@ impl Engine {
         private_dir(&config.data_dir)?;
         let lock_file = instance::take_lock(&config.data_dir.join("engine.lock"))?;
         prepare_socket_dir(&config)?;
-        instance::clear_stale_socket(&config.socket_path)?;
+        instance::clear_stale_socket(&config.socket_path, "engine", "SPOTCAST_SOCKET")?;
 
         let db = open_database(&config.data_dir)?;
         db.write(|tx| core_photos::enqueue_missing(tx, photos::MODEL_KEY))?;

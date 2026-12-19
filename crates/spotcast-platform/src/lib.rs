@@ -1,6 +1,7 @@
 //! OS-specific code: open, reveal, apps, autostart and power.
 
 pub mod apps;
+pub mod instance;
 pub mod ipc;
 pub mod launch;
 pub mod memory;
