@@ -14,6 +14,7 @@ use crate::control::{self, CONNECTION_TIME};
 use crate::engine::Engine;
 use crate::machine::{Action, Input, Machine};
 use crate::start::{Options, timing_enabled};
+use crate::suggest;
 
 const WINDOW: &str = "launcher";
 /// The size of the window, in logical pixels. The same as in `tauri.conf.json`.
@@ -129,7 +130,8 @@ pub fn run(options: Options, listener: Listener) -> Result<()> {
             bridge::engine_state,
             bridge::launcher_info,
             bridge::engine_request,
-            bridge::results_painted
+            bridge::results_painted,
+            suggest::common_folders
         ])
         .on_window_event(move |window, event| {
             if window.label() != WINDOW {

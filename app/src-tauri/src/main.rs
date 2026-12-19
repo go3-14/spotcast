@@ -9,6 +9,7 @@ mod control;
 mod engine;
 mod machine;
 mod start;
+mod suggest;
 mod window;
 
 use std::process::ExitCode;

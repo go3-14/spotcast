@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde::Serialize;
 use spotcast_platform::paths;
@@ -63,6 +64,10 @@ pub fn launcher_info() -> Info {
     }
 }
 
+/// How long a change of excluded folders or an added folder may take. Both scan first, and the
+/// engine answers only when the scan is done.
+const SCAN_TIME: Duration = Duration::from_secs(120);
+
 /// One request on a connection of its own, for commands that may be slow. Searches, `hello`
 /// and `shutdown` are not for the page to send this way.
 #[tauri::command]
@@ -73,8 +78,12 @@ pub async fn engine_request(body: Body) -> Result<ReplyBody, String> {
     ) {
         return Err("That request cannot be sent from here.".into());
     }
+    let limit = match body {
+        Body::ChangeSettings { .. } | Body::AddFolder { .. } => SCAN_TIME,
+        _ => REQUEST_TIME,
+    };
     let socket = engine_socket();
-    tauri::async_runtime::spawn_blocking(move || request(&socket, body, REQUEST_TIME))
+    tauri::async_runtime::spawn_blocking(move || request(&socket, body, limit))
         .await
         .map_err(|e| e.to_string())?
 }
