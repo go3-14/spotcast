@@ -20,6 +20,14 @@ export function clean(text: string, spacing = false): string {
   return base.replace(UNSAFE, REPLACEMENT);
 }
 
+// Text with its layout kept: tabs and line feeds stay, carriage returns become line feeds.
+const BLOCK_UNSAFE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g;
+
+/** File contents for a preview: safe to show as text, with tabs and line breaks kept. */
+export function cleanBlock(text: string): string {
+  return text.replace(/\r\n?/g, "\n").replace(BLOCK_UNSAFE, REPLACEMENT);
+}
+
 export function cleanParts(parts: readonly { text: string; hit?: boolean }[], spacing = false): Part[] {
   const out: Part[] = [];
   for (const part of parts) {
