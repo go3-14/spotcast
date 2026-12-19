@@ -1736,6 +1736,10 @@ dependencies = [
 [[package]]
 name = "spotcast-platform"
 version = "0.1.0"
+dependencies = [
+ "directories",
+ "tempfile",
+]
 
 [[package]]
 name = "spotcast-proto"
