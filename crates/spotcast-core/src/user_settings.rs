@@ -209,8 +209,17 @@ mod tests {
     use super::*;
     use crate::db::test_support::temp_db;
 
+    /// A path as this system writes it. Windows needs a drive for a path to be absolute.
+    fn os(path: &str) -> String {
+        if cfg!(windows) && path.starts_with('/') {
+            format!("C:{}", path.replace('/', "\\"))
+        } else {
+            path.to_string()
+        }
+    }
+
     fn chosen() -> Vec<String> {
-        vec!["/data/docs".to_string()]
+        vec![os("/data/docs")]
     }
 
     #[test]
@@ -299,7 +308,7 @@ mod tests {
         ] {
             let change = Change {
                 contents: Some(false),
-                excluded: Some(vec![bad.to_string()]),
+                excluded: Some(vec![os(bad)]),
                 ..Change::default()
             };
             assert!(
@@ -316,20 +325,20 @@ mod tests {
     fn exclusions_compare_whole_components() {
         // "/data/docs/bc" is not inside "/data/docs/b", and is inside "/data/docs".
         assert_eq!(
-            check_exclusion("/data/docs/b/", &chosen()).unwrap(),
-            "/data/docs/b"
+            check_exclusion(&os("/data/docs/b/"), &chosen()).unwrap(),
+            os("/data/docs/b")
         );
         assert_eq!(
-            check_exclusion("/data/docs//bc", &chosen()).unwrap(),
-            "/data/docs/bc"
+            check_exclusion(&os("/data/docs//bc"), &chosen()).unwrap(),
+            os("/data/docs/bc")
         );
-        let with_b = vec!["/data/docs/b".to_string()];
-        assert!(check_exclusion("/data/docs/bc", &with_b).is_err());
+        let with_b = vec![os("/data/docs/b")];
+        assert!(check_exclusion(&os("/data/docs/bc"), &with_b).is_err());
     }
 
     #[test]
     fn a_folder_that_does_not_exist_yet_may_be_excluded() {
-        assert!(check_exclusion("/data/docs/not/yet/there", &chosen()).is_ok());
+        assert!(check_exclusion(&os("/data/docs/not/yet/there"), &chosen()).is_ok());
     }
 
     #[test]
@@ -337,13 +346,13 @@ mod tests {
         let before = UserSettings::default();
         let change = Change {
             excluded: Some(vec![
-                "/data/docs/z".into(),
-                "/data/docs/a".into(),
-                "/data/docs/z/".into(),
+                os("/data/docs/z"),
+                os("/data/docs/a"),
+                os("/data/docs/z/"),
             ]),
             ..Change::default()
         };
         let after = before.with_change(&change, &chosen()).unwrap();
-        assert_eq!(after.excluded, vec!["/data/docs/a", "/data/docs/z"]);
+        assert_eq!(after.excluded, vec![os("/data/docs/a"), os("/data/docs/z")]);
     }
 }
