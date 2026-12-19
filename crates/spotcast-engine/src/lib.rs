@@ -12,6 +12,7 @@ pub mod photos;
 pub mod query_model;
 mod ranking;
 mod requests;
+mod resolve;
 mod search;
 mod shared;
 mod similar;

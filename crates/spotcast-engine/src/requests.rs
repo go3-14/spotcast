@@ -14,6 +14,7 @@ use spotcast_proto::{
 
 use crate::photos::MODEL_KEY;
 use crate::ranking::Usages;
+use crate::resolve;
 use crate::search::{now_seconds, photo_item};
 use crate::shared::Shared;
 use crate::similar;
@@ -69,6 +70,7 @@ pub(crate) fn handle(shared: &Shared, body: Body) -> Reply {
             version: env!("CARGO_PKG_VERSION").to_string(),
         }),
         Body::Similar { path, limit } => similar(shared, &path, limit),
+        Body::Resolve { file_id, path } => resolve::resolve(&shared.db, file_id, &path),
         Body::Status => status(shared),
         Body::Folders => Ok(ReplyBody::Folders {
             folders: folders::list(&shared.db.reader()?)?

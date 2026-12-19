@@ -31,6 +31,10 @@ pub enum ReplyBody {
     },
     /// The search was replaced by a newer one, or the client went away.
     Cancelled,
+    /// The indexed file asked for by `resolve`.
+    File {
+        file: FileRef,
+    },
     Status(StatusInfo),
     Folders {
         folders: Vec<FolderInfo>,
@@ -141,6 +145,17 @@ pub struct AppItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
     pub name_parts: Vec<Part>,
+}
+
+/// An indexed file, as the engine knows it right now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileRef {
+    pub id: i64,
+    pub path: String,
+    /// file, folder, photo and so on, as in search results.
+    pub kind: String,
+    /// False when the file is no longer on disk, but is still in the index.
+    pub exists: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

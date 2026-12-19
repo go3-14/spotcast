@@ -614,7 +614,7 @@ fn word_start_alignment(entry: &Entry, q: &Query) -> Option<Vec<usize>> {
     let (&first, rest) = q.compact.split_first()?;
     entry.word_starts.iter().find_map(|&start| {
         let text = &entry.folded[start..];
-        if text.chars().next() != Some(first) {
+        if !text.starts_with(first) {
             return None;
         }
         let base = entry.char_index(start);
