@@ -6,10 +6,13 @@
 
 pub mod launcher;
 mod lines;
+mod preview;
 mod reply;
 mod request;
 
 pub use lines::{Line, read_line};
+pub use preview::{DEFAULT_PREVIEW_PX, MAX_PREVIEW_PX, MIN_PREVIEW_PX, Preview, PreviewContent};
+
 pub use reply::{
     AppItem, FailureInfo, FileRef, FolderInfo, Part, PhotoStatus, Reason, Reply, ReplyBody,
     ResultItem, StatusInfo, error_code,

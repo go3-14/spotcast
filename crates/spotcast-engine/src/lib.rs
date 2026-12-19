@@ -8,6 +8,7 @@ mod merge;
 pub mod photo_index;
 mod photo_query;
 pub mod photos;
+mod preview;
 pub mod query_model;
 mod ranking;
 mod requests;

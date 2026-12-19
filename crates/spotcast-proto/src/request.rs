@@ -45,6 +45,23 @@ pub enum Body {
         file_id: i64,
         path: String,
     },
+    /// The stored thumbnail of the indexed photo `path`. Replies `thumbnail`, or
+    /// `not_found` when there is none. Same check as `resolve`.
+    Thumbnail {
+        file_id: i64,
+        path: String,
+    },
+    /// What to show for the indexed file `path`. Text comes from the index; a photo is
+    /// decoded from disk. `line` starts the text at most 5 lines before it, and `max_px`
+    /// is the longer side of a photo, from 64 to 1600 (default 800). Replies `preview`.
+    Preview {
+        file_id: i64,
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        line: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_px: Option<u32>,
+    },
     Status,
     Folders,
     AddFolder {

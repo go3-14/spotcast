@@ -16,6 +16,7 @@ name = "spotcastd"
 path = "src/main.rs"
 
 [dependencies]
+base64 = "0.22"
 rusqlite.workspace = true
 sha2.workspace = true
 spotcast-core = { path = "../spotcast-core" }
