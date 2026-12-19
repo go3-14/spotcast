@@ -143,6 +143,16 @@ pub fn list() -> Vec<App> {
     }
 }
 
+/// Whether `id` has the shape of an application id: the name of one desktop file, with no
+/// folders, no control characters and the `.desktop` ending. Anything else is refused
+/// before the list is read, both when starting an app and when fetching its icon.
+pub fn plain_id(id: &str) -> bool {
+    id.len() > ".desktop".len()
+        && id.ends_with(".desktop")
+        && !id.starts_with('.')
+        && !id.chars().any(|c| c == '/' || c == '\\' || c.is_control())
+}
+
 /// The command that starts the application `id`. The id must be one `list` returns; any
 /// other id, including one with a path in it, is `NotFound`.
 pub fn command(id: &str) -> Result<LaunchCommand, AppError> {

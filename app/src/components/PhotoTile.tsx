@@ -10,6 +10,7 @@ interface Props {
   selected: boolean;
   onSelect: (key: string) => void;
   onActivate: (key: string) => void;
+  onMenu: (key: string) => void;
 }
 
 /** A tile starts loading its picture this far before it comes into the list's view. */
@@ -52,7 +53,7 @@ type Picture = "loading" | "shown" | "missing";
  * picture is asked of the program only when the tile is near the view. With no picture the
  * name stands in the picture's place, as before thumbnails existed.
  */
-export const PhotoTile = memo(function PhotoTile({ item, id, selected, onSelect, onActivate }: Props) {
+export const PhotoTile = memo(function PhotoTile({ item, id, selected, onSelect, onActivate, onMenu }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const near = useNear(ref);
   const [picture, setPicture] = useState<Picture>("loading");
@@ -69,6 +70,10 @@ export const PhotoTile = memo(function PhotoTile({ item, id, selected, onSelect,
       onMouseDown={(e) => e.preventDefault()}
       onClick={() => onSelect(item.key)}
       onDoubleClick={() => onActivate(item.key)}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        onMenu(item.key);
+      }}
     >
       <div className="tile-picture" ref={ref}>
         {near && picture !== "missing" && (

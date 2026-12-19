@@ -6,6 +6,7 @@
 //! `open` waits up to 1.5 seconds for `xdg-open`, and `reveal` can block for a few seconds
 //! while the file manager answers. Both must be called off the UI thread.
 
+use std::ffi::OsString;
 use std::fmt;
 use std::path::Path;
 
@@ -45,15 +46,22 @@ impl std::error::Error for OpenError {}
 /// 1.5 seconds, it is left alone and counted as opened, so this can take up to 1.5 seconds.
 /// Call it off the UI thread.
 pub fn open(path: &Path) -> Result<(), OpenError> {
+    open_with_env(path, &[])
+}
+
+/// `open` with environment changes for the opener, as in `launch::spawn_detached_with_env`.
+/// The launcher passes the variables it set itself back to their values at start, so a
+/// program opened from it does not inherit them.
+pub fn open_with_env(path: &Path, env: &[(OsString, Option<OsString>)]) -> Result<(), OpenError> {
     #[cfg(unix)]
     {
         let path_var = std::env::var_os("PATH");
         let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR");
-        unix::open_with(path, path_var.as_deref(), runtime_dir.as_deref())
+        unix::open_with(path, path_var.as_deref(), runtime_dir.as_deref(), env)
     }
     #[cfg(not(unix))]
     {
-        let _ = path;
+        let _ = (path, env);
         Err(OpenError::Unsupported)
     }
 }
@@ -64,15 +72,20 @@ pub fn open(path: &Path) -> Result<(), OpenError> {
 ///
 /// This can block for up to about three seconds. Callers must run it off their UI thread.
 pub fn reveal(path: &Path) -> Result<(), OpenError> {
+    reveal_with_env(path, &[])
+}
+
+/// `reveal` with environment changes for the programs it starts (see `open_with_env`).
+pub fn reveal_with_env(path: &Path, env: &[(OsString, Option<OsString>)]) -> Result<(), OpenError> {
     #[cfg(unix)]
     {
         let path_var = std::env::var_os("PATH");
         let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR");
-        unix::reveal_with(path, path_var.as_deref(), runtime_dir.as_deref())
+        unix::reveal_with(path, path_var.as_deref(), runtime_dir.as_deref(), env)
     }
     #[cfg(not(unix))]
     {
-        let _ = path;
+        let _ = (path, env);
         Err(OpenError::Unsupported)
     }
 }
@@ -140,26 +153,28 @@ mod unix {
         path: &Path,
         path_var: Option<&OsStr>,
         runtime_dir: Option<&OsStr>,
+        env: &[(OsString, Option<OsString>)],
     ) -> Result<(), OpenError> {
         check(path, true)?;
-        open_item(path.as_os_str(), path_var, runtime_dir)
+        open_item(path.as_os_str(), path_var, runtime_dir, env)
     }
 
     pub(super) fn reveal_with(
         path: &Path,
         path_var: Option<&OsStr>,
         runtime_dir: Option<&OsStr>,
+        env: &[(OsString, Option<OsString>)],
     ) -> Result<(), OpenError> {
         check(path, false)?;
         let mut argv = vec![OsString::from("gdbus")];
         argv.extend(show_items_args(path));
-        if run_to_end(&argv, path_var, runtime_dir).is_ok() {
+        if run_to_end(&argv, path_var, runtime_dir, env).is_ok() {
             return Ok(());
         }
         // Without a file manager, the parent folder is the next best thing. A path that
         // has no parent is the root, which is opened itself.
         let target = path.parent().unwrap_or(path);
-        open_with(target, path_var, runtime_dir)
+        open_with(target, path_var, runtime_dir, env)
     }
 
     /// Starts `xdg-open` on one item. Exit 0 within 1.5 seconds is success, another exit
@@ -168,9 +183,11 @@ mod unix {
         item: &OsStr,
         path_var: Option<&OsStr>,
         runtime_dir: Option<&OsStr>,
+        env: &[(OsString, Option<OsString>)],
     ) -> Result<(), OpenError> {
         let argv = [OsString::from("xdg-open"), item.to_owned()];
-        let mut child = launch::start(&argv, None, path_var, runtime_dir).map_err(start_error)?;
+        let mut child =
+            launch::start_with_env(&argv, None, path_var, runtime_dir, env).map_err(start_error)?;
         match wait_briefly(&mut child, OPEN_WAIT) {
             Some(status) if status.success() => Ok(()),
             Some(_) => Err(OpenError::Failed),
@@ -200,8 +217,10 @@ mod unix {
         argv: &[OsString],
         path_var: Option<&OsStr>,
         runtime_dir: Option<&OsStr>,
+        env: &[(OsString, Option<OsString>)],
     ) -> Result<(), OpenError> {
-        let mut child = launch::start(argv, None, path_var, runtime_dir).map_err(start_error)?;
+        let mut child =
+            launch::start_with_env(argv, None, path_var, runtime_dir, env).map_err(start_error)?;
         let status = child.wait().map_err(|_| OpenError::Failed)?;
         if status.success() {
             Ok(())
@@ -387,7 +406,7 @@ mod tests {
     }
 
     fn open_with_path(path: &Path, path_var: &OsStr) -> Result<(), OpenError> {
-        unix::open_with(path, Some(path_var), None)
+        unix::open_with(path, Some(path_var), None, &[])
     }
 
     #[test]
@@ -444,7 +463,7 @@ mod tests {
         fake(&bin, "gdbus", &glog, 0);
         fake(&bin, "xdg-open", &log, 0);
         let path = make_item(dir.path(), OsStr::new("it's \"x\" -y.txt"));
-        unix::reveal_with(&path, Some(bin.as_os_str()), None).unwrap();
+        unix::reveal_with(&path, Some(bin.as_os_str()), None, &[]).unwrap();
         let args = args_as_lines(&glog);
         assert_eq!(args.len(), 12);
         assert_eq!(args[11], Vec::<u8>::new());
@@ -466,7 +485,7 @@ mod tests {
         let root = dir.path().join("data");
         fs::create_dir_all(&root).unwrap();
         let path = make_item(&root, OsStr::new("-odd name.txt"));
-        unix::reveal_with(&path, Some(bin.as_os_str()), None).unwrap();
+        unix::reveal_with(&path, Some(bin.as_os_str()), None, &[]).unwrap();
         assert_eq!(
             args_as_lines(&log),
             vec![root.as_os_str().as_bytes().to_vec()]
@@ -481,7 +500,7 @@ mod tests {
         let root = dir.path().join("data");
         fs::create_dir_all(&root).unwrap();
         let path = make_item(&root, OsStr::new("a\"b.txt"));
-        unix::reveal_with(&path, Some(bin.as_os_str()), None).unwrap();
+        unix::reveal_with(&path, Some(bin.as_os_str()), None, &[]).unwrap();
         assert_eq!(
             args_as_lines(&log),
             vec![root.as_os_str().as_bytes().to_vec()]
@@ -559,7 +578,7 @@ mod tests {
         fs::create_dir_all(&root).unwrap();
         let link = root.join("link -x");
         std::os::unix::fs::symlink(root.join("gone.txt"), &link).unwrap();
-        unix::reveal_with(&link, Some(bin.as_os_str()), None).unwrap();
+        unix::reveal_with(&link, Some(bin.as_os_str()), None, &[]).unwrap();
         let args = args_as_lines(&glog);
         assert_eq!(args[10], format!("['{}']", file_uri(&link)).into_bytes());
         assert!(!log.exists());
@@ -576,10 +595,54 @@ mod tests {
         fs::create_dir_all(&root).unwrap();
         let link = root.join("dangling");
         std::os::unix::fs::symlink(root.join("gone.txt"), &link).unwrap();
-        unix::reveal_with(&link, Some(bin.as_os_str()), None).unwrap();
+        unix::reveal_with(&link, Some(bin.as_os_str()), None, &[]).unwrap();
         assert_eq!(
             args_as_lines(&log),
             vec![root.as_os_str().as_bytes().to_vec()]
         );
+    }
+}
+
+#[cfg(all(test, unix))]
+mod env_tests {
+    use std::ffi::OsString;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::unix;
+
+    /// The environment changes reach the program that opens the file, on the opener and on
+    /// the fallback path. A fake `xdg-open` writes the probe variable it sees to a log.
+    #[test]
+    fn open_passes_the_environment_changes_to_the_opener() {
+        let _guard = crate::spawn_guard();
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let log = dir.path().join("probe");
+        let script = bin.join("xdg-open");
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nprintf '%s' \"${{SPOTCAST_PROBE-unset}}\" > '{}'\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let file = dir.path().join("video.mkv");
+        fs::write(&file, b"x").unwrap();
+        let path_var = bin.as_os_str().to_owned();
+        let changes = [(
+            OsString::from("SPOTCAST_PROBE"),
+            Some(OsString::from("from-the-launcher")),
+        )];
+        unix::open_with(&file, Some(&path_var), None, &changes).unwrap();
+        assert_eq!(fs::read_to_string(&log).unwrap(), "from-the-launcher");
+
+        let removed = [(OsString::from("SPOTCAST_PROBE"), None)];
+        fs::remove_file(&log).ok();
+        unix::open_with(&file, Some(&path_var), None, &removed).unwrap();
+        assert_eq!(fs::read_to_string(&log).unwrap(), "unset");
     }
 }

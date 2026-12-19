@@ -4,9 +4,12 @@
 // No console window on Windows.
 #![cfg_attr(all(not(debug_assertions), windows), windows_subsystem = "windows")]
 
+mod actions;
 mod bridge;
 mod control;
 mod engine;
+mod gtk_side;
+mod icons;
 mod machine;
 mod media;
 mod start;
@@ -15,6 +18,8 @@ mod window;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
+    // Before anything can change the environment, so children get the one we started with.
+    actions::remember_startup_env();
     let options = match start::Options::from_args(std::env::args().skip(1)) {
         Ok(options) => options,
         Err(message) => {

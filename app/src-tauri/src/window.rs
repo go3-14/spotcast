@@ -9,9 +9,11 @@ use spotcast_platform::ipc::Listener;
 use spotcast_proto::launcher::{LauncherReply, LauncherRequest};
 use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 
+use crate::actions;
 use crate::bridge;
 use crate::control::{self, CONNECTION_TIME};
 use crate::engine::Engine;
+use crate::icons;
 use crate::machine::{Action, Input, Machine};
 use crate::media::{self, Media};
 use crate::start::{Options, timing_enabled};
@@ -23,7 +25,7 @@ const HEIGHT: f64 = 520.0;
 /// Sent to the page after the window is shown, so it can focus and select its input.
 const SHOWN_EVENT: &str = "launcher-shown";
 
-struct Shared {
+pub(crate) struct Shared {
     machine: Mutex<Machine>,
     started: Instant,
     /// Print timings to stderr (SPOTCAST_LAUNCHER_TIMING=1).
@@ -97,6 +99,21 @@ fn hide_launcher(app: AppHandle, shared: tauri::State<'_, Arc<Shared>>) {
     shared.input(&app, Input::Hide, Instant::now());
 }
 
+/// Hides the launcher while an action runs, because the action has been accepted. It comes
+/// back with `show_again` if the action fails.
+pub fn hide_for_action(app: &AppHandle) {
+    if let Some(shared) = app.try_state::<Arc<Shared>>() {
+        shared.input(app, Input::Hide, Instant::now());
+    }
+}
+
+/// Shows the launcher again after an action that hid it has failed.
+pub fn show_again(app: &AppHandle) {
+    if let Some(shared) = app.try_state::<Arc<Shared>>() {
+        shared.input(app, Input::Show, Instant::now());
+    }
+}
+
 /// The page has painted a frame after the window was shown.
 #[tauri::command]
 fn painted(shared: tauri::State<'_, Arc<Shared>>) {
@@ -141,8 +158,13 @@ pub fn run(options: Options, listener: Listener) -> Result<()> {
             bridge::launcher_info,
             bridge::engine_request,
             bridge::results_painted,
+            actions::open_file,
+            actions::reveal_file,
+            actions::copy_path,
+            actions::launch_app,
             media::preview
         ])
+        .register_asynchronous_uri_scheme_protocol("appicon", icons::serve)
         .on_window_event(move |window, event| {
             if window.label() != WINDOW {
                 return;

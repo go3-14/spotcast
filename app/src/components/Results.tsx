@@ -34,6 +34,8 @@ interface Props {
   session: number;
   onSelect: (key: string) => void;
   onActivate: (key: string) => void;
+  /** Right click on a row: select it and open its menu. */
+  onMenu: (key: string) => void;
   onView: (view: View) => void;
 }
 
@@ -62,7 +64,7 @@ function Header({ title, total, shown, view, onView }: {
 }
 
 /** The list. Sections come in a fixed order, so rows that are on screen do not move. */
-export function Results({ state, home, engineUp, columns, session, onSelect, onActivate, onView }: Props) {
+export function Results({ state, home, engineUp, columns, session, onSelect, onActivate, onMenu, onView }: Props) {
   const box = useRef<HTMLDivElement>(null);
   const v = visibleSections(state.sections, state.view);
   const total = state.sections;
@@ -91,6 +93,7 @@ export function Results({ state, home, engineUp, columns, session, onSelect, onA
         home={home}
         onSelect={onSelect}
         onActivate={onActivate}
+        onMenu={onMenu}
       />
     ));
 
@@ -144,6 +147,7 @@ export function Results({ state, home, engineUp, columns, session, onSelect, onA
                     selected={item.key === state.selectedKey}
                     onSelect={onSelect}
                     onActivate={onActivate}
+                    onMenu={onMenu}
                   />
                 ))}
               </div>

@@ -70,6 +70,7 @@ function grid(items: FileItem[]) {
           selected={false}
           onSelect={() => {}}
           onActivate={() => {}}
+          onMenu={() => {}}
         />
       ))}
     </div>
@@ -122,7 +123,7 @@ describe("photo tiles", () => {
   it("keeps the selection on the tile, whatever the picture", () => {
     const { container } = render(
       <div className="grid">
-        <PhotoTile item={photo(1)} id="a" selected onSelect={() => {}} onActivate={() => {}} />
+        <PhotoTile item={photo(1)} id="a" selected onSelect={() => {}} onActivate={() => {}} onMenu={() => {}} />
       </div>,
     );
     expect(container.querySelector(".tile")!.getAttribute("data-selected")).toBe("true");

@@ -1,6 +1,7 @@
-import { memo } from "react";
+import { memo, useState } from "react";
+import { appIconUrl } from "../actions";
 import { extensionMark, folderLabel, plainText, reasonLabel, shortenMiddle, type Part } from "../format";
-import type { Item } from "../results";
+import type { AppItem, Item } from "../results";
 
 interface Props {
   item: Item;
@@ -9,6 +10,7 @@ interface Props {
   home: string | null;
   onSelect: (key: string) => void;
   onActivate: (key: string) => void;
+  onMenu: (key: string) => void;
 }
 
 /** The matched parts in bold and in the accent colour: not colour only. Always text. */
@@ -28,15 +30,29 @@ export function Marked({ parts }: { parts: readonly Part[] }) {
   );
 }
 
+/** An app's icon from the program. Until it has loaded, or when there is none, the letter. */
+function AppMark({ item }: { item: AppItem }) {
+  const [icon, setIcon] = useState<"loading" | "shown" | "none">("loading");
+  const letter = Array.from(item.name.trim())[0]?.toUpperCase() ?? "?";
+  return (
+    <span className="mark mark-app" aria-hidden="true">
+      {icon !== "none" && (
+        <img
+          className="icon"
+          src={appIconUrl(item.id)}
+          alt=""
+          hidden={icon !== "shown"}
+          onLoad={() => setIcon("shown")}
+          onError={() => setIcon("none")}
+        />
+      )}
+      {icon !== "shown" && letter}
+    </span>
+  );
+}
+
 function Mark({ item }: { item: Item }) {
-  if (item.kind === "app") {
-    const letter = Array.from(item.name.trim())[0]?.toUpperCase() ?? "?";
-    return (
-      <span className="mark mark-app" aria-hidden="true">
-        {letter}
-      </span>
-    );
-  }
+  if (item.kind === "app") return <AppMark item={item} />;
   return (
     <span className="mark mark-file" aria-hidden="true">
       {extensionMark(item.name)}
@@ -45,7 +61,7 @@ function Mark({ item }: { item: Item }) {
 }
 
 /** A 44 px row for an app or a file. Memoized: an unchanged row is not drawn again. */
-export const Row = memo(function Row({ item, id, selected, home, onSelect, onActivate }: Props) {
+export const Row = memo(function Row({ item, id, selected, home, onSelect, onActivate, onMenu }: Props) {
   const name = shortenMiddle(item.nameParts, 56);
   let second: React.ReactNode = null;
   let where = "";
@@ -77,6 +93,10 @@ export const Row = memo(function Row({ item, id, selected, home, onSelect, onAct
       onMouseDown={(e) => e.preventDefault()}
       onClick={() => onSelect(item.key)}
       onDoubleClick={() => onActivate(item.key)}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        onMenu(item.key);
+      }}
     >
       <Mark item={item} />
       <span className="texts">
