@@ -4,8 +4,13 @@
 //! The client picks the `id` of a request, and every reply to it carries the same `id`.
 //! Fields this version does not know are ignored, so old and new versions can talk.
 
+mod preview;
 mod reply;
 mod request;
+
+pub use preview::{
+    DEFAULT_PREVIEW_PX, MAX_PREVIEW_PX, MIN_PREVIEW_PX, Preview, PreviewContent,
+};
 
 pub use reply::{
     AppItem, FailureInfo, FileRef, FolderInfo, Part, PhotoStatus, Reason, Reply, ReplyBody,
