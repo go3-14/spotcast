@@ -11,6 +11,7 @@ pub mod jobs;
 pub mod keywords;
 pub mod names;
 pub mod office;
+pub mod passages;
 pub mod photos;
 pub mod policy;
 pub mod queue;
