@@ -1,7 +1,7 @@
 import { memo, useState } from "react";
 import { appIconUrl } from "../actions";
 import { extensionMark, folderLabel, plainText, reasonLabel, shortenMiddle, type Part } from "../format";
-import type { AppItem, Item } from "../results";
+import { type AppItem, type Item, placeLabel } from "../results";
 
 interface Props {
   item: Item;
@@ -76,7 +76,7 @@ export const Row = memo(function Row({ item, id, selected, home, onSelect, onAct
       second = <Marked parts={item.snippetParts} />;
       secondText = plainText(item.snippetParts);
       if (item.line !== null) where = `line ${item.line}`;
-      else if (item.page !== null) where = `page ${item.page}`;
+      else where = placeLabel(item.fileKind, item.page, item.heading);
     } else {
       secondText = folderLabel(item.path, home);
       second = secondText;

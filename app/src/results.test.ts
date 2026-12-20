@@ -6,6 +6,7 @@ import {
   type WireFile,
   type WireReply,
   initialState,
+  placeLabel,
   mergeSection,
   moveIndex,
   reduce,
@@ -310,4 +311,32 @@ describe("random sequences of replies keep both rules", () => {
       }
     });
   }
+});
+
+describe("where a hit is in a document", () => {
+  it("says slide for a presentation and page for other documents", () => {
+    expect(placeLabel("presentation", 3, null)).toBe("slide 3");
+    expect(placeLabel("document", 2, null)).toBe("page 2");
+    expect(placeLabel("pdf", 1, null)).toBe("page 1");
+  });
+
+  it("adds the heading after the page, and shows a heading alone", () => {
+    expect(placeLabel("presentation", 3, "Results")).toBe("slide 3 · Results");
+    expect(placeLabel("document", null, "Intro")).toBe("Intro");
+    expect(placeLabel("document", null, null)).toBe("");
+  });
+
+  it("shortens a long heading to 60 characters, on one line", () => {
+    const short = placeLabel("document", null, `  a   long\n heading ${"x".repeat(80)}`);
+    expect(Array.from(short).length).toBe(60);
+    expect(short.endsWith("…")).toBe(true);
+    expect(short.startsWith("a long heading xx")).toBe(true);
+  });
+
+  it("reads the heading of a file, and an older engine sends none", () => {
+    const file = fileItem({ id: 1, path: "/d/a.pptx", name: "a.pptx", kind: "presentation", reason: "contents", page: 2, heading: "  Plan " }, "file");
+    expect(file.heading).toBe("Plan");
+    const old = fileItem({ id: 2, path: "/d/b.pdf", name: "b.pdf", kind: "pdf", reason: "contents", page: 4 }, "file");
+    expect(old.heading).toBeNull();
+  });
 });
