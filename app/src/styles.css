@@ -57,6 +57,20 @@ body {
   overflow: hidden;
 }
 
+/* What lies between the search box and the footer. It takes all the height that is left, so the
+   footer stays at the bottom and long content scrolls inside. */
+.body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* A class that sets `display` must not undo the `hidden` attribute. */
+[hidden] {
+  display: none !important;
+}
+
 .search {
   padding: 12px;
   border-bottom: 1px solid var(--border);

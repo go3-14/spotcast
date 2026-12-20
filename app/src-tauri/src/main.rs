@@ -13,6 +13,7 @@ mod icons;
 mod machine;
 mod media;
 mod start;
+mod suggest;
 mod window;
 
 use std::process::ExitCode;

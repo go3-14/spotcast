@@ -2,7 +2,7 @@
 
 Spotcast is a fast, private launcher that finds files by name or by what is inside them, and finds photos by description.
 
-> **Status:** early development. Nothing is usable yet. Progress is tracked in the [milestones](https://github.com/go3-14/spotcast/milestones).
+> **Status:** early development. The launcher works on Linux when built from source; there are no packages yet. Progress is tracked in the [milestones](https://github.com/go3-14/spotcast/milestones).
 
 ## Planned features
 
@@ -78,7 +78,7 @@ target/release/spotcast toggle      # starts the launcher if needed, then shows 
 ```
 
 Bind `spotcast toggle` to a key. Window rules and measurements for Hyprland are in
-[docs/LAUNCHER.md](docs/LAUNCHER.md). It does not search yet.
+[docs/LAUNCHER.md](docs/LAUNCHER.md). It finds apps, files and photos as you type, opens them, and has its own setup and settings.
 
 ### Filters
 

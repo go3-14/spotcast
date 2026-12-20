@@ -1,4 +1,5 @@
 import { act as react, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { makeSettings, makeStatus } from "./testing/fakeEngine";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
@@ -29,7 +30,11 @@ function fakeBackend(actResult: () => Promise<void> = async () => {}) {
     onEngineState: vi.fn(async () => () => {}),
     engineState: vi.fn(async (): Promise<EngineState> => ({ connected: true })),
     home: vi.fn(async () => "/home/u"),
-    request: vi.fn(async () => ({})),
+    request: vi.fn(async (body: { type: string }) =>
+      body.type === "settings"
+        ? { type: "settings", settings: makeSettings() }
+        : { type: "status", ...makeStatus({}) },
+    ),
     resultsPainted: vi.fn(async () => {}),
     act: vi.fn(actResult),
     preview: vi.fn(() => new Promise<never>(() => {})),
