@@ -50,6 +50,8 @@ export interface PreviewRequest {
   path: string;
   /** The line of a text match, from a search result. */
   line: number | null;
+  /** The page of a PDF or slide match, from a search result. */
+  page: number | null;
   /** The longest side of a photo, in pixels. */
   maxPx: number;
 }
@@ -111,6 +113,7 @@ export function tauriBackend(): Backend {
         fileId: request.fileId,
         path: request.path,
         line: request.line,
+        page: request.page,
         maxPx: request.maxPx,
       });
     },

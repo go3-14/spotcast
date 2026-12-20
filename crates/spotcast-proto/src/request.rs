@@ -53,12 +53,15 @@ pub enum Body {
     },
     /// What to show for the indexed file `path`. Text comes from the index; a photo is
     /// decoded from disk. `line` starts the text at most 5 lines before it, and `max_px`
-    /// is the longer side of a photo, from 64 to 1600 (default 800). Replies `preview`.
+    /// is the longer side of a photo, from 64 to 1600 (default 800). `page` starts the
+    /// text of a PDF, presentation or document at that page or slide. Replies `preview`.
     Preview {
         file_id: i64,
         path: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         line: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        page: Option<u32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         max_px: Option<u32>,
     },

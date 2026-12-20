@@ -11,7 +11,10 @@ fn main() -> ExitCode {
     // The PDF reader runs as this program's child. It is handled first, before any
     // configuration or signal handling. See decision 14 in DECISIONS.md.
     let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
-    if args.get(1).is_some_and(|arg| arg == spotcast_engine::pdf::FLAG) {
+    if args
+        .get(1)
+        .is_some_and(|arg| arg == spotcast_engine::pdf::FLAG)
+    {
         return match args.get(2) {
             Some(library) => spotcast_engine::pdf::child::run(library),
             None => ExitCode::FAILURE,

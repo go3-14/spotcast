@@ -422,6 +422,7 @@ pub async fn preview(
     file_id: i64,
     path: String,
     line: Option<u32>,
+    page: Option<u32>,
     max_px: Option<u32>,
 ) -> Result<Preview, String> {
     let (tx, rx) = std::sync::mpsc::channel();
@@ -430,6 +431,7 @@ pub async fn preview(
             file_id,
             path,
             line,
+            page,
             max_px,
         },
         Box::new(move |result| {
@@ -753,6 +755,7 @@ mod tests {
                 file_id: 3,
                 path: "/d/a.txt".into(),
                 line: Some(4),
+                page: None,
                 max_px: None,
             },
             Box::new(move |result| {
@@ -767,6 +770,7 @@ mod tests {
                 file_id: 3,
                 path: "/d/a.txt".into(),
                 line: Some(4),
+                page: None,
                 max_px: None,
             }
         );
@@ -798,6 +802,7 @@ mod tests {
                 file_id: 4,
                 path: "/d/b.txt".into(),
                 line: None,
+                page: None,
                 max_px: Some(600),
             },
             Box::new(move |result| {
@@ -830,6 +835,7 @@ mod tests {
                 file_id: 1,
                 path: "/p/1.jpg".into(),
                 line: None,
+                page: None,
                 max_px: None,
             },
             Box::new(move |result| {

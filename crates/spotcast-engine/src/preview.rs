@@ -9,6 +9,7 @@ use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
 use base64::Engine as _;
 use rusqlite::{Connection, OptionalExtension};
+use spotcast_core::documents::TextFormat;
 use spotcast_core::files::{FileEntry, FileKind};
 use spotcast_core::{Error, photos, policy};
 use spotcast_models::{MAX_FILE_BYTES, decode_photo_bytes, make_thumbnail};
@@ -94,12 +95,14 @@ pub(crate) fn thumbnail(shared: &Shared, file_id: i64, path: &str) -> Result<Rep
     })
 }
 
-/// What the preview pane shows for an indexed file.
+/// What the preview pane shows for an indexed file. `page` starts the text of a document at
+/// that page or slide; `line` starts the text of a plain file.
 pub(crate) fn preview(
     shared: &Shared,
     file_id: i64,
     path: &str,
     line: Option<u32>,
+    page: Option<u32>,
     max_px: Option<u32>,
 ) -> Result<ReplyBody, ApiError> {
     let max_px = max_px.unwrap_or(DEFAULT_PREVIEW_PX);
@@ -118,6 +121,9 @@ pub(crate) fn preview(
         match file.kind {
             FileKind::Text | FileKind::Markdown | FileKind::Code => {
                 text_content(&conn, &file, line)?
+            }
+            FileKind::Pdf | FileKind::Document | FileKind::Presentation => {
+                document_content(&conn, &file, page)?
             }
             FileKind::Image if photos::is_candidate(&file.name) => {
                 image_content(&conn, &file, max_px, exists)?
@@ -171,22 +177,97 @@ fn text_content(
         full.push_str(&text.map_err(db_error)?);
     }
     if full.is_empty() {
-        return Ok(match text_job_state(conn, file.id)?.as_deref() {
-            Some("queued" | "running") => none(NOT_READ_YET),
-            Some(_) => none(CANNOT_READ_TEXT),
-            // An empty file has no job, because there is nothing to read.
-            None if file.size == 0 => PreviewContent::Text {
-                text: String::new(),
-                first_line: 1,
-                truncated: false,
-            },
-            None => none(NO_TEXT),
-        });
+        return unread_text(conn, file, none(NO_TEXT));
     }
     let (first_line, text, truncated) = text_window(&full, line);
     Ok(PreviewContent::Text {
         text,
         first_line,
+        truncated,
+    })
+}
+
+/// The reason there is no text to show: the job is still to run, it failed, or the file
+/// has no job because it is empty. `no_job` is the reason for a file that has a job and no
+/// text, and for one that was never read.
+fn unread_text(
+    conn: &Connection,
+    file: &FileEntry,
+    no_job: PreviewContent,
+) -> Result<PreviewContent, ApiError> {
+    Ok(match text_job_state(conn, file.id)?.as_deref() {
+        Some("queued" | "running") => none(NOT_READ_YET),
+        Some(_) => none(CANNOT_READ_TEXT),
+        // An empty file has no job, because there is nothing to read.
+        None if file.size == 0 => PreviewContent::Text {
+            text: String::new(),
+            first_line: 1,
+            truncated: false,
+        },
+        None => no_job,
+    })
+}
+
+/// The text of a PDF, presentation or document, from the stored sections. With `page`, the
+/// text starts at the first section of that page or slide or a later one. Sections of
+/// different pages are separated by a blank line. Documents have no line numbers, so the
+/// first line is always 1.
+fn document_content(
+    conn: &Connection,
+    file: &FileEntry,
+    page: Option<u32>,
+) -> Result<PreviewContent, ApiError> {
+    // A file kind this engine does not read (such as an old .doc) has no text at all.
+    let read = TextFormat::of(file.kind, file.size, &file.name).is_some();
+    let mut stmt = conn
+        .prepare_cached("SELECT page, text FROM sections WHERE file_id = ?1 ORDER BY ord")
+        .map_err(db_error)?;
+    let mut rows = stmt.query([file.id]).map_err(db_error)?;
+    let mut started = page.is_none();
+    let mut text = String::new();
+    let mut previous: Option<u32> = None;
+    let mut any = false;
+    while let Some(row) = rows.next().map_err(db_error)? {
+        let number: Option<u32> = row.get(0).map_err(db_error)?;
+        if !started {
+            match (page, number) {
+                (Some(wanted), Some(found)) if found >= wanted => started = true,
+                _ => continue,
+            }
+        }
+        if any && number != previous {
+            // A blank line between pages, so that a page break is visible.
+            if !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.push('\n');
+        }
+        let part: String = row.get(1).map_err(db_error)?;
+        text.push_str(&part);
+        any = true;
+        previous = number;
+        if text.len() > TEXT_BYTES {
+            break;
+        }
+    }
+    if !any {
+        if !read {
+            return Ok(none(NO_PREVIEW));
+        }
+        return unread_text(conn, file, none(NO_TEXT));
+    }
+    let mut truncated = false;
+    if text.len() > TEXT_BYTES {
+        let mut end = TEXT_BYTES;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+        truncated = true;
+    }
+    Ok(PreviewContent::Text {
+        text,
+        first_line: 1,
         truncated,
     })
 }

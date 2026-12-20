@@ -7,6 +7,7 @@ import {
   formatBytes,
   formatDate,
   formatDimensions,
+  hasLineNumbers,
   previewMaxPx,
   previewable,
   textLines,
@@ -40,7 +41,8 @@ export function PreviewPane({ backend, item, home }: Props) {
   const id = target?.id;
   const path = target?.path;
   const line = target?.line ?? null;
-  const key = target ? `${target.key}#${line ?? ""}` : null;
+  const page = target?.page ?? null;
+  const key = target ? `${target.key}#${line ?? ""}#${page ?? ""}` : null;
   const [answer, setAnswer] = useState<Answer | null>(null);
 
   useEffect(() => {
@@ -48,7 +50,7 @@ export function PreviewPane({ backend, item, home }: Props) {
     let cancelled = false;
     const timer = setTimeout(() => {
       backend
-        .preview({ fileId: id, path, line, maxPx: previewMaxPx(window.devicePixelRatio) })
+        .preview({ fileId: id, path, line, page, maxPx: previewMaxPx(window.devicePixelRatio) })
         .then(
           (preview) => {
             if (!cancelled) setAnswer({ key, preview });
@@ -62,7 +64,7 @@ export function PreviewPane({ backend, item, home }: Props) {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [backend, key, id, path, line]);
+  }, [backend, key, id, path, line, page]);
 
   if (!target) {
     return (
@@ -95,6 +97,8 @@ function PreviewBody({ preview, line }: { preview: WirePreview; line: number | n
   const codeRef = useRef<HTMLDivElement>(null);
   const matchRef = useRef<HTMLDivElement>(null);
   const lines = content.type === "text" ? textLines(content.text, content.first_line) : [];
+  // Documents have pages, not lines: their text has no line numbers and no matching line.
+  const numbered = hasLineNumbers(preview.kind);
 
   // The matching line of a text search result is kept in view.
   useEffect(() => {
@@ -124,16 +128,18 @@ function PreviewBody({ preview, line }: { preview: WirePreview; line: number | n
       {content.type === "text" && (
         <div className="preview-code" ref={codeRef}>
           {lines.map((row) => {
-            const matched = row.number === line;
+            const matched = numbered && row.number === line;
             return (
               <div
                 key={row.number}
                 ref={matched ? matchRef : undefined}
                 className={matched ? "preview-line preview-line-match" : "preview-line"}
               >
-                <span className="preview-line-no" aria-hidden="true">
-                  {row.number}
-                </span>
+                {numbered && (
+                  <span className="preview-line-no" aria-hidden="true">
+                    {row.number}
+                  </span>
+                )}
                 <span className="preview-line-text">{row.text}</span>
               </div>
             );
