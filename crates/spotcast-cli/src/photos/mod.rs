@@ -113,12 +113,12 @@ pub fn warn_about_photo_precision(model: PhotoModel, photo_precision: Precision)
     }
 }
 
-fn model_store() -> Result<ModelStore> {
+pub(crate) fn model_store() -> Result<ModelStore> {
     Ok(ModelStore::default_location()?)
 }
 
 /// Prints each download file once, then its percentage at most once a second.
-fn download_progress() -> impl FnMut(Progress) {
+pub(crate) fn download_progress() -> impl FnMut(Progress) {
     let mut current: Option<(String, Phase)> = None;
     let mut last = Instant::now();
     move |p: Progress| {

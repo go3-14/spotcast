@@ -5,6 +5,7 @@ pub mod apps;
 mod conn;
 mod engine;
 mod merge;
+pub mod pdf;
 pub mod photo_index;
 mod photo_query;
 pub mod photos;

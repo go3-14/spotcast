@@ -17,7 +17,10 @@ path = "src/main.rs"
 
 [dependencies]
 base64 = "0.22"
+pdfium-render = { version = "=0.9.8", default-features = false, features = ["pdfium_8179", "thread_safe"] }
 rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 sha2.workspace = true
 spotcast-core = { path = "../spotcast-core" }
 spotcast-models = { path = "../spotcast-models" }
@@ -28,7 +31,6 @@ spotcast-proto = { path = "../spotcast-proto" }
 signal-hook.workspace = true
 
 [dev-dependencies]
-serde_json.workspace = true
 tempfile.workspace = true
 
 [lints]

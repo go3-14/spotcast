@@ -25,6 +25,7 @@ use spotcast_proto::{Reply, ReplyBody, encode_line, error_code};
 
 use crate::apps::{AppSource, Catalog, system_apps};
 use crate::photo_index::{PhotoIndex, Sinks};
+use crate::pdf::{Child, PdfHandler, StoreLibrary};
 use crate::photos::{self, ImageModelSource, PhotoHandler, SiglipSource};
 use crate::query_model::{QueryModel, SiglipTextSource};
 use crate::ranking::Usages;
@@ -141,9 +142,14 @@ impl Engine {
         let scanner = Arc::new(Scanner::new(db.clone(), sink.clone()));
         scanner.set_excluded(settings_api::excluded_paths(&user));
         let photo_handler = PhotoHandler::new(db.clone(), models.clone(), photos::UNLOAD_AFTER);
+        let pdf_handler = PdfHandler::new(
+            db.clone(),
+            Arc::new(StoreLibrary::new(config.models_dir.clone())),
+            Child::current(),
+        );
         let queue = Arc::new(Queue::new(
             db.clone(),
-            vec![text, Arc::new(photo_handler)],
+            vec![text, Arc::new(photo_handler), Arc::new(pdf_handler)],
             Arc::new(SystemPower),
             Arc::new(SystemClock),
         )?);
