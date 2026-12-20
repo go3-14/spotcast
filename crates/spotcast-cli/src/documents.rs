@@ -30,15 +30,18 @@ fn setup() -> Result<()> {
     let store = model_store()?;
     let mut progress = download_progress();
     store.ensure_pdfium(&mut progress)?;
-    match Client::connect() {
-        Ok(mut client) => {
-            client.call(Body::CheckModels)?;
-            println!("PDF reading is ready. PDFs are being read.");
-        }
+    // The library is installed by now, so telling the engine is a courtesy. If it cannot be
+    // told, setup has still worked; a restart of the engine finds the library.
+    let told = Client::connect().and_then(|mut client| client.call(Body::CheckModels));
+    match told {
+        Ok(_) => println!("PDF reading is ready. PDFs are being read."),
         Err(e) if e.downcast_ref::<NotRunning>().is_some() => {
             println!("PDF reading is ready. PDFs will be read when the engine starts.");
         }
-        Err(e) => return Err(e),
+        Err(e) => {
+            println!("PDF reading is ready. PDFs will be read when the engine starts again.");
+            eprintln!("note: the engine could not be told: {e:#}");
+        }
     }
     Ok(())
 }
