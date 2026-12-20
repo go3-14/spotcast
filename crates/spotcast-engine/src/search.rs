@@ -375,6 +375,7 @@ pub(crate) fn photo_item(hit: &PhotoHit) -> ResultItem {
         snippet_parts: Vec::new(),
         line: None,
         page: None,
+        heading: None,
         reason: Reason::LooksLike,
         score: Some(hit.score),
     }
@@ -429,7 +430,7 @@ pub(crate) mod tests {
             .unwrap();
         let queue = Queue::new(
             db.clone(),
-            vec![Arc::new(TextHandler)],
+            vec![Arc::new(TextHandler::new(db.clone()))],
             Arc::new(NoBattery),
             Arc::new(SystemClock),
         )

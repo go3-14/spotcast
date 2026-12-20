@@ -2,15 +2,19 @@
 //! in `docs/ENGINE.md`.
 
 use std::fs::{self, File};
-use std::io::{self, Read};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::ops::Range;
 use std::path::Path;
+use std::sync::Arc;
 
 use rusqlite::{Transaction, params};
 use sha2::{Digest, Sha256};
 
+use crate::db::Database;
+use crate::documents::TextFormat;
 use crate::error::Result;
 use crate::jobs::JobKind;
+use crate::office::{self, Limits, OfficeError};
 use crate::queue::{ClaimedJob, JobError, JobHandler, SaveFn};
 
 /// Larger files are not read. Their old sections are removed.
@@ -27,8 +31,73 @@ const UTF8_BOM: &[u8] = &[0xEF, 0xBB, 0xBF];
 const UTF16_LE_BOM: &[u8] = &[0xFF, 0xFE];
 const UTF16_BE_BOM: &[u8] = &[0xFE, 0xFF];
 
-/// Indexes the text of a file, in sections of at most `SECTION_BYTES`.
-pub struct TextHandler;
+/// Indexes the text of a file, in sections of at most `SECTION_BYTES`. Word and PowerPoint
+/// files are read by the `office` readers. The database is kept so that the old text of a
+/// document that can no longer be read is removed.
+pub struct TextHandler {
+    db: Arc<Database>,
+}
+
+impl TextHandler {
+    pub fn new(db: Arc<Database>) -> Self {
+        Self { db }
+    }
+
+    fn process(&self, job: &ClaimedJob) -> std::result::Result<SaveFn, JobError> {
+        match TextFormat::of(job.file.kind, job.file.size, &job.file.name) {
+            Some(format @ (TextFormat::Docx | TextFormat::Pptx)) => {
+                self.process_office(job, format)
+            }
+            _ => process_plain(job),
+        }
+    }
+
+    fn process_office(
+        &self,
+        job: &ClaimedJob,
+        format: TextFormat,
+    ) -> std::result::Result<SaveFn, JobError> {
+        let id = job.file.id;
+        let path = Path::new(&job.file.path);
+        let meta = match fs::metadata(path) {
+            Ok(meta) => meta,
+            Err(e) => return io_outcome(&e).map(|_| nothing()),
+        };
+        if !meta.is_file() {
+            return Ok(saved(id, None, Vec::new()));
+        }
+        let mut file = match File::open(path) {
+            Ok(file) => file,
+            Err(e) => return io_outcome(&e).map(|_| nothing()),
+        };
+        let hash = match hash_stream(&mut file) {
+            Ok(hash) => hash,
+            Err(e) => return io_outcome(&e).map(|_| nothing()),
+        };
+        if let Err(e) = file.seek(SeekFrom::Start(0)) {
+            return io_outcome(&e).map(|_| nothing());
+        }
+        let limits = Limits::DEFAULT;
+        let read = match format {
+            TextFormat::Pptx => office::pptx::read(file, &limits),
+            _ => office::docx::read(file, &limits),
+        };
+        match read {
+            Ok(sections) => Ok(saved(id, Some(hash), sections)),
+            Err(OfficeError::Io(e)) => io_outcome(&e).map(|_| nothing()),
+            Err(e) => {
+                // The old text must not stay searchable once the file cannot be read.
+                let cleared = self.db.write(|tx| clear(tx, id));
+                if cleared.is_err() {
+                    return Err(JobError::Temporary(
+                        "the old text of the document could not be removed".into(),
+                    ));
+                }
+                Err(JobError::Permanent(e.to_string()))
+            }
+        }
+    }
+}
 
 impl JobHandler for TextHandler {
     fn kind(&self) -> JobKind {
@@ -40,8 +109,25 @@ impl JobHandler for TextHandler {
     }
 
     fn run(&self, jobs: &[ClaimedJob]) -> Vec<std::result::Result<SaveFn, JobError>> {
-        jobs.iter().map(process).collect()
+        jobs.iter().map(|job| self.process(job)).collect()
     }
+}
+
+/// The SHA-256 of a file, read in pieces.
+fn hash_stream(file: &mut File) -> io::Result<Vec<u8>> {
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        match file.read(&mut buf)? {
+            0 => break,
+            n => hasher.update(&buf[..n]),
+        }
+    }
+    Ok(hasher.finalize().to_vec())
+}
+
+fn saved(file_id: i64, hash: Option<Vec<u8>>, sections: Vec<Section>) -> SaveFn {
+    Box::new(move |tx| store(tx, file_id, hash.as_deref(), &sections))
 }
 
 /// One piece of a file's text. Plain text has lines. Documents have pages or headings.
@@ -93,7 +179,7 @@ enum Content {
     Bytes(Vec<u8>),
 }
 
-fn process(job: &ClaimedJob) -> std::result::Result<SaveFn, JobError> {
+fn process_plain(job: &ClaimedJob) -> std::result::Result<SaveFn, JobError> {
     let id = job.file.id;
     let parsed = match load(Path::new(&job.file.path))? {
         Content::Gone => return Ok(nothing()),

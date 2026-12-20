@@ -37,7 +37,7 @@ fn world() -> World {
     })
     .unwrap();
     let clock = Arc::new(FakeClock(AtomicI64::new(START)));
-    let handlers: Vec<Arc<dyn JobHandler>> = vec![Arc::new(TextHandler)];
+    let handlers: Vec<Arc<dyn JobHandler>> = vec![Arc::new(TextHandler::new(db.clone()))];
     let queue = Queue::new(
         db.clone(),
         handlers,
