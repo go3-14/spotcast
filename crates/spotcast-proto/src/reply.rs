@@ -142,6 +142,9 @@ pub struct ResultItem {
     pub line: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page: Option<u32>,
+    /// The slide title or the nearest heading of the hit. Left out when there is none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heading: Option<String>,
     pub reason: Reason,
     /// How well a photo matches, from 0 to 1. Only for `looks_like`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -311,6 +314,7 @@ mod tests {
                     snippet_parts: Vec::new(),
                     line: None,
                     page: None,
+                    heading: None,
                     reason: Reason::Filter,
                     score: None,
                 }],
@@ -349,6 +353,7 @@ mod tests {
                     ],
                     line: Some(12),
                     page: None,
+                    heading: None,
                     reason: Reason::Contents,
                     score: None,
                 }],
@@ -372,6 +377,7 @@ mod tests {
                     snippet_parts: vec![],
                     line: None,
                     page: None,
+                    heading: None,
                     reason: Reason::LooksLike,
                     score: Some(0.125),
                 }],

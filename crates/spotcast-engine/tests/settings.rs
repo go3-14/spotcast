@@ -10,9 +10,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::{Client, Home, WAIT, wait_until};
-use spotcast_core::JobKind;
 use spotcast_core::queue::{ClaimedJob, JobError, JobHandler, SaveFn};
 use spotcast_core::text::TextHandler;
+use spotcast_core::{Database, JobKind};
 use spotcast_engine::photos::SiglipSource;
 use spotcast_engine::query_model::{QueryModel, SiglipTextSource};
 use spotcast_engine::{Config, Engine, ShutdownHandle};
@@ -55,7 +55,9 @@ fn folder_state(client: &mut Client, path: &std::path::Path) -> String {
 }
 
 /// A text handler that is slow, so that text work is still running while the test looks.
-struct SlowText;
+struct SlowText {
+    text: TextHandler,
+}
 
 impl JobHandler for SlowText {
     fn kind(&self) -> JobKind {
@@ -68,7 +70,7 @@ impl JobHandler for SlowText {
 
     fn run(&self, jobs: &[ClaimedJob]) -> Vec<std::result::Result<SaveFn, JobError>> {
         std::thread::sleep(Duration::from_millis(150));
-        TextHandler.run(jobs)
+        self.text.run(jobs)
     }
 }
 
@@ -97,7 +99,11 @@ fn names_are_found_and_the_time_left_is_known_while_text_work_goes_on() {
             Duration::from_secs(600),
         )),
         Arc::new(Vec::new),
-        Arc::new(SlowText),
+        |db: Arc<Database>| {
+            Arc::new(SlowText {
+                text: TextHandler::new(db),
+            })
+        },
     )
     .unwrap();
     let mut client = Client::connect(&home.socket());

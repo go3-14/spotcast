@@ -205,7 +205,10 @@ fn start(home: &Home, models: &Path, limits: Limits) -> Engine {
         Arc::new(Fake),
         query,
         spotcast_engine::apps::fixed_apps(Vec::new()),
-        Arc::new(spotcast_core::text::TextHandler),
+        |db| {
+            Arc::new(spotcast_core::text::TextHandler::new(db))
+                as Arc<dyn spotcast_core::queue::JobHandler>
+        },
         Child {
             exe: Some(PathBuf::from(env!("CARGO_BIN_EXE_spotcastd"))),
             limits,
@@ -515,7 +518,10 @@ fn a_child_that_cannot_start_leaves_the_job_to_retry() {
         Arc::new(Fake),
         query,
         spotcast_engine::apps::fixed_apps(Vec::new()),
-        Arc::new(spotcast_core::text::TextHandler),
+        |db| {
+            Arc::new(spotcast_core::text::TextHandler::new(db))
+                as Arc<dyn spotcast_core::queue::JobHandler>
+        },
         Child {
             exe: Some(PathBuf::from("/nonexistent/spotcastd")),
             limits: Limits::default(),

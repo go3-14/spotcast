@@ -611,6 +611,7 @@ mod tests {
             snippet_parts: vec![],
             line: None,
             page: None,
+            heading: None,
             reason: Reason::Name,
             score: None,
         }

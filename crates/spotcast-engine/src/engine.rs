@@ -99,15 +99,9 @@ impl Engine {
         query_model: Arc<QueryModel>,
         apps: AppSource,
     ) -> Result<Self, StartError> {
-        Self::start_with_text(
-            config,
-            shutdown,
-            backend,
-            models,
-            query_model,
-            apps,
-            Arc::new(TextHandler),
-        )
+        Self::start_with_text(config, shutdown, backend, models, query_model, apps, |db| {
+            Arc::new(TextHandler::new(db))
+        })
     }
 
     /// Like `start_with_sources`, with another handler for text jobs. Tests use a slow one.
@@ -118,7 +112,7 @@ impl Engine {
         models: Arc<dyn ImageModelSource>,
         query_model: Arc<QueryModel>,
         apps: AppSource,
-        text: Arc<dyn JobHandler>,
+        text: impl FnOnce(Arc<Database>) -> Arc<dyn JobHandler>,
     ) -> Result<Self, StartError> {
         Self::start_with_pdf(
             config,
@@ -142,7 +136,7 @@ impl Engine {
         models: Arc<dyn ImageModelSource>,
         query_model: Arc<QueryModel>,
         apps: AppSource,
-        text: Arc<dyn JobHandler>,
+        text: impl FnOnce(Arc<Database>) -> Arc<dyn JobHandler>,
         pdf_child: Child,
     ) -> Result<Self, StartError> {
         private_dir(&config.data_dir)?;
@@ -151,6 +145,7 @@ impl Engine {
         instance::clear_stale_socket(&config.socket_path, "engine", "SPOTCAST_SOCKET")?;
 
         let db = open_database(&config.data_dir)?;
+        let text = text(db.clone());
         db.write(|tx| {
             documents::enqueue_missing(tx)?;
             core_photos::enqueue_missing(tx, photos::MODEL_KEY)

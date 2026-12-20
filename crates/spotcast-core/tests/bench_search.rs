@@ -180,7 +180,7 @@ fn build(
 
     let started = Instant::now();
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
-    let handlers: Vec<Arc<dyn JobHandler>> = vec![Arc::new(TextHandler)];
+    let handlers: Vec<Arc<dyn JobHandler>> = vec![Arc::new(TextHandler::new(db.clone()))];
     let queue = Queue::new(db, handlers, Arc::new(NoBattery), clock).unwrap();
     loop {
         match queue.run_once().unwrap() {

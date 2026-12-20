@@ -38,6 +38,7 @@ export interface WireFile {
   snippet_parts?: WirePart[];
   line?: number | null;
   page?: number | null;
+  heading?: string | null;
   reason: string;
   score?: number | null;
 }
@@ -72,6 +73,7 @@ export interface FileItem {
   snippetParts: Part[];
   line: number | null;
   page: number | null;
+  heading: string | null;
   reason: string;
   sig: string;
 }
@@ -164,9 +166,29 @@ export function fileItem(file: WireFile, kind: "file" | "photo"): FileItem {
     snippetParts: cleanParts(file.snippet_parts ?? [], true),
     line: file.line ?? null,
     page: file.page ?? null,
+    heading: file.heading?.trim() || null,
     reason: file.reason,
     sig: JSON.stringify(file),
   };
+}
+
+/** The longest heading shown, in characters. A longer one ends with an ellipsis. */
+export const HEADING_LIMIT = 60;
+
+/**
+ * Where a hit is in a document: "slide 3 · Results" for a presentation, "page 2" for other
+ * documents, and the heading alone when there is no page. Empty when the place is not known.
+ */
+export function placeLabel(fileKind: string, page: number | null, heading: string | null): string {
+  const parts: string[] = [];
+  if (page !== null) parts.push(`${fileKind === "presentation" ? "slide" : "page"} ${page}`);
+  if (heading) {
+    const oneLine = Array.from(heading.split(/\s+/).filter(Boolean).join(" "));
+    parts.push(
+      oneLine.length <= HEADING_LIMIT ? oneLine.join("") : `${oneLine.slice(0, HEADING_LIMIT - 1).join("")}…`,
+    );
+  }
+  return parts.join(" · ");
 }
 
 function unique(items: Item[]): Item[] {
