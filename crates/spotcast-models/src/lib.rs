@@ -9,6 +9,7 @@ mod decode;
 mod embedding;
 mod encoder;
 mod error;
+mod pdfium;
 mod preprocess;
 mod store;
 

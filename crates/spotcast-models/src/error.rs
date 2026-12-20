@@ -39,6 +39,12 @@ pub enum Error {
     #[error("inference with {path} failed: {message}")]
     Inference { path: PathBuf, message: String },
 
+    #[error("the PDF library archive is not as expected: {message}")]
+    Archive { message: String },
+
+    #[error("{0}")]
+    Unsupported(&'static str),
+
     #[error("could not find a user data directory; set SPOTCAST_MODELS_DIR")]
     NoDataDir,
 

@@ -6,6 +6,7 @@ use std::time::Duration;
 use sha2::{Digest, Sha256};
 
 use crate::catalog::{self, RemoteFile};
+use crate::pdfium;
 use crate::error::{Error, Result};
 use crate::{PhotoModel, Precision};
 
@@ -147,6 +148,21 @@ impl ModelStore {
         })
     }
 
+    /// Makes sure the PDF library is on disk and verified. Only this crate's own download
+    /// path is used, and the library is never loaded here. Returns the library's path.
+    pub fn ensure_pdfium(&self, progress: &mut dyn FnMut(Progress)) -> Result<PathBuf> {
+        pdfium::ensure(&self.pdfium_dir(), &Settings::default(), progress)
+    }
+
+    /// The PDF library, if it is already on disk and verified. Never downloads.
+    pub fn installed_pdfium(&self) -> Option<PathBuf> {
+        pdfium::installed(&self.pdfium_dir())
+    }
+
+    fn pdfium_dir(&self) -> PathBuf {
+        self.root.join("pdfium")
+    }
+
     fn model_dir(&self, model: PhotoModel) -> PathBuf {
         self.root.join(catalog::dir_name(model))
     }
@@ -159,7 +175,7 @@ fn marker_text(file: &RemoteFile) -> String {
 
 /// The path of `dir/<name>` if the file has the expected size and its marker matches.
 /// Reads the size and the marker only. Nothing is downloaded, hashed or written.
-fn installed_file(dir: &Path, file: &RemoteFile) -> Option<PathBuf> {
+pub(crate) fn installed_file(dir: &Path, file: &RemoteFile) -> Option<PathBuf> {
     let dest = dir.join(file.name);
     let marker = dir.join(format!("{}.ok", file.name));
     let size_ok = fs::metadata(&dest).is_ok_and(|m| m.len() == file.size);
