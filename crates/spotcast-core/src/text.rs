@@ -9,6 +9,7 @@ use std::path::Path;
 use rusqlite::{Transaction, params};
 use sha2::{Digest, Sha256};
 
+use crate::documents;
 use crate::error::Result;
 use crate::jobs::JobKind;
 use crate::queue::{ClaimedJob, JobError, JobHandler, SaveFn};
@@ -201,6 +202,7 @@ pub fn store(
 /// Removes the sections and the content hash of a file that can no longer be read.
 pub fn clear(tx: &Transaction<'_>, file_id: i64) -> Result<()> {
     tx.execute("DELETE FROM sections WHERE file_id = ?1", [file_id])?;
+    documents::clear_scanned_pages(tx, file_id)?;
     tx.execute(
         "UPDATE files SET content_hash = NULL WHERE id = ?1",
         [file_id],

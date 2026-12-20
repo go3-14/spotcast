@@ -48,6 +48,24 @@ impl TextFormat {
     }
 }
 
+/// Replaces the pages of a PDF that need OCR, which the caller found by their little text.
+pub fn store_scanned_pages(tx: &Transaction<'_>, file_id: i64, pages: &[u32]) -> Result<()> {
+    clear_scanned_pages(tx, file_id)?;
+    let mut insert = tx.prepare_cached(
+        "INSERT INTO scanned_pages (file_id, page) VALUES (?1, ?2)",
+    )?;
+    for page in pages {
+        insert.execute((file_id, page))?;
+    }
+    Ok(())
+}
+
+/// Removes the list of pages that need OCR, when the text of a file is removed.
+pub fn clear_scanned_pages(tx: &Transaction<'_>, file_id: i64) -> Result<()> {
+    tx.execute("DELETE FROM scanned_pages WHERE file_id = ?1", [file_id])?;
+    Ok(())
+}
+
 fn has_extension(name: &str, wanted: &str) -> bool {
     name.rsplit_once('.')
         .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case(wanted))
