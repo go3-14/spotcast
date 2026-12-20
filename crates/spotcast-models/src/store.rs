@@ -6,8 +6,8 @@ use std::time::Duration;
 use sha2::{Digest, Sha256};
 
 use crate::catalog::{self, RemoteFile};
-use crate::pdfium;
 use crate::error::{Error, Result};
+use crate::pdfium;
 use crate::{PhotoModel, Precision};
 
 /// Bytes of the picture model file, as downloaded.

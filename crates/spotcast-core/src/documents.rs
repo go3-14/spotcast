@@ -51,9 +51,8 @@ impl TextFormat {
 /// Replaces the pages of a PDF that need OCR, which the caller found by their little text.
 pub fn store_scanned_pages(tx: &Transaction<'_>, file_id: i64, pages: &[u32]) -> Result<()> {
     clear_scanned_pages(tx, file_id)?;
-    let mut insert = tx.prepare_cached(
-        "INSERT INTO scanned_pages (file_id, page) VALUES (?1, ?2)",
-    )?;
+    let mut insert =
+        tx.prepare_cached("INSERT INTO scanned_pages (file_id, page) VALUES (?1, ?2)")?;
     for page in pages {
         insert.execute((file_id, page))?;
     }

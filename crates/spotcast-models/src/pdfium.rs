@@ -76,7 +76,8 @@ fn spec() -> Option<PdfiumSpec> {
     None
 }
 
-const UNSUPPORTED: &str = "PDF text reading is not supported on this system. Other files are unaffected.";
+const UNSUPPORTED: &str =
+    "PDF text reading is not supported on this system. Other files are unaffected.";
 
 /// The path of the library if it is on disk and verified. Never downloads.
 pub(crate) fn installed(dir: &Path) -> Option<PathBuf> {
@@ -283,10 +284,7 @@ mod tests {
         let spec = spec_for(library, "lib/libpdfium.so");
         extract(&tgz, &out, &spec).unwrap();
         assert_eq!(fs::read(out.join("libtest.so")).unwrap(), library);
-        assert_eq!(
-            fs::read(out.join(LICENSE_NAME)).unwrap(),
-            b"licence text"
-        );
+        assert_eq!(fs::read(out.join(LICENSE_NAME)).unwrap(), b"licence text");
         assert!(!dir.path().join("escape.txt").exists());
         assert!(!out.join("LICENSE").exists());
         assert!(!out.join("libtest.so.part").exists());
