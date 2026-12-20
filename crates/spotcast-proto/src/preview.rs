@@ -94,6 +94,7 @@ mod tests {
                 file_id: 2,
                 path: "/d/a.txt".into(),
                 line: None,
+                page: None,
                 max_px: None,
             },
         };

@@ -6,7 +6,7 @@ import type { WirePreview, WireContent } from "../preview";
 import { PreviewPane } from "./PreviewPane";
 
 interface Asked {
-  request: { fileId: number; path: string; line: number | null; maxPx: number };
+  request: { fileId: number; path: string; line: number | null; page: number | null; maxPx: number };
   resolve: (preview: WirePreview) => void;
   reject: (error: unknown) => void;
 }
@@ -89,7 +89,13 @@ describe("PreviewPane", () => {
     expect(preview).not.toHaveBeenCalled();
     await settle(1);
     expect(preview).toHaveBeenCalledTimes(1);
-    expect(preview).toHaveBeenCalledWith({ fileId: 1, path: "/home/u/notes/n1.md", line: 7, maxPx: 600 });
+    expect(preview).toHaveBeenCalledWith({
+      fileId: 1,
+      path: "/home/u/notes/n1.md",
+      line: 7,
+      page: null,
+      maxPx: 600,
+    });
   });
 
   it("does not ask for a row the selection left within 120 ms", async () => {
@@ -151,6 +157,25 @@ describe("PreviewPane", () => {
     await settle();
     expect(preview).not.toHaveBeenCalled();
     expect(screen.getByText("Select a file or a photo to see it here.")).toBeTruthy();
+  });
+
+  it("asks for the page of a PDF match and shows its text without line numbers", async () => {
+    const { backend, asked, preview: askFor } = fakeBackend();
+    render(
+      <PreviewPane
+        backend={backend}
+        item={item(1, "report.pdf", { reason: "contents", kind: "pdf", page: 2, line: null })}
+        home="/home/u"
+      />,
+    );
+    await settle();
+    expect(askFor.mock.calls[0]?.[0]).toMatchObject({ page: 2, line: null });
+    await act(async () => {
+      asked[0]!.resolve(preview(text("Page two\nsecond line\n"), { kind: "pdf" }));
+    });
+    expect(document.querySelectorAll(".preview-line")).toHaveLength(2);
+    expect(document.querySelector(".preview-line-no")).toBeNull();
+    expect(document.querySelector(".preview-line-match")).toBeNull();
   });
 
   it("shows text as text, numbered, with the matching line marked and tabs kept", async () => {

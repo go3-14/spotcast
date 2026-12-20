@@ -60,6 +60,8 @@ off. `spotcast status` says how long indexing has left once it has measured enou
 Photos are indexed in the background once their models are downloaded, which takes about
 690 MB: run `target/release/spotcast photos setup` first. Until then, photos are only found by name.
 
+The text of PDFs needs a reader library of about 4 MB: run `target/release/spotcast documents setup` once. Until then, PDFs are only found by name.
+
 `spotcast service install` starts the engine at login as a systemd user service.
 Data is kept in `~/.local/share/spotcast`, and the engine listens on a socket that only
 you can open.

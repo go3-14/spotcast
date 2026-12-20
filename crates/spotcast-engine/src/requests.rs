@@ -8,8 +8,8 @@ use spotcast_core::scan::{ScanOptions, ScanOutcome};
 use spotcast_core::usage::{self, Kind};
 use spotcast_core::{ChangeSink, Database, Error, FileChange};
 use spotcast_proto::{
-    Body, FailureInfo, FolderInfo, MAX_FAILURES_LIMIT, MAX_SEARCH_LIMIT, PROTOCOL, PhotoStatus,
-    ReplyBody, StatusInfo, error_code,
+    Body, FailureInfo, FolderInfo, MAX_FAILURES_LIMIT, MAX_SEARCH_LIMIT, PROTOCOL, PdfStatus,
+    PhotoStatus, ReplyBody, StatusInfo, error_code,
 };
 
 use crate::photos::MODEL_KEY;
@@ -79,8 +79,9 @@ pub(crate) fn handle(shared: &Shared, body: Body) -> Reply {
             file_id,
             path,
             line,
+            page,
             max_px,
-        } => preview::preview(shared, file_id, &path, line, max_px),
+        } => preview::preview(shared, file_id, &path, line, page, max_px),
         Body::Status => status(shared),
         Body::Folders => Ok(ReplyBody::Folders {
             folders: folders::list(&shared.db.reader()?)?
@@ -362,6 +363,20 @@ fn status(shared: &Shared) -> Reply {
         }
         .to_string(),
     };
+    let pdf = PdfStatus {
+        // PDF work switched off with the contents is not work that is left.
+        waiting: if crate::shared::lock(&shared.settings).contents {
+            pdf_waiting(&conn)?
+        } else {
+            0
+        },
+        library: if shared.pdf_library.installed().is_some() {
+            "ready"
+        } else {
+            "missing"
+        }
+        .to_string(),
+    };
     if queue.failed > 0 {
         problems.push(failed_problem(queue.failed));
     }
@@ -384,6 +399,7 @@ fn status(shared: &Shared) -> Reply {
         watched: watch.watched,
         unwatched: watch.unwatched,
         photos,
+        pdf,
         problems,
         progress: progress::progress(shared)?,
     }))
@@ -395,6 +411,18 @@ const PHOTO_SEARCH_PROBLEM: &str = "Photo search is not working: its text model 
 
 const NO_TEXT_MODEL_PROBLEM: &str = "Photo search is off, because its text model is not \
      downloaded. Run `spotcast photos setup`.";
+
+/// PDF jobs that are queued, including those waiting for the library.
+fn pdf_waiting(conn: &rusqlite::Connection) -> Result<u64, ApiError> {
+    let count: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM jobs WHERE kind = 'pdf' AND state = 'queued'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| ApiError::from(spotcast_core::Error::from(e)))?;
+    Ok(u64::try_from(count).unwrap_or(0))
+}
 
 fn failed_problem(failed: u64) -> String {
     let what = if failed == 1 {

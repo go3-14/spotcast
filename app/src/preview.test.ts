@@ -4,6 +4,7 @@ import {
   formatDate,
   formatDimensions,
   gridColumns,
+  hasLineNumbers,
   paneOpenByDefault,
   previewMaxPx,
   previewable,
@@ -113,5 +114,16 @@ describe("text lines", () => {
 
   it("cleans the text the same way names are cleaned, but keeps layout", () => {
     expect(cleanBlock("x\ty\n\u202eevil")).toBe("x\ty\n\ufffdevil");
+  });
+});
+
+describe("hasLineNumbers", () => {
+  it("numbers plain text but not PDFs, documents and presentations", () => {
+    expect(hasLineNumbers("text")).toBe(true);
+    expect(hasLineNumbers("markdown")).toBe(true);
+    expect(hasLineNumbers("code")).toBe(true);
+    for (const kind of ["pdf", "document", "presentation"]) {
+      expect(hasLineNumbers(kind)).toBe(false);
+    }
   });
 });

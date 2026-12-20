@@ -13,6 +13,7 @@ use spotcast_core::{ChangeSink, Database, Queue};
 use spotcast_platform::ipc::Stream;
 
 use crate::apps::Catalog;
+use crate::pdf::LibrarySource;
 use crate::photo_index::PhotoIndex;
 use crate::photos::ImageModelSource;
 use crate::query_model::QueryModel;
@@ -131,6 +132,8 @@ pub(crate) struct Shared {
     pub scanner: Arc<Scanner>,
     pub queue: Arc<Queue>,
     pub photo_models: Arc<dyn ImageModelSource>,
+    /// Where the PDF library is looked for, for `status`.
+    pub pdf_library: Arc<dyn LibrarySource>,
     pub query_model: Arc<QueryModel>,
     /// Set when the last photo search could not use the text model.
     pub photo_search_failed: AtomicBool,

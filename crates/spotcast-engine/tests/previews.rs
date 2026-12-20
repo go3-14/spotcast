@@ -166,6 +166,7 @@ fn preview_body(
             file_id,
             path: path.to_string(),
             line,
+            page: None,
             max_px,
         })
         .pop()

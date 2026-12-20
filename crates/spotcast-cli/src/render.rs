@@ -3,8 +3,8 @@
 use std::path::{MAIN_SEPARATOR, Path};
 
 use spotcast_proto::{
-    AppItem, FailureInfo, FolderInfo, KindProgress, Part, PhotoStatus, ResultItem, SettingsInfo,
-    StatusInfo,
+    AppItem, FailureInfo, FolderInfo, KindProgress, Part, PdfStatus, PhotoStatus, ResultItem,
+    SettingsInfo, StatusInfo,
 };
 
 use crate::photos::escape_control;
@@ -261,6 +261,18 @@ fn photo_line(photos: &PhotoStatus, progress: &KindProgress) -> Option<String> {
     }
 }
 
+/// One line about PDFs, while some are waiting for the library that reads them.
+fn pdf_line(pdf: &PdfStatus) -> Option<String> {
+    if pdf.waiting == 0 || pdf.library == "ready" {
+        None
+    } else {
+        Some(format!(
+            "PDFs are waiting, because their reader is not downloaded: {} waiting. Run `spotcast documents setup` (about 4 MB).",
+            number(pdf.waiting)
+        ))
+    }
+}
+
 /// What the engine is doing, in plain words.
 pub fn status_lines(status: &StatusInfo) -> Vec<String> {
     let left = status.waiting + status.retrying + status.running;
@@ -290,6 +302,9 @@ pub fn status_lines(status: &StatusInfo) -> Vec<String> {
         )
     });
     if let Some(line) = photo_line(&status.photos, &status.progress.photos) {
+        lines.push(line);
+    }
+    if let Some(line) = pdf_line(&status.pdf) {
         lines.push(line);
     }
     if status.on_battery && left > 0 && !status.paused {
@@ -452,6 +467,7 @@ mod tests {
                 waiting: 0,
                 model: "ready".into(),
             },
+            pdf: PdfStatus::default(),
             problems: vec![],
             progress: ProgressInfo::default(),
         }
@@ -656,6 +672,24 @@ mod tests {
 
         // Nothing waiting: no photo line, whatever the model.
         s.photos.waiting = 0;
+        assert_eq!(status_lines(&s).len(), 1);
+    }
+
+    #[test]
+    fn waiting_pdfs_say_how_to_get_the_reader() {
+        let mut s = status();
+        s.pdf = PdfStatus {
+            waiting: 1204,
+            library: "missing".into(),
+        };
+        assert_eq!(
+            status_lines(&s)[1],
+            "PDFs are waiting, because their reader is not downloaded: 1,204 waiting. Run `spotcast documents setup` (about 4 MB)."
+        );
+        // Not counted as work left: the status still says up to date.
+        assert_eq!(status_lines(&s)[0], "Up to date: 98,112 files in 2 folders");
+
+        s.pdf.library = "ready".into();
         assert_eq!(status_lines(&s).len(), 1);
     }
 

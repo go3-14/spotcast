@@ -28,6 +28,7 @@ One file, `spotcast.db`, in the Spotcast data folder.
 | `folders` | Folders the user chose, with their state |
 | `files` | Every file and folder found inside them |
 | `sections` | Text taken from a file: a block of lines, a page or a slide |
+| `scanned_pages` | Pages of a PDF with almost no text but a picture over the page. A list for OCR, which is not done yet |
 | `sections_fts` | Keyword index over `sections`, kept in step by triggers |
 | `passages` | Parts of a section sized for the text model, as byte ranges |
 | `images` | Width and height of a photo, as shown (after rotation) |
@@ -77,6 +78,7 @@ A partial scan uses the same walk, limited to the folders that changed, so both 
 - Pausing survives a restart. On battery, the worker rests for three times as long as it works. The battery setting changes that: `pause` claims no work on battery, and `normal` does not rest. The power is looked at again every 10 seconds while work is held back, since no event comes when it changes.
 - A job whose kind is not ready, such as a photo job without its model, stays queued. It is counted as blocked, not as waiting, and nothing wakes up for it. The same holds for a kind switched off in the settings (`contents` for text, `photos` for photos). Switched-off work is never counted as left or as a problem.
 - Progress is `done` (jobs that finished a try since start) and `left` (queued or running). The time left is measured: the worker keeps finished jobs per kind, with the wall-clock time they took including any rest on battery, for the last 5 minutes of work or 500 jobs. Idle time is never recorded. There is no estimate until 20 jobs of the kind have finished since start, and none while paused, held by the battery setting, blocked, or with nothing left. Photos add the text time left, when that is known.
+- PDF jobs run one at a time, in their own child process (see Documents). A PDF whose library is missing is blocked like a photo without its model.
 - A handler that holds memory is asked to free it when the queue is idle or paused. Once it has nothing to free, it is not asked again.
 
 ## Documents
@@ -95,6 +97,16 @@ PDF, DOCX and PPTX files give text as plain files do, in the same `sections` tab
 - PDFs have a job kind of their own, `pdf`, because they need a library that may be missing. DOCX and PPTX use `text` jobs. The `contents` setting switches both off, and `status` counts both as text.
 - Documents found before Spotcast could read them are queued when the engine starts.
 - A document that cannot be read (encrypted, damaged, or over a limit) loses its old text and its job is marked failed, with a reason that does not name the file.
+
+**PDF reading** (decision 14). pdfium is a C++ library, so it never runs inside the engine. For each PDF the engine starts its own program as a child, `spotcastd --read-pdf LIBRARY`, and gives it the path on stdin. The child loads pdfium, prints one JSON line per page and exits.
+
+- The library is downloaded only by `spotcast documents setup`, pinned by size and SHA-256 (`spotcast-models`, `pdfium.rs`). Until it is there, PDF jobs stay queued and blocked, and `status` says how to get it. Other documents are not affected.
+- Each line is `{"page":N,"text":"...","scanned":bool}`. A page that cannot be read is empty; a document where every page fails is damaged. The end is `{"done":true}`, or `{"error":"encrypted"|"damaged"|"library"}`. The child never writes to stderr.
+- A word split over a line end is joined: pdfium drops the hyphen and marks the break with U+0002, which is removed. Other line ends are kept as they are.
+- `scanned` is true when a page has fewer than 16 characters that are not spaces and one picture covers at least half of the page. The pages are saved in `scanned_pages`.
+- Limits per file: 120 seconds from start to exit, 32 MiB of text over all pages, and 8 MiB for one output line. A child that goes over a limit, that prints a line that is not JSON, or that exits without `done`, is killed and reaped, and the file fails with "could not be read safely".
+- Errors are the same as for documents: encrypted, damaged and too slow are permanent; a child that cannot start or a library that will not load is temporary.
+- The file is hashed by streaming, and if the hash is unchanged nothing runs.
 
 ## Passages
 
@@ -175,6 +187,7 @@ One JSON object per line over a local socket that only the current user can open
 
 - `settings` replies `settings` with the settings. `change_settings` takes any of `contents`, `photos`, `battery` and `excluded` (the whole new list), changes only those, and replies `settings` with the result. A bad battery value, a relative or `..` path, a path outside the chosen folders, or a chosen folder itself replies `invalid`, and nothing changes.
 - `status` has `progress` with `text` and `photos`, each with `done`, `left` and `seconds_left` (left out when not known). An engine that does not send it still parses.
+- `status` has `pdf` with `waiting` (PDF jobs queued, including blocked ones) and `library` (`ready` or `missing`). An engine that does not send it still parses.
 - `search` takes `apps` (default false, left out when false). When true, `results` carries `apps`, left out when empty.
 - A result from a document carries `page` (the slide number for a presentation) and `heading` (the slide title or the nearest heading), each left out when not known. Engines before the heading was added send no `heading`, and clients must cope with that.
 - `used` with `kind` `app` (key: an app id) or `file` (key: an indexed path) records an open and replies `done`. An unknown key replies `not_found`, and an unknown kind `invalid`.
@@ -184,7 +197,7 @@ One JSON object per line over a local socket that only the current user can open
 
 `thumbnail` (file id and path, same check as `resolve`) replies with the stored thumbnail as a base64 JPEG, or `not_found` if the photo has none.
 
-`preview` (file id, path, optional `line` and `max_px`) replies with what the preview pane shows, as `preview`. Its `content` is one of:
+`preview` (file id, path, optional `line`, `page` and `max_px`) replies with what the preview pane shows, as `preview`. For a PDF, presentation or document, `page` starts the stored text at that page or slide, and sections of different pages are separated by a blank line. Such text has no line numbers, and the first line is always 1. Plain text uses `line`. Its `content` is one of:
 
 - `text`: from the stored sections, never from disk. At most 16 KiB, cut on a character boundary, with `first_line` (1-based) and `truncated`. With `line`, the text starts at most 5 lines before it, and later if the line would not fit in 16 KiB. Lines are counted as search counts them, so a `line` from a search result fits. Text of a file whose text job is waiting or running says the text has not been read yet. Only text, markdown and code files have text.
 - `image`: a photo decoded from disk with its EXIF rotation, longer side at most `max_px` (default 800, from 64 to 1600, otherwise `invalid`), never enlarged, as a base64 JPEG. `width` and `height` are the original's, after rotation. Only the photo rules apply: picture formats read by contents, and no file whose contents may not be read. The file is read only if it is still a regular file, not a link that replaced it. At most two photos are decoded at once in the engine; others wait. If the photo cannot be shown, its stored thumbnail is used, at its stored size.

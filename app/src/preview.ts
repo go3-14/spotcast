@@ -90,6 +90,14 @@ export function formatDimensions(width: number, height: number): string {
   return `${width} \u00d7 ${height} px`;
 }
 
+/** File kinds whose text is in pages or slides, which have no line numbers. */
+const PAGED_KINDS = ["pdf", "document", "presentation"];
+
+/** Whether the text of a preview of this file kind is numbered by line. */
+export function hasLineNumbers(kind: string): boolean {
+  return !PAGED_KINDS.includes(kind);
+}
+
 export interface TextLine {
   number: number;
   text: string;

@@ -24,6 +24,7 @@ use spotcast_platform::private::{private_dir, private_file};
 use spotcast_proto::{Reply, ReplyBody, encode_line, error_code};
 
 use crate::apps::{AppSource, Catalog, system_apps};
+use crate::pdf::{Child, LibrarySource, PdfHandler, StoreLibrary};
 use crate::photo_index::{PhotoIndex, Sinks};
 use crate::photos::{self, ImageModelSource, PhotoHandler, SiglipSource};
 use crate::query_model::{QueryModel, SiglipTextSource};
@@ -113,6 +114,31 @@ impl Engine {
         apps: AppSource,
         text: impl FnOnce(Arc<Database>) -> Arc<dyn JobHandler>,
     ) -> Result<Self, StartError> {
+        Self::start_with_pdf(
+            config,
+            shutdown,
+            backend,
+            models,
+            query_model,
+            apps,
+            text,
+            Child::current(),
+        )
+    }
+
+    /// Like `start_with_text`, with the program that reads PDFs as another one. Tests use
+    /// `spotcastd` itself, or a script that stands in for it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_with_pdf(
+        config: Config,
+        shutdown: ShutdownHandle,
+        backend: BackendFactory,
+        models: Arc<dyn ImageModelSource>,
+        query_model: Arc<QueryModel>,
+        apps: AppSource,
+        text: impl FnOnce(Arc<Database>) -> Arc<dyn JobHandler>,
+        pdf_child: Child,
+    ) -> Result<Self, StartError> {
         private_dir(&config.data_dir)?;
         let lock_file = instance::take_lock(&config.data_dir.join("engine.lock"))?;
         prepare_socket_dir(&config)?;
@@ -136,9 +162,12 @@ impl Engine {
         let scanner = Arc::new(Scanner::new(db.clone(), sink.clone()));
         scanner.set_excluded(settings_api::excluded_paths(&user));
         let photo_handler = PhotoHandler::new(db.clone(), models.clone(), photos::UNLOAD_AFTER);
+        let pdf_library: Arc<dyn LibrarySource> =
+            Arc::new(StoreLibrary::new(config.models_dir.clone()));
+        let pdf_handler = PdfHandler::new(db.clone(), pdf_library.clone(), pdf_child);
         let queue = Arc::new(Queue::new(
             db.clone(),
-            vec![text, Arc::new(photo_handler)],
+            vec![text, Arc::new(photo_handler), Arc::new(pdf_handler)],
             Arc::new(SystemPower),
             Arc::new(SystemClock),
         )?);
@@ -154,6 +183,7 @@ impl Engine {
             scanner,
             queue,
             photo_models: models,
+            pdf_library,
             query_model,
             photo_search_failed: false.into(),
             watcher: Mutex::new(watcher),
