@@ -108,6 +108,19 @@ PDF, DOCX and PPTX files give text as plain files do, in the same `sections` tab
 - Errors are the same as for documents: encrypted, damaged and too slow are permanent; a child that cannot start or a library that will not load is temporary.
 - The file is hashed by streaming, and if the hash is unchanged nothing runs.
 
+## Passages
+
+A passage is a byte range of one section, short enough for the text model. Passages are never stored as text: `passages` holds `(section_id, ord, start_byte, end_byte)` and the text is sliced from `sections.text` when needed (`passages::text_of`, which returns an error, never a panic, for a range that no longer fits). They are always rebuilt from `sections`, so nothing else must keep them in step. A rewritten section is deleted and inserted again, and `ON DELETE CASCADE` drops its passages and their vectors. Never use `INSERT OR REPLACE` on `sections` or `passages`. `passages::replace` deletes and inserts in the caller's transaction.
+
+The splitter (`crates/spotcast-core/src/passages.rs`) is pure and knows no model. A `TokenCounter` gives the byte range of every token the model would read, and the number of special tokens it adds. `spotcast-models` has `HfTokenCounter` for a `tokenizer.json` (truncation and padding off); the engine adapts it (`passage_tokens`) because the core must not depend on the models crate.
+
+- **Size.** `ChunkConfig` has `max_tokens` 256, `overlap_tokens` 32 and `model_max_tokens` 512. A passage has at most `min(max_tokens, model_max_tokens - overhead - prefix_tokens)` content tokens, where `prefix_tokens` is the room the caller keeps for a heading and a query or passage prefix. So `tokens + prefix + overhead` never exceeds the model limit. Small passages rank sharper; the overlap keeps a sentence cut at an edge whole in one passage. The overlap must be less than half the size.
+- **Where to cut.** In the second half of the window, the best of: a blank line, a line end, the end of a sentence (`.` `!` `?` followed by white space, or `。` `！` `？`; not "3.14", an initial or a short form such as "Dr."), any white space. The latest cut of the best kind wins. If the second half has none, the first half is searched. If there is no white space at all (a base64 blob, Chinese without spaces and without full stops), the cut is at a token edge.
+- **Overlap.** The next passage starts about `overlap_tokens` before the end of the last, moved forward to a word start, and never more than half way back, so each passage brings new text. A passage inside the one before is dropped.
+- **No loss.** A passage is trimmed of white space. Every byte that is not white space is in at least one passage, and white space only text gives none. This is tested with random and awkward text (Chinese, emoji, combining marks, Windows line ends, long lines, only punctuation, 2 MB).
+- **The tokenizer library gives no offsets**, so `HfTokenCounter` cuts the text into pieces no tokenizer joins (a run of letters and digits, a punctuation mark, a Chinese character, an emoji with its modifiers), tokenizes each piece, and spreads its token count over its characters. The total is exact for WordPiece and may be a little high for SentencePiece; ranges inside a multi-token piece are approximate.
+- **Speed.** The counter is called once per section. Measured in a release build, with a WordPiece tokenizer: counting 32 KiB takes about 3 ms and 2 MiB about 160 ms. Cutting 659,000 tokens (2 MiB) into 2,996 passages takes about 4 ms on top.
+
 ## Photos
 
 Photos can be found by a description. The photo model turns a picture into a vector, the text model turns a query into one, and the closest vectors win. Both are halves of SigLIP2 (decision 10).

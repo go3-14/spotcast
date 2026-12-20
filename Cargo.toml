@@ -35,7 +35,7 @@ sha2 = "0.11"
 signal-hook = "0.3"
 thiserror = "2"
 tempfile = "3"
-tokenizers = { version = "1", default-features = false, features = ["bpe", "normalizers", "convert", "regex"] }
+tokenizers = { version = "1", default-features = false, features = ["bpe", "wordpiece", "normalizers", "convert", "regex"] }
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 
 [profile.release]
