@@ -5,8 +5,8 @@ use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child as Process, Command, ExitStatus, Stdio};
-use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::Arc;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -249,6 +249,12 @@ fn read_document(
     pdf: &Path,
     limits: &Limits,
 ) -> Result<Vec<PageText>, JobError> {
+    // Paths are kept as text, so a name that is not text cannot be sent to the child.
+    let Some(pdf_text) = pdf.to_str() else {
+        return Err(JobError::Permanent(
+            "the file name is not valid text".into(),
+        ));
+    };
     let deadline = Instant::now() + limits.timeout;
     let mut child = Command::new(exe)
         .arg(FLAG)
@@ -261,12 +267,14 @@ fn read_document(
     if let Some(mut stdin) = child.stdin.take() {
         // A short path fits in the pipe, so this does not wait. A child that has already
         // gone makes it fail, which is reported below.
-        let _ = stdin.write_all(pdf.to_string_lossy().as_bytes());
+        let _ = stdin.write_all(pdf_text.as_bytes());
     }
     let Some(stdout) = child.stdout.take() else {
         let _ = child.kill();
         let _ = child.wait();
-        return Err(JobError::Temporary("the PDF reader could not be started".into()));
+        return Err(JobError::Temporary(
+            "the PDF reader could not be started".into(),
+        ));
     };
     let (tx, rx) = mpsc::sync_channel::<Message>(64);
     let max_line = limits.max_line_bytes;
@@ -429,4 +437,405 @@ fn wait_until(child: &mut Process, deadline: Instant) -> Option<ExitStatus> {
 fn kill(child: &mut Process) {
     let _ = child.kill();
     let _ = child.wait();
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    use spotcast_core::queue::{Queue, Step};
+    use spotcast_core::{PowerSource, SystemClock, jobs};
+
+    struct NoBattery;
+
+    impl PowerSource for NoBattery {
+        fn on_battery(&self) -> bool {
+            false
+        }
+    }
+
+    /// Says the library is always there, or never.
+    struct Library(bool);
+
+    impl LibrarySource for Library {
+        fn installed(&self) -> Option<PathBuf> {
+            self.0.then(|| PathBuf::from("library-for-tests"))
+        }
+    }
+
+    /// A child that is a shell script. `body` runs in place of the reader; `pid` is written
+    /// to a file first, so that tests can see whether the process is still there.
+    fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
+        let path = dir.join(name);
+        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    /// True once the process has exited and been reaped.
+    fn gone(pid: u32) -> bool {
+        !Path::new(&format!("/proc/{pid}")).exists()
+    }
+
+    fn pid_of(dir: &Path, name: &str) -> u32 {
+        let text = fs::read_to_string(dir.join(name)).unwrap();
+        text.trim().parse().unwrap()
+    }
+
+    struct Harness {
+        dir: tempfile::TempDir,
+        db: Arc<Database>,
+    }
+
+    impl Harness {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let db = Arc::new(Database::open(&dir.path().join("spotcast.db")).unwrap());
+            db.write(|tx| {
+                tx.execute("INSERT INTO folders (path, added_at) VALUES ('f', 0)", [])?;
+                Ok(())
+            })
+            .unwrap();
+            Self { dir, db }
+        }
+
+        /// Writes a file with these bytes and queues it as a PDF. Returns its id.
+        fn pdf(&self, name: &str, bytes: &[u8]) -> i64 {
+            let path = self.dir.path().join(name);
+            fs::write(&path, bytes).unwrap();
+            self.db
+                .write(|tx| {
+                    tx.execute(
+                        "INSERT INTO files (folder_id, path, name, kind, size, mtime_ns) \
+                         VALUES (1, ?1, ?2, 'pdf', ?3, 1)",
+                        (path.display().to_string(), name, bytes.len() as i64),
+                    )?;
+                    let id = tx.last_insert_rowid();
+                    jobs::enqueue(tx, id, JobKind::Pdf, 0)?;
+                    Ok(id)
+                })
+                .unwrap()
+        }
+
+        fn requeue(&self, id: i64) {
+            self.db
+                .write(|tx| jobs::enqueue(tx, id, JobKind::Pdf, 0))
+                .unwrap();
+        }
+
+        fn handler(&self, library: bool, exe: Option<PathBuf>, limits: Limits) -> PdfHandler {
+            PdfHandler::new(
+                self.db.clone(),
+                Arc::new(Library(library)),
+                Child { exe, limits },
+            )
+        }
+
+        fn queue(&self, handler: PdfHandler) -> Queue {
+            Queue::new(
+                self.db.clone(),
+                vec![Arc::new(handler) as Arc<dyn JobHandler>],
+                Arc::new(NoBattery),
+                Arc::new(SystemClock),
+            )
+            .unwrap()
+        }
+
+        fn run(&self, handler: PdfHandler) -> Step {
+            let queue = self.queue(handler);
+            queue.run_once().unwrap()
+        }
+
+        fn count(&self, sql: &str) -> i64 {
+            self.db
+                .reader()
+                .unwrap()
+                .query_row(sql, [], |r| r.get(0))
+                .unwrap()
+        }
+
+        /// The state and the last error of the PDF job. None once it has succeeded, because
+        /// a finished job is deleted.
+        fn job(&self) -> Option<(String, String)> {
+            self.db
+                .reader()
+                .unwrap()
+                .query_row(
+                    "SELECT state, coalesce(last_error, '') FROM jobs WHERE kind = 'pdf'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .ok()
+        }
+    }
+
+    fn limits(timeout_ms: u64, text: usize, line: usize) -> Limits {
+        Limits {
+            timeout: Duration::from_millis(timeout_ms),
+            max_text_bytes: text,
+            max_line_bytes: line,
+        }
+    }
+
+    const GOOD: &str = r#"printf '%s\n' '{"page":1,"text":"first page words","scanned":false}' '{"page":2,"text":"","scanned":true}' '{"page":3,"text":"third page","scanned":false}' '{"done":true}'"#;
+
+    #[test]
+    fn pages_are_saved_with_their_numbers_and_scanned_pages_listed() {
+        let h = Harness::new();
+        let child_dir = tempfile::tempdir().unwrap();
+        let exe = script(child_dir.path(), "good.sh", GOOD);
+        let id = h.pdf("a.pdf", b"bytes of a pdf");
+        let handler = h.handler(true, Some(exe), Limits::default());
+        assert!(matches!(h.run(handler), Step::Ran { jobs: 1, .. }));
+        assert_eq!(h.job(), None);
+        let pages: String =
+            h.db.reader()
+                .unwrap()
+                .query_row(
+                    "SELECT group_concat(page || ':' || text, ' | ') FROM \
+                   (SELECT page, text FROM sections WHERE file_id = ?1 ORDER BY ord)",
+                    [id],
+                    |r| r.get(0),
+                )
+                .unwrap();
+        assert_eq!(pages, "1:first page words | 3:third page");
+        assert_eq!(
+            h.count(&format!(
+                "SELECT count(*) FROM scanned_pages WHERE file_id = {id} AND page = 2"
+            )),
+            1
+        );
+        assert_eq!(h.count("SELECT count(*) FROM scanned_pages"), 1);
+    }
+
+    #[test]
+    fn an_unchanged_file_is_not_read_again() {
+        let h = Harness::new();
+        let child_dir = tempfile::tempdir().unwrap();
+        let counter = child_dir.path().join("runs");
+        let exe = script(
+            child_dir.path(),
+            "count.sh",
+            &format!("echo x >> '{}'\n{GOOD}", counter.display()),
+        );
+        let id = h.pdf("a.pdf", b"bytes of a pdf");
+        h.run(h.handler(true, Some(exe.clone()), Limits::default()));
+        h.requeue(id);
+        assert!(matches!(
+            h.run(h.handler(true, Some(exe), Limits::default())),
+            Step::Ran { .. }
+        ));
+        assert_eq!(fs::read_to_string(&counter).unwrap().lines().count(), 1);
+        assert_eq!(h.job(), None);
+    }
+
+    /// Each way the child can fail, with the reason the user sees and whether it is retried.
+    #[test]
+    fn every_failure_says_why_and_removes_the_old_text() {
+        let cases: [(&str, &str, Option<&str>); 6] = [
+            (
+                "encrypted",
+                r#"printf '%s\n' '{"error":"encrypted"}'; exit 1"#,
+                Some("the PDF is protected by a password"),
+            ),
+            (
+                "damaged",
+                r#"printf '%s\n' '{"error":"damaged"}'; exit 1"#,
+                Some("the PDF is damaged and cannot be read"),
+            ),
+            (
+                "library",
+                r#"printf '%s\n' '{"error":"library"}'; exit 1"#,
+                None,
+            ),
+            (
+                "silent exit",
+                "exit 3",
+                Some("the PDF could not be read safely"),
+            ),
+            (
+                "unknown error",
+                r#"printf '%s\n' '{"error":"other"}'; exit 1"#,
+                Some("the PDF could not be read safely"),
+            ),
+            (
+                "bad line",
+                "printf 'not json\\n'; exit 0",
+                Some("the PDF could not be read safely"),
+            ),
+        ];
+        for (name, body, reason) in cases {
+            let h = Harness::new();
+            let child_dir = tempfile::tempdir().unwrap();
+            let good = script(child_dir.path(), "good.sh", GOOD);
+            let bad = script(child_dir.path(), "bad.sh", body);
+            let id = h.pdf("a.pdf", b"first version of the file");
+            h.run(h.handler(true, Some(good), Limits::default()));
+            assert!(
+                h.count("SELECT count(*) FROM sections") > 0,
+                "{name}: text was saved"
+            );
+            // The file changes, so the child runs again and fails.
+            fs::write(h.dir.path().join("a.pdf"), b"second version of the file").unwrap();
+            h.requeue(id);
+            h.run(h.handler(true, Some(bad), Limits::default()));
+            let (state, error) = h.job().unwrap();
+            match reason {
+                Some(reason) => {
+                    assert_eq!(state, "failed", "{name}");
+                    assert_eq!(error, reason, "{name}");
+                    assert_eq!(
+                        h.count("SELECT count(*) FROM sections"),
+                        0,
+                        "{name}: old text removed"
+                    );
+                    assert_eq!(h.count("SELECT count(*) FROM scanned_pages"), 0, "{name}");
+                    assert_eq!(
+                        h.count("SELECT count(*) FROM files WHERE content_hash IS NULL"),
+                        1,
+                        "{name}: hash cleared so a later run reads it"
+                    );
+                }
+                None => {
+                    // A missing library is not the file's fault: the old text stays.
+                    assert_eq!(state, "queued", "{name}");
+                    assert_eq!(error, "the PDF library could not be loaded", "{name}");
+                    assert!(
+                        h.count("SELECT count(*) FROM sections") > 0,
+                        "{name}: text kept"
+                    );
+                }
+            }
+            assert!(
+                !error.contains("a.pdf"),
+                "{name}: errors never name the file"
+            );
+        }
+    }
+
+    #[test]
+    fn a_child_that_hangs_is_killed_and_the_file_fails() {
+        let h = Harness::new();
+        let child_dir = tempfile::tempdir().unwrap();
+        // `exec` makes the shell itself become the sleeper, so the process killed is the one
+        // that was started.
+        let exe = script(
+            child_dir.path(),
+            "hang.sh",
+            &format!(
+                "echo $$ > '{}/pid'\nexec sleep 60",
+                child_dir.path().display()
+            ),
+        );
+        h.pdf("a.pdf", b"pdf bytes");
+        h.run(h.handler(true, Some(exe), limits(400, 1 << 20, 1 << 20)));
+        let (state, error) = h.job().unwrap();
+        assert_eq!(state, "failed");
+        assert_eq!(error, "the PDF took too long to read");
+        let pid = pid_of(child_dir.path(), "pid");
+        assert!(gone(pid), "the child is not left running");
+    }
+
+    #[test]
+    fn a_child_that_crashes_fails_the_file_safely() {
+        let h = Harness::new();
+        let child_dir = tempfile::tempdir().unwrap();
+        let exe = script(child_dir.path(), "crash.sh", "kill -9 $$");
+        h.pdf("a.pdf", b"pdf bytes");
+        h.run(h.handler(true, Some(exe), Limits::default()));
+        assert_eq!(
+            h.job(),
+            Some((
+                "failed".to_string(),
+                "the PDF could not be read safely".to_string()
+            ))
+        );
+    }
+
+    #[test]
+    fn a_child_that_floods_its_output_is_killed_at_the_text_limit() {
+        let h = Harness::new();
+        let child_dir = tempfile::tempdir().unwrap();
+        let exe = script(
+            child_dir.path(),
+            "flood.sh",
+            &format!(
+                "echo $$ > '{}/pid'\nexec yes '{{\"page\":1,\"text\":\"xxxxxxxxxxxxxxxx\",\"scanned\":false}}'",
+                child_dir.path().display()
+            ),
+        );
+        h.pdf("a.pdf", b"pdf bytes");
+        h.run(h.handler(true, Some(exe), limits(10_000, 1000, 1 << 20)));
+        assert_eq!(
+            h.job(),
+            Some((
+                "failed".to_string(),
+                "the PDF has too much text to index".to_string()
+            ))
+        );
+        assert!(gone(pid_of(child_dir.path(), "pid")));
+    }
+
+    #[test]
+    fn a_child_that_prints_one_endless_line_is_killed() {
+        let h = Harness::new();
+        let child_dir = tempfile::tempdir().unwrap();
+        let exe = script(
+            child_dir.path(),
+            "endless.sh",
+            &format!(
+                "echo $$ > '{}/pid'\nexec head -c 10000000 /dev/zero",
+                child_dir.path().display()
+            ),
+        );
+        h.pdf("a.pdf", b"pdf bytes");
+        h.run(h.handler(true, Some(exe), limits(10_000, 1 << 30, 4096)));
+        assert_eq!(
+            h.job(),
+            Some((
+                "failed".to_string(),
+                "the PDF could not be read safely".to_string()
+            ))
+        );
+        assert!(gone(pid_of(child_dir.path(), "pid")));
+    }
+
+    #[test]
+    fn without_the_library_the_job_waits_blocked_and_runs_once_it_is_there() {
+        let h = Harness::new();
+        let child_dir = tempfile::tempdir().unwrap();
+        let exe = script(child_dir.path(), "good.sh", GOOD);
+        h.pdf("a.pdf", b"pdf bytes");
+        let queue = h.queue(h.handler(false, Some(exe.clone()), Limits::default()));
+        assert!(matches!(queue.run_once().unwrap(), Step::Idle { .. }));
+        let status = queue.status().unwrap();
+        assert_eq!((status.waiting, status.blocked), (0, 1));
+        assert_eq!(h.job(), Some(("queued".to_string(), String::new())));
+
+        // The library arrives: the same queue, with a handler that now sees it, runs the job.
+        let queue = h.queue(h.handler(true, Some(exe), Limits::default()));
+        queue.wake();
+        assert!(matches!(
+            queue.run_once().unwrap(),
+            Step::Ran { jobs: 1, .. }
+        ));
+        assert_eq!(h.job(), None);
+    }
+
+    #[test]
+    fn a_file_that_became_a_directory_loses_its_text() {
+        let h = Harness::new();
+        let child_dir = tempfile::tempdir().unwrap();
+        let exe = script(child_dir.path(), "good.sh", GOOD);
+        let id = h.pdf("a.pdf", b"pdf bytes");
+        h.run(h.handler(true, Some(exe.clone()), Limits::default()));
+        assert!(h.count("SELECT count(*) FROM sections") > 0);
+        let path = h.dir.path().join("a.pdf");
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        h.requeue(id);
+        h.run(h.handler(true, Some(exe), Limits::default()));
+        assert_eq!(h.count("SELECT count(*) FROM sections"), 0);
+    }
 }

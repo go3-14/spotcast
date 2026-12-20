@@ -56,14 +56,12 @@ pub fn run(library: &OsStr) -> ExitCode {
 fn read_pages(library: &OsStr, path: &str, out: &mut impl Write) -> Result<(), Stop> {
     let bindings = Pdfium::bind_to_library(library).map_err(|_| Stop::Library)?;
     let pdfium = Pdfium::new(bindings);
-    let document = pdfium
-        .load_pdf_from_file(path, None)
-        .map_err(|e| match e {
-            PdfiumError::PdfiumLibraryInternalError(
-                PdfiumInternalError::PasswordError | PdfiumInternalError::SecurityError,
-            ) => Stop::Encrypted,
-            _ => Stop::Damaged,
-        })?;
+    let document = pdfium.load_pdf_from_file(path, None).map_err(|e| match e {
+        PdfiumError::PdfiumLibraryInternalError(
+            PdfiumInternalError::PasswordError | PdfiumInternalError::SecurityError,
+        ) => Stop::Encrypted,
+        _ => Stop::Damaged,
+    })?;
     let pages = document.pages();
     let count = pages.len();
     let mut failed = 0u32;
