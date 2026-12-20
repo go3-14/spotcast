@@ -51,10 +51,9 @@ pub fn result_lines(item: &ResultItem, home: Option<&Path>, bold: bool) -> Vec<S
         format!("  {}", escape_control(&shorten_home(&folder, home))),
     ];
     if !item.snippet_parts.is_empty() {
-        let place = match (item.line, item.page) {
-            (Some(line), _) => format!("{line}: "),
-            (None, Some(page)) => format!("page {page}: "),
-            (None, None) => String::new(),
+        let place = match item.line {
+            Some(line) => format!("{line}: "),
+            None => place_label(item),
         };
         lines.push(format!(
             "  {place}{}",
@@ -62,6 +61,39 @@ pub fn result_lines(item: &ResultItem, home: Option<&Path>, bold: bool) -> Vec<S
         ));
     }
     lines
+}
+
+/// Where a hit is in a document, as "slide 3 · Results", "page 2", or the heading alone,
+/// followed by ": ". Presentations say slide. An empty string when the place is not known.
+fn place_label(item: &ResultItem) -> String {
+    let mut parts = Vec::new();
+    if let Some(page) = item.page {
+        let word = if item.kind == "presentation" {
+            "slide"
+        } else {
+            "page"
+        };
+        parts.push(format!("{word} {page}"));
+    }
+    if let Some(heading) = item.heading.as_deref() {
+        parts.push(escape_control(&short_heading(heading)));
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("{}: ", parts.join(" · "))
+    }
+}
+
+/// A heading on one line, at most 60 characters. A longer one ends with an ellipsis.
+fn short_heading(heading: &str) -> String {
+    let one_line = heading.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one_line.chars().count() <= 60 {
+        return one_line;
+    }
+    let mut short: String = one_line.chars().take(59).collect();
+    short.push('…');
+    short
 }
 
 /// The files, then a "Photos" part with the folder of each photo. A blank line stands
@@ -295,6 +327,7 @@ mod tests {
             ],
             line: Some(12),
             page: None,
+            heading: None,
             reason: Reason::Contents,
             score: None,
         }
@@ -311,6 +344,7 @@ mod tests {
             snippet_parts: vec![],
             line: None,
             page: None,
+            heading: None,
             reason: Reason::LooksLike,
             score: Some(0.2),
         }
@@ -496,6 +530,34 @@ mod tests {
         assert_eq!(bold[0], "\x1b[1mquar\x1b[0mterly.txt");
         assert!(bold[2].contains("\x1b[1mquarter\x1b[0m"));
         assert!(!result_lines(&item(), None, false)[0].contains('\x1b'));
+    }
+
+    #[test]
+    fn a_slide_or_page_is_named_with_its_heading_and_a_heading_can_stand_alone() {
+        let mut slide = item();
+        slide.line = None;
+        slide.kind = "presentation".into();
+        slide.page = Some(3);
+        slide.heading = Some("Results".into());
+        assert!(result_lines(&slide, None, false)[2].starts_with("  slide 3 · Results: "));
+        let mut page = item();
+        page.line = None;
+        page.page = Some(2);
+        assert!(result_lines(&page, None, false)[2].starts_with("  page 2: "));
+        let mut heading_only = item();
+        heading_only.line = None;
+        heading_only.heading = Some("Intro   to\nthe plan".into());
+        assert!(result_lines(&heading_only, None, false)[2].starts_with("  Intro to the plan: "));
+        let mut long = item();
+        long.line = None;
+        long.kind = "presentation".into();
+        long.page = Some(1);
+        long.heading = Some("x".repeat(100));
+        let line = result_lines(&long, None, false)[2].clone();
+        assert!(
+            line.starts_with(&format!("  slide 1 · {}…: ", "x".repeat(59))),
+            "{line}"
+        );
     }
 
     #[test]

@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use spotcast_core::documents;
 use spotcast_core::names::NameIndex;
 use spotcast_core::photos as core_photos;
 use spotcast_core::queue::JobHandler;
@@ -97,15 +98,9 @@ impl Engine {
         query_model: Arc<QueryModel>,
         apps: AppSource,
     ) -> Result<Self, StartError> {
-        Self::start_with_text(
-            config,
-            shutdown,
-            backend,
-            models,
-            query_model,
-            apps,
-            Arc::new(TextHandler),
-        )
+        Self::start_with_text(config, shutdown, backend, models, query_model, apps, |db| {
+            Arc::new(TextHandler::new(db))
+        })
     }
 
     /// Like `start_with_sources`, with another handler for text jobs. Tests use a slow one.
@@ -116,7 +111,7 @@ impl Engine {
         models: Arc<dyn ImageModelSource>,
         query_model: Arc<QueryModel>,
         apps: AppSource,
-        text: Arc<dyn JobHandler>,
+        text: impl FnOnce(Arc<Database>) -> Arc<dyn JobHandler>,
     ) -> Result<Self, StartError> {
         private_dir(&config.data_dir)?;
         let lock_file = instance::take_lock(&config.data_dir.join("engine.lock"))?;
@@ -124,7 +119,11 @@ impl Engine {
         instance::clear_stale_socket(&config.socket_path, "engine", "SPOTCAST_SOCKET")?;
 
         let db = open_database(&config.data_dir)?;
-        db.write(|tx| core_photos::enqueue_missing(tx, photos::MODEL_KEY))?;
+        let text = text(db.clone());
+        db.write(|tx| {
+            documents::enqueue_missing(tx)?;
+            core_photos::enqueue_missing(tx, photos::MODEL_KEY)
+        })?;
         // The name index is loaded before the first scan, so that the scan misses nothing.
         let names = Arc::new(NameIndex::load(&db.reader()?)?);
         let usages = Usages::load(&db.reader()?)?;

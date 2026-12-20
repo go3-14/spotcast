@@ -5,13 +5,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use rusqlite::Transaction;
 
-use super::{BATCH, Existing, Found, MAX_TEXT_BYTES, Plan, ScanReport};
+use super::{BATCH, Existing, Found, Plan, ScanReport};
 use crate::db::Database;
+use crate::documents::TextFormat;
 use crate::error::{Error, Result};
 use crate::files::{ChangeSink, FileChange, FileEntry, FileKind};
 use crate::jobs::{self, JobKind};
 use crate::photos;
-use crate::policy;
 
 /// One step of the write. The steps run in phase order, and each phase runs in batches.
 enum Op<'a> {
@@ -157,8 +157,8 @@ fn apply_op(
         Op::AddFile(found) => {
             let id = insert_row(tx, folder_id, folder_ids, found, changes)?;
             let wanted = Processing::of(found);
-            if wanted.text {
-                jobs::enqueue(tx, id, JobKind::Text, 0)?;
+            if let Some(format) = wanted.text {
+                jobs::enqueue(tx, id, format.job(), 0)?;
             }
             if wanted.photo {
                 jobs::enqueue(tx, id, JobKind::Image, photos::JOB_PRIORITY)?;
@@ -196,8 +196,8 @@ fn apply_op(
             // content hash decides whether there is any work.
             let wanted = Processing::of(&existing.found);
             clear_unwanted(tx, existing.id, wanted, false)?;
-            if wanted.text {
-                jobs::enqueue(tx, existing.id, JobKind::Text, 0)?;
+            if let Some(format) = wanted.text {
+                jobs::enqueue(tx, existing.id, format.job(), 0)?;
             }
             if wanted.photo {
                 jobs::enqueue(tx, existing.id, JobKind::Image, photos::JOB_PRIORITY)?;
@@ -298,23 +298,17 @@ fn subtree_ids(tx: &Transaction<'_>, id: i64) -> Result<Vec<i64>> {
 /// What is done with a file's contents. A file is either text, a photo or neither.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Processing {
-    text: bool,
+    text: Option<TextFormat>,
     photo: bool,
 }
 
 impl Processing {
     fn of(found: &Found) -> Self {
         Self {
-            text: text_wanted(found.kind, found.size, &found.name),
+            text: TextFormat::of(found.kind, found.size, &found.name),
             photo: photos::is_candidate(&found.name),
         }
     }
-}
-
-/// Whether a file's contents should be read for text.
-fn text_wanted(kind: FileKind, size: u64, name: &str) -> bool {
-    let text_kind = matches!(kind, FileKind::Text | FileKind::Markdown | FileKind::Code);
-    text_kind && (1..=MAX_TEXT_BYTES).contains(&size) && policy::may_read_contents(name)
 }
 
 /// The processing of a stored file, from its name, kind and size.
@@ -326,7 +320,7 @@ fn stored_processing(tx: &Transaction<'_>, id: i64) -> Result<Processing> {
     )?;
     let size = u64::try_from(size).unwrap_or(0);
     Ok(Processing {
-        text: text_wanted(kind, size, &name),
+        text: TextFormat::of(kind, size, &name),
         photo: photos::is_candidate(&name),
     })
 }
@@ -337,8 +331,10 @@ fn stored_processing(tx: &Transaction<'_>, id: i64) -> Result<Processing> {
 fn settle_moved(tx: &Transaction<'_>, id: i64, found: &Found, before: Processing) -> Result<()> {
     let after = Processing::of(found);
     clear_unwanted(tx, id, after, before != after)?;
-    if after.text && lacks_text_state(tx, id)? {
-        jobs::enqueue(tx, id, JobKind::Text, 0)?;
+    if let Some(format) = after.text
+        && lacks_text_state(tx, id)?
+    {
+        jobs::enqueue(tx, id, format.job(), 0)?;
     }
     if after.photo && lacks_photo_state(tx, id)? {
         jobs::enqueue(tx, id, JobKind::Image, photos::JOB_PRIORITY)?;
@@ -350,13 +346,14 @@ fn settle_moved(tx: &Transaction<'_>, id: i64, found: &Found, before: Processing
 /// text and photos, so it is cleared when the processing changed or when nothing is
 /// wanted any more.
 fn clear_unwanted(tx: &Transaction<'_>, id: i64, wanted: Processing, changed: bool) -> Result<()> {
-    if !wanted.text {
+    // A file that changed its format loses the text and the job of the old one.
+    if wanted.text.is_none() || changed {
         clear_text(tx, id)?;
     }
     if !wanted.photo {
         clear_photo(tx, id)?;
     }
-    if changed || !(wanted.text || wanted.photo) {
+    if changed || !(wanted.text.is_some() || wanted.photo) {
         tx.execute("UPDATE files SET content_hash = NULL WHERE id = ?1", [id])?;
     }
     Ok(())
@@ -366,7 +363,7 @@ fn clear_unwanted(tx: &Transaction<'_>, id: i64, wanted: Processing, changed: bo
 fn lacks_text_state(tx: &Transaction<'_>, id: i64) -> Result<bool> {
     let lacks: bool = tx.query_row(
         "SELECT content_hash IS NULL AND NOT EXISTS \
-           (SELECT 1 FROM jobs WHERE file_id = ?1 AND kind = 'text') \
+           (SELECT 1 FROM jobs WHERE file_id = ?1 AND kind IN ('text', 'pdf')) \
          FROM files WHERE id = ?1",
         [id],
         |row| row.get(0),
@@ -385,12 +382,12 @@ fn lacks_photo_state(tx: &Transaction<'_>, id: i64) -> Result<bool> {
     Ok(lacks)
 }
 
-/// Removes the sections and text job of a file that must not be read as text.
+/// Removes the sections and text jobs of a file that must not be read as text.
 fn clear_text(tx: &Transaction<'_>, id: i64) -> Result<()> {
     tx.execute("DELETE FROM sections WHERE file_id = ?1", [id])?;
     tx.execute(
-        "DELETE FROM jobs WHERE file_id = ?1 AND kind = ?2",
-        (id, JobKind::Text.as_str()),
+        "DELETE FROM jobs WHERE file_id = ?1 AND kind IN (?2, ?3)",
+        (id, JobKind::Text.as_str(), JobKind::Pdf.as_str()),
     )?;
     Ok(())
 }

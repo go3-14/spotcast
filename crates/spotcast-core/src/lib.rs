@@ -2,6 +2,7 @@
 
 pub mod apps;
 pub mod db;
+pub mod documents;
 pub mod error;
 pub mod files;
 pub mod filters;
@@ -9,6 +10,7 @@ pub mod folders;
 pub mod jobs;
 pub mod keywords;
 pub mod names;
+pub mod office;
 pub mod photos;
 pub mod policy;
 pub mod queue;

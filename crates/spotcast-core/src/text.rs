@@ -2,15 +2,19 @@
 //! in `docs/ENGINE.md`.
 
 use std::fs::{self, File};
-use std::io::{self, Read};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::ops::Range;
 use std::path::Path;
+use std::sync::Arc;
 
 use rusqlite::{Transaction, params};
 use sha2::{Digest, Sha256};
 
+use crate::db::Database;
+use crate::documents::TextFormat;
 use crate::error::Result;
 use crate::jobs::JobKind;
+use crate::office::{self, Limits, OfficeError};
 use crate::queue::{ClaimedJob, JobError, JobHandler, SaveFn};
 
 /// Larger files are not read. Their old sections are removed.
@@ -27,8 +31,73 @@ const UTF8_BOM: &[u8] = &[0xEF, 0xBB, 0xBF];
 const UTF16_LE_BOM: &[u8] = &[0xFF, 0xFE];
 const UTF16_BE_BOM: &[u8] = &[0xFE, 0xFF];
 
-/// Indexes the text of a file, in sections of at most `SECTION_BYTES`.
-pub struct TextHandler;
+/// Indexes the text of a file, in sections of at most `SECTION_BYTES`. Word and PowerPoint
+/// files are read by the `office` readers. The database is kept so that the old text of a
+/// document that can no longer be read is removed.
+pub struct TextHandler {
+    db: Arc<Database>,
+}
+
+impl TextHandler {
+    pub fn new(db: Arc<Database>) -> Self {
+        Self { db }
+    }
+
+    fn process(&self, job: &ClaimedJob) -> std::result::Result<SaveFn, JobError> {
+        match TextFormat::of(job.file.kind, job.file.size, &job.file.name) {
+            Some(format @ (TextFormat::Docx | TextFormat::Pptx)) => {
+                self.process_office(job, format)
+            }
+            _ => process_plain(job),
+        }
+    }
+
+    fn process_office(
+        &self,
+        job: &ClaimedJob,
+        format: TextFormat,
+    ) -> std::result::Result<SaveFn, JobError> {
+        let id = job.file.id;
+        let path = Path::new(&job.file.path);
+        let meta = match fs::metadata(path) {
+            Ok(meta) => meta,
+            Err(e) => return io_outcome(&e).map(|_| nothing()),
+        };
+        if !meta.is_file() {
+            return Ok(saved(id, None, Vec::new()));
+        }
+        let mut file = match File::open(path) {
+            Ok(file) => file,
+            Err(e) => return io_outcome(&e).map(|_| nothing()),
+        };
+        let hash = match hash_stream(&mut file) {
+            Ok(hash) => hash,
+            Err(e) => return io_outcome(&e).map(|_| nothing()),
+        };
+        if let Err(e) = file.seek(SeekFrom::Start(0)) {
+            return io_outcome(&e).map(|_| nothing());
+        }
+        let limits = Limits::DEFAULT;
+        let read = match format {
+            TextFormat::Pptx => office::pptx::read(file, &limits),
+            _ => office::docx::read(file, &limits),
+        };
+        match read {
+            Ok(sections) => Ok(saved(id, Some(hash), sections)),
+            Err(OfficeError::Io(e)) => io_outcome(&e).map(|_| nothing()),
+            Err(e) => {
+                // The old text must not stay searchable once the file cannot be read.
+                let cleared = self.db.write(|tx| clear(tx, id));
+                if cleared.is_err() {
+                    return Err(JobError::Temporary(
+                        "the old text of the document could not be removed".into(),
+                    ));
+                }
+                Err(JobError::Permanent(e.to_string()))
+            }
+        }
+    }
+}
 
 impl JobHandler for TextHandler {
     fn kind(&self) -> JobKind {
@@ -40,16 +109,57 @@ impl JobHandler for TextHandler {
     }
 
     fn run(&self, jobs: &[ClaimedJob]) -> Vec<std::result::Result<SaveFn, JobError>> {
-        jobs.iter().map(process).collect()
+        jobs.iter().map(|job| self.process(job)).collect()
     }
 }
 
-/// One piece of a file's text.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The SHA-256 of a file, read in pieces.
+fn hash_stream(file: &mut File) -> io::Result<Vec<u8>> {
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        match file.read(&mut buf)? {
+            0 => break,
+            n => hasher.update(&buf[..n]),
+        }
+    }
+    Ok(hasher.finalize().to_vec())
+}
+
+fn saved(file_id: i64, hash: Option<Vec<u8>>, sections: Vec<Section>) -> SaveFn {
+    Box::new(move |tx| store(tx, file_id, hash.as_deref(), &sections))
+}
+
+/// One piece of a file's text. Plain text has lines. Documents have pages or headings.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Section {
-    /// 1-based number of the line where the section starts.
-    pub start_line: u32,
+    /// 1-based number of the line where the section starts. None for documents.
+    pub start_line: Option<u32>,
+    /// The page of a PDF or the slide of a presentation, as numbered in the document.
+    pub page: Option<u32>,
+    pub heading: Option<String>,
     pub text: String,
+}
+
+/// The sections of one page, slide or chapter of a document. The text is cleaned, and cut
+/// only where it is longer than `SECTION_BYTES`. Text with nothing but white space gives none.
+pub fn document_sections(page: Option<u32>, heading: Option<&str>, text: &str) -> Vec<Section> {
+    let text = clean(text);
+    if text.trim().is_empty() {
+        return Vec::new();
+    }
+    let heading = heading
+        .map(|h| clean(h).split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|h| !h.is_empty());
+    section_ranges(&text)
+        .into_iter()
+        .map(|range| Section {
+            start_line: None,
+            page,
+            heading: heading.clone(),
+            text: text[range].to_string(),
+        })
+        .collect()
 }
 
 /// What a file's bytes turned into. `hash` is `None` when the file was too big or not
@@ -69,14 +179,16 @@ enum Content {
     Bytes(Vec<u8>),
 }
 
-fn process(job: &ClaimedJob) -> std::result::Result<SaveFn, JobError> {
+fn process_plain(job: &ClaimedJob) -> std::result::Result<SaveFn, JobError> {
     let id = job.file.id;
     let parsed = match load(Path::new(&job.file.path))? {
         Content::Gone => return Ok(nothing()),
         Content::NotRegular | Content::TooBig => Parsed::default(),
         Content::Bytes(bytes) => parse_bytes(&bytes),
     };
-    Ok(Box::new(move |tx| store(tx, id, &parsed)))
+    Ok(Box::new(move |tx| {
+        store(tx, id, parsed.hash.as_deref(), &parsed.sections)
+    }))
 }
 
 fn nothing() -> SaveFn {
@@ -134,31 +246,50 @@ fn parse_bytes(bytes: &[u8]) -> Parsed {
     }
 }
 
-/// Writes the parsed file. Nothing changes if the content hash is the same.
-fn store(tx: &Transaction<'_>, file_id: i64, parsed: &Parsed) -> Result<()> {
+/// Replaces the sections and the content hash of a file. Nothing changes if the content
+/// hash is the same. `hash` is `None` when the contents are not known.
+pub fn store(
+    tx: &Transaction<'_>,
+    file_id: i64,
+    hash: Option<&[u8]>,
+    sections: &[Section],
+) -> Result<()> {
     let current: Option<Vec<u8>> = tx.query_row(
         "SELECT content_hash FROM files WHERE id = ?1",
         [file_id],
         |row| row.get(0),
     )?;
-    if current == parsed.hash {
+    if current.as_deref() == hash {
         return Ok(());
     }
     tx.execute("DELETE FROM sections WHERE file_id = ?1", [file_id])?;
-    for (ord, section) in parsed.sections.iter().enumerate() {
+    for (ord, section) in sections.iter().enumerate() {
         tx.execute(
-            "INSERT INTO sections (file_id, ord, start_line, text) VALUES (?1, ?2, ?3, ?4)",
+            "INSERT INTO sections (file_id, ord, start_line, page, heading, text) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
                 file_id,
                 i64::try_from(ord).unwrap_or(i64::MAX),
                 section.start_line,
+                section.page,
+                section.heading,
                 section.text
             ],
         )?;
     }
     tx.execute(
         "UPDATE files SET content_hash = ?1 WHERE id = ?2",
-        params![parsed.hash, file_id],
+        params![hash, file_id],
+    )?;
+    Ok(())
+}
+
+/// Removes the sections and the content hash of a file that can no longer be read.
+pub fn clear(tx: &Transaction<'_>, file_id: i64) -> Result<()> {
+    tx.execute("DELETE FROM sections WHERE file_id = ?1", [file_id])?;
+    tx.execute(
+        "UPDATE files SET content_hash = NULL WHERE id = ?1",
+        [file_id],
     )?;
     Ok(())
 }
@@ -227,8 +358,9 @@ fn split_sections(text: &str) -> Vec<Section> {
         .into_iter()
         .map(|range| {
             let section = Section {
-                start_line: line,
+                start_line: Some(line),
                 text: text[range.clone()].to_string(),
+                ..Section::default()
             };
             let newlines = text[range].matches('\n').count();
             line = line.saturating_add(u32::try_from(newlines).unwrap_or(u32::MAX));
@@ -338,8 +470,9 @@ mod tests {
         assert_eq!(
             sections,
             [Section {
-                start_line: 1,
-                text: "one\ntwo\n".into()
+                start_line: Some(1),
+                text: "one\ntwo\n".into(),
+                ..Section::default()
             }]
         );
     }
@@ -355,7 +488,7 @@ mod tests {
         let mut line = 1;
         for section in &sections {
             assert!(section.text.len() <= SECTION_BYTES);
-            assert_eq!(section.start_line, line);
+            assert_eq!(section.start_line, Some(line));
             line += section.text.matches('\n').count() as u32;
         }
     }
@@ -366,7 +499,7 @@ mod tests {
         let sections = split_sections(&text);
         assert_eq!(joined(&sections), text);
         assert!(sections.iter().all(|s| s.text.len() <= SECTION_BYTES));
-        assert!(sections.iter().all(|s| s.start_line == 1));
+        assert!(sections.iter().all(|s| s.start_line == Some(1)));
         // Each cut follows a space, so no word is broken.
         assert!(
             sections[..sections.len() - 1]
@@ -391,11 +524,25 @@ mod tests {
         let mut offset = 0;
         for section in &sections {
             let expected = 1 + text[..offset].matches('\n').count() as u32;
-            assert_eq!(section.start_line, expected);
+            assert_eq!(section.start_line, Some(expected));
             offset += section.text.len();
         }
         // The tail of the long line and the last line all start on line 2.
-        assert!(sections[1..].iter().all(|s| s.start_line == 2));
+        assert!(sections[1..].iter().all(|s| s.start_line == Some(2)));
+    }
+
+    #[test]
+    fn a_long_page_keeps_its_number_and_heading_and_loses_nothing() {
+        let text = "word ".repeat(10_000);
+        let sections = document_sections(Some(7), Some(" Two\n lines "), &text);
+        assert!(sections.len() > 1);
+        assert_eq!(joined(&sections), text);
+        for section in &sections {
+            assert_eq!(section.page, Some(7));
+            assert_eq!(section.heading.as_deref(), Some("Two lines"));
+            assert_eq!(section.start_line, None);
+        }
+        assert!(document_sections(Some(1), Some("x"), " \n\t").is_empty());
     }
 
     #[test]

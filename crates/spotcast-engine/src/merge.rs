@@ -136,9 +136,14 @@ pub fn to_item(merged: &Merged) -> Option<ResultItem> {
         Some(n) => parts(name, &n.matched),
         None => parts(name, &[]),
     };
-    let (snippet_parts, line, page) = match &merged.keyword {
-        Some(k) => (parts(&k.snippet, &k.matched), k.line, k.page),
-        None => (Vec::new(), None, None),
+    let (snippet_parts, line, page, heading) = match &merged.keyword {
+        Some(k) => (
+            parts(&k.snippet, &k.matched),
+            k.line,
+            k.page,
+            k.heading.clone(),
+        ),
+        None => (Vec::new(), None, None, None),
     };
     Some(ResultItem {
         id,
@@ -150,6 +155,7 @@ pub fn to_item(merged: &Merged) -> Option<ResultItem> {
         snippet_parts,
         line,
         page,
+        heading,
         reason: merged.reason,
         score: None,
     })

@@ -29,7 +29,7 @@ pub(crate) fn info(settings: &UserSettings) -> SettingsInfo {
 pub(crate) fn disabled_kinds(settings: &UserSettings) -> Vec<JobKind> {
     let mut kinds = Vec::new();
     if !settings.contents {
-        kinds.push(JobKind::Text);
+        kinds.extend([JobKind::Text, JobKind::Pdf]);
     }
     if !settings.photos {
         kinds.push(JobKind::Image);
