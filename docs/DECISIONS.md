@@ -123,3 +123,11 @@ At 0.09, 98% of the correct photos and every short description are kept, and the
 The lowest score of a resized or cropped copy was 0.88, so copies are far above the cut-off.
 
 **Costs:** the counts say how many photos are shown, not how good they are. That was not measured, so the value may change once people have used it.
+
+## 14. PDF text is read by a child process
+
+**Decision:** pdfium, the C++ library that reads PDFs, runs only in a child process. The engine starts its own program as `spotcastd --read-pdf LIBRARY` for each PDF, sends the path on stdin, reads one JSON line per page, and kills the child after 120 seconds or when it prints too much. The library is the pinned build `chromium/8179` of bblanchon/pdfium-binaries, downloaded only by `spotcast documents setup` and checked by size and SHA-256 before use. The Rust side uses `pdfium-render` 0.9.8 with its safe API, so this crate has no `unsafe` of its own.
+
+**Why:** a PDF can be hostile, and a memory error in C++ code would stop the whole engine, taking every other search and index job with it. In a child a crash or a hang costs one file. Reading a 200-page text PDF takes about 0.3 s in the child (debug build, measured on the development laptop), and only that child loads the library.
+
+**Costs:** each PDF starts a process, so many small PDFs cost more than one large one. The library is about 8 MB, and the download about 4 MB. A hyphenated word split over a line end is joined even when the hyphen was real (a compound such as "well-known" becomes "wellknown" if split there). Peak memory of the child was about 18 MB for that 200-page file. Scanned pages are only listed, not read: OCR is a later issue.

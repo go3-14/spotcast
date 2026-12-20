@@ -42,7 +42,14 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --exclude spotcast-launcher --all-targets --locked -- -D warnings
 
+      - name: Download the PDF library
+        env:
+          SPOTCAST_MODELS_DIR: ${{ runner.temp }}/models
+        run: cargo run --locked -p spotcast-cli -- documents setup
       - name: Test
+        env:
+          SPOTCAST_MODELS_DIR: ${{ runner.temp }}/models
+          SPOTCAST_REQUIRE_PDFIUM: "1"
         run: cargo test --workspace --exclude spotcast-launcher --locked --no-fail-fast
 
   windows:
@@ -63,7 +70,14 @@ jobs:
       - name: Build
         run: cargo build --workspace --exclude spotcast-launcher --locked
 
+      - name: Download the PDF library
+        env:
+          SPOTCAST_MODELS_DIR: ${{ runner.temp }}/models
+        run: cargo run --locked -p spotcast-cli -- documents setup
       - name: Test
+        env:
+          SPOTCAST_MODELS_DIR: ${{ runner.temp }}/models
+          SPOTCAST_REQUIRE_PDFIUM: "1"
         run: cargo test --workspace --exclude spotcast-launcher --locked --no-fail-fast
 
   launcher:
