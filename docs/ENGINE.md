@@ -79,6 +79,15 @@ A partial scan uses the same walk, limited to the folders that changed, so both 
 - Progress is `done` (jobs that finished a try since start) and `left` (queued or running). The time left is measured: the worker keeps finished jobs per kind, with the wall-clock time they took including any rest on battery, for the last 5 minutes of work or 500 jobs. Idle time is never recorded. There is no estimate until 20 jobs of the kind have finished since start, and none while paused, held by the battery setting, blocked, or with nothing left. Photos add the text time left, when that is known.
 - A handler that holds memory is asked to free it when the queue is idle or paused. Once it has nothing to free, it is not asked again.
 
+## Documents
+
+PDF, DOCX and PPTX files give text as plain files do, in the same `sections` table. A section belongs to one page, slide or chapter: `page` is the page or slide number, `heading` the slide title or the nearest heading, and `start_line` is empty. A part longer than 32 KiB is cut into several sections with the same page and heading.
+
+- A document over 200 MB is found by name only. `TextFormat::of` decides which reader a file gets, from its kind, size and name.
+- PDFs have a job kind of their own, `pdf`, because they need a library that may be missing. DOCX and PPTX use `text` jobs. The `contents` setting switches both off, and `status` counts both as text.
+- Documents found before Spotcast could read them are queued when the engine starts.
+- A document that cannot be read (encrypted, damaged, or over a limit) loses its old text and its job is marked failed, with a reason that does not name the file.
+
 ## Photos
 
 Photos can be found by a description. The photo model turns a picture into a vector, the text model turns a query into one, and the closest vectors win. Both are halves of SigLIP2 (decision 10).

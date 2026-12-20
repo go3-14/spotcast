@@ -8,6 +8,8 @@ use crate::error::{Error, Result};
 pub enum JobKind {
     Text,
     Image,
+    /// Text of a PDF. A kind of its own, because it needs a library that may be missing.
+    Pdf,
 }
 
 impl JobKind {
@@ -15,6 +17,7 @@ impl JobKind {
         match self {
             JobKind::Text => "text",
             JobKind::Image => "image",
+            JobKind::Pdf => "pdf",
         }
     }
 }
@@ -26,6 +29,7 @@ impl FromStr for JobKind {
         Ok(match s {
             "text" => JobKind::Text,
             "image" => JobKind::Image,
+            "pdf" => JobKind::Pdf,
             _ => return Err(Error::invalid("unknown job kind")),
         })
     }
@@ -115,7 +119,7 @@ mod tests {
 
     #[test]
     fn kind_names_round_trip() {
-        for kind in [JobKind::Text, JobKind::Image] {
+        for kind in [JobKind::Text, JobKind::Image, JobKind::Pdf] {
             assert_eq!(kind.as_str().parse::<JobKind>().unwrap(), kind);
         }
         assert!("video".parse::<JobKind>().is_err());

@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use spotcast_core::documents;
 use spotcast_core::names::NameIndex;
 use spotcast_core::photos as core_photos;
 use spotcast_core::queue::JobHandler;
@@ -124,7 +125,10 @@ impl Engine {
         instance::clear_stale_socket(&config.socket_path, "engine", "SPOTCAST_SOCKET")?;
 
         let db = open_database(&config.data_dir)?;
-        db.write(|tx| core_photos::enqueue_missing(tx, photos::MODEL_KEY))?;
+        db.write(|tx| {
+            documents::enqueue_missing(tx)?;
+            core_photos::enqueue_missing(tx, photos::MODEL_KEY)
+        })?;
         // The name index is loaded before the first scan, so that the scan misses nothing.
         let names = Arc::new(NameIndex::load(&db.reader()?)?);
         let usages = Usages::load(&db.reader()?)?;

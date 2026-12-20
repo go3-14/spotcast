@@ -193,7 +193,7 @@ fn text_content(
 
 fn text_job_state(conn: &Connection, file_id: i64) -> Result<Option<String>, ApiError> {
     conn.query_row(
-        "SELECT state FROM jobs WHERE file_id = ?1 AND kind = 'text'",
+        "SELECT state FROM jobs WHERE file_id = ?1 AND kind IN ('text', 'pdf')",
         [file_id],
         |row| row.get(0),
     )
