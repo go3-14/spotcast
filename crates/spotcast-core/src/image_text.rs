@@ -67,6 +67,14 @@ pub fn clear(tx: &Transaction<'_>, file_id: i64) -> Result<()> {
     Ok(())
 }
 
+/// Removes only the row of a picture, so the picture is read again the next time it is
+/// asked for, and keeps its text until then. Used when the contents are not known, such as
+/// when the file cannot be read.
+pub fn forget_row(tx: &Transaction<'_>, file_id: i64) -> Result<()> {
+    tx.execute("DELETE FROM image_text WHERE file_id = ?1", [file_id])?;
+    Ok(())
+}
+
 /// Removes everything picture text left behind, including its queued job. Used when a file
 /// stops being a picture.
 pub fn clear_all(tx: &Transaction<'_>, file_id: i64) -> Result<()> {

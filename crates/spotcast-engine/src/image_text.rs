@@ -80,7 +80,7 @@ impl ImageTextHandler {
         let path = Path::new(&job.file.path);
         let bytes = match read_photo(path) {
             Ok(bytes) => bytes,
-            Err(e) => return read_failure(&e),
+            Err(e) => return read_failure(id, &e),
         };
         let hash = Sha256::digest(&bytes).to_vec();
         let done = {
@@ -96,6 +96,8 @@ impl ImageTextHandler {
         }
         let img = match decode_photo_bytes(&bytes, path) {
             Ok(img) => img,
+            // Too large to decode safely: the old text does not fit the file any more.
+            Err(ModelError::ImageTooLarge { .. }) => return Ok(clear_text(id)),
             Err(_) => return Ok(store_text(id, key, hash, Vec::new())),
         };
         drop(bytes);
@@ -197,19 +199,25 @@ fn store_text(
     Box::new(move |tx| core_image_text::store(tx, id, &key, &hash, &sections))
 }
 
-/// A picture that cannot be read. The file may be gone, which the scanner handles.
-fn read_failure(e: &ModelError) -> Result<SaveFn, JobError> {
+/// Removes the text and the row of a picture, in the job's own transaction.
+fn clear_text(id: i64) -> SaveFn {
+    Box::new(move |tx| core_image_text::clear(tx, id))
+}
+
+/// A picture that cannot be read. The photo job reports a file that is too large or not
+/// permitted, so this job finishes without an error for those. A file that is gone is left
+/// to the scanner. A file that cannot be read keeps its text, since it is not known to have
+/// changed, but loses its row, so the next start or change reads it again.
+fn read_failure(id: i64, e: &ModelError) -> Result<SaveFn, JobError> {
     match e {
         ModelError::Io { source, .. } => match source.kind() {
             std::io::ErrorKind::NotFound => Ok(nothing()),
             std::io::ErrorKind::PermissionDenied => {
-                Err(permanent("the file cannot be read: permission denied"))
+                Ok(Box::new(move |tx| core_image_text::forget_row(tx, id)))
             }
             kind => Err(temporary(&format!("the file could not be read ({kind:?})"))),
         },
-        ModelError::ImageTooLarge { .. } => {
-            Err(permanent("the file is too large to decode safely"))
-        }
+        ModelError::ImageTooLarge { .. } => Ok(clear_text(id)),
         _ => Err(permanent("the file cannot be read")),
     }
 }

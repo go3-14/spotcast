@@ -415,7 +415,8 @@ fn status(shared: &Shared) -> Reply {
     if queue.failed > 0 {
         problems.push(failed_problem(queue.failed));
     }
-    if image_text.folders > 0 && image_text.model == "missing" {
+    // A missing reader is a problem only while the kind is switched on.
+    if image_text.folders > 0 && image_text.model == "missing" && picture_text_on(shared) {
         problems.push(IMAGE_TEXT_PROBLEM.to_string());
     }
     if shared.photo_search_failed.load(Ordering::Relaxed) {
@@ -451,6 +452,12 @@ fn status(shared: &Shared) -> Reply {
 const IMAGE_TEXT_PROBLEM: &str = "Text in pictures is switched on for a folder, but its reader is \
      not installed, so the pictures are not read yet. Run `spotcast ocr setup` to install it.";
 
+/// True while text in pictures is switched on: it needs both photos and contents.
+fn picture_text_on(shared: &Shared) -> bool {
+    let settings = crate::shared::lock(&shared.settings);
+    settings.photos && settings.contents
+}
+
 /// The state of text in pictures: how many folders have it on, the jobs waiting for it and
 /// whether its reader is installed.
 fn image_text_status(
@@ -458,13 +465,13 @@ fn image_text_status(
     chosen: &[Folder],
     queue: &spotcast_core::QueueStatus,
 ) -> Result<ImageTextStatus, ApiError> {
-    let on = {
-        let settings = crate::shared::lock(&shared.settings);
-        settings.photos && settings.contents
-    };
     Ok(ImageTextStatus {
         // Switched off with the photos or the contents, it is not work that is left.
-        waiting: if on { queue.waiting_image_text } else { 0 },
+        waiting: if picture_text_on(shared) {
+            queue.waiting_image_text
+        } else {
+            0
+        },
         folders: chosen.iter().filter(|f| f.read_images).count() as u64,
         model: if shared.text_reader.installed() {
             "ready"

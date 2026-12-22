@@ -780,3 +780,162 @@ fn the_setting_for_photos_or_contents_switches_picture_text_off() {
     assert_eq!(client.status().image_text.waiting, 0);
     engine.stop();
 }
+
+/// Makes a picture too big to read: a sparse file one byte over the limit of `read_photo`.
+fn make_too_large(path: &Path) {
+    let file = File::options().write(true).open(path).unwrap();
+    file.set_len(spotcast_models::MAX_FILE_BYTES + 1).unwrap();
+    drop(file);
+}
+
+#[test]
+fn a_picture_made_too_large_loses_its_old_text_without_a_failed_job() {
+    let home = Home::new();
+    let docs = home.docs();
+    let pic = docs.join("pic.png");
+    save_picture(&pic, TEXT_ONE);
+    stamp(&pic, 1);
+
+    let reader = FakeSource::new("v1");
+    let engine = start(&home, &reader, &passages_on());
+    let mut client = Client::connect(&home.socket());
+    client.add_folder(&docs);
+    client.wait_indexed(1);
+    set_folder(&mut client, &docs, true);
+    wait_settled(&mut client);
+    assert_eq!(texts_found(&mut client, "quarterly").len(), 1);
+
+    make_too_large(&pic);
+    client.ok(Body::Rescan {
+        accept_empty: Some(docs.display().to_string()),
+    });
+    wait_settled(&mut client);
+    assert!(
+        texts_found(&mut client, "quarterly").is_empty(),
+        "the old text no longer fits the file"
+    );
+    assert_eq!(count(&home, "SELECT count(*) FROM image_text"), 0);
+    assert_eq!(
+        count(
+            &home,
+            "SELECT count(*) FROM jobs WHERE kind = 'image_text' AND state = 'failed'"
+        ),
+        0,
+        "the photo job reports this file, so the text job does not"
+    );
+    engine.stop();
+}
+
+#[test]
+fn a_picture_that_cannot_be_read_keeps_its_text_but_loses_its_row_so_it_is_read_again() {
+    // Root reads any file, so there is nothing to test then.
+    let root = std::process::Command::new("id")
+        .arg("-u")
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim() == "0")
+        .unwrap_or(false);
+    if root {
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+    let home = Home::new();
+    let docs = home.docs();
+    let pic = docs.join("pic.png");
+    save_picture(&pic, TEXT_ONE);
+    stamp(&pic, 1);
+
+    let reader = FakeSource::new("v1");
+    let engine = start(&home, &reader, &passages_on());
+    let mut client = Client::connect(&home.socket());
+    client.add_folder(&docs);
+    client.wait_indexed(1);
+    set_folder(&mut client, &docs, true);
+    wait_settled(&mut client);
+    assert_eq!(reader.reads.load(Ordering::SeqCst), 1);
+
+    stamp(&pic, 2);
+    fs::set_permissions(&pic, fs::Permissions::from_mode(0o000)).unwrap();
+    client.ok(Body::Rescan {
+        accept_empty: Some(docs.display().to_string()),
+    });
+    wait_settled(&mut client);
+    assert_eq!(
+        reader.reads.load(Ordering::SeqCst),
+        1,
+        "not readable, so not read"
+    );
+    assert_eq!(
+        texts_found(&mut client, "quarterly").len(),
+        1,
+        "the text is kept"
+    );
+    assert_eq!(
+        count(&home, "SELECT count(*) FROM image_text"),
+        0,
+        "no row: not known"
+    );
+    assert_eq!(
+        count(
+            &home,
+            "SELECT count(*) FROM jobs WHERE kind = 'image_text' AND state = 'failed'"
+        ),
+        0
+    );
+
+    fs::set_permissions(&pic, fs::Permissions::from_mode(0o644)).unwrap();
+    stamp(&pic, 3);
+    client.ok(Body::Rescan {
+        accept_empty: Some(docs.display().to_string()),
+    });
+    wait_settled(&mut client);
+    assert_eq!(
+        reader.reads.load(Ordering::SeqCst),
+        2,
+        "read once it is readable again"
+    );
+    assert_eq!(count(&home, "SELECT count(*) FROM image_text"), 1);
+    engine.stop();
+}
+
+#[test]
+fn a_missing_reader_is_a_problem_only_while_picture_text_is_switched_on() {
+    let home = Home::new();
+    let docs = home.docs();
+    save_picture(&docs.join("pic.png"), TEXT_ONE);
+
+    let reader = FakeSource::new("v1");
+    reader.installed.store(false, Ordering::SeqCst);
+    let engine = start(&home, &reader, &passages_on());
+    let mut client = Client::connect(&home.socket());
+    client.add_folder(&docs);
+    client.wait_indexed(1);
+    set_folder(&mut client, &docs, true);
+    wait_until("the picture to wait", WAIT, || {
+        client.status().image_text.waiting == 1
+    });
+    let hint = |problems: &[String]| problems.iter().any(|p| p.contains("spotcast ocr setup"));
+    assert!(hint(&client.status().problems));
+
+    client.ok(Body::ChangeSettings {
+        contents: None,
+        photos: Some(false),
+        battery: None,
+        excluded: None,
+    });
+    let status = client.status();
+    assert!(
+        !hint(&status.problems),
+        "switched off is never a problem: {:?}",
+        status.problems
+    );
+    assert_eq!(status.image_text.waiting, 0);
+
+    client.ok(Body::ChangeSettings {
+        contents: None,
+        photos: Some(true),
+        battery: None,
+        excluded: None,
+    });
+    assert!(hint(&client.status().problems));
+    engine.stop();
+}
