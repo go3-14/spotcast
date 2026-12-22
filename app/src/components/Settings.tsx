@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
 import { EngineError, type CommonFolder, type EngineApi, type Failure, type Folder } from "../engine";
 import { expandPath, folderStateWords } from "../folders";
 import { SettingsStore } from "../settingsStore";
@@ -39,6 +48,58 @@ function FieldError({ message }: { message?: string }) {
     <p className="field-error" role="alert">
       {message}
     </p>
+  );
+}
+
+/**
+ * A model that is not installed yet: what it is for, and the command that gets it. The command
+ * can be copied; if the clipboard refuses, the command is selected instead.
+ */
+function ModelNote({ command, children }: { command: string; children: ReactNode }) {
+  const box = useRef<HTMLDivElement>(null);
+  const [copied, setCopied] = useState(false);
+  const [copyNote, setCopyNote] = useState<string>();
+
+  // "Copied" only after the clipboard said so. Otherwise the command is selected for Ctrl+C.
+  const selectCommand = () => {
+    setCopied(false);
+    const el = box.current?.querySelector("code");
+    if (el) {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+    }
+    setCopyNote("Copying did not work here. The command is selected: press Ctrl+C to copy it.");
+  };
+  const copyCommand = () => {
+    const clipboard = typeof navigator !== "undefined" ? navigator.clipboard : undefined;
+    if (!clipboard) {
+      selectCommand();
+      return;
+    }
+    clipboard.writeText(command).then(
+      () => {
+        setCopyNote(undefined);
+        setCopied(true);
+      },
+      () => selectCommand(),
+    );
+  };
+
+  return (
+    <div className="model-note" ref={box}>
+      <p>{children}</p>
+      <button type="button" onClick={copyCommand}>
+        {copied ? "Copied" : "Copy command"}
+      </button>
+      {copyNote && (
+        <p className="copy-note" role="status">
+          {copyNote}
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -108,6 +169,22 @@ export function Settings({ api, home, live, onClose }: Props) {
     void api.commonFolders().then(setSuggested);
   }, [api, loadFolders]);
 
+  // Text in pictures, per folder. The old state stays until the engine has confirmed the change.
+  const [readBusy, setReadBusy] = useState<string | null>(null);
+  const setReadImages = async (path: string, on: boolean) => {
+    setReadBusy(path);
+    setFolderError(undefined);
+    try {
+      await api.setReadImages(path, on);
+      await loadFolders();
+      live.refresh();
+    } catch (error) {
+      setFolderError(messageOf(error));
+    } finally {
+      setReadBusy(null);
+    }
+  };
+
   const addFolder = async (path: string) => {
     setFolderBusy(true);
     setFolderError(undefined);
@@ -145,6 +222,13 @@ export function Settings({ api, home, live, onClose }: Props) {
     }
   };
 
+  // The reader is needed only while text in pictures is on: photos and contents both on.
+  const ocrMissing =
+    (live.status?.image_text?.folders ?? 0) > 0 &&
+    live.status?.image_text?.model === "missing" &&
+    !!s?.photos &&
+    !!s?.contents;
+
   const chosen = new Set((folders ?? []).map((f) => f.path));
   const notChosen = suggested.filter((c) => !chosen.has(c.path));
 
@@ -168,9 +252,6 @@ export function Settings({ api, home, live, onClose }: Props) {
   const [progressError, setProgressError] = useState<string>();
   const [failures, setFailures] = useState<Failure[] | null>(null);
   const [failureError, setFailureError] = useState<string>();
-  const [copied, setCopied] = useState(false);
-  const [copyNote, setCopyNote] = useState<string>();
-  const commandRef = useRef<HTMLElement>(null);
   const st = live.status;
 
   const togglePause = async () => {
@@ -208,34 +289,6 @@ export function Settings({ api, home, live, onClose }: Props) {
     }
   };
 
-  // "Copied" only after the clipboard said so. Otherwise the command is selected for Ctrl+C.
-  const selectCommand = () => {
-    setCopied(false);
-    const el = commandRef.current;
-    if (el) {
-      const range = document.createRange();
-      range.selectNodeContents(el);
-      const selection = window.getSelection();
-      selection?.removeAllRanges();
-      selection?.addRange(range);
-    }
-    setCopyNote("Copying did not work here. The command is selected: press Ctrl+C to copy it.");
-  };
-  const copyCommand = () => {
-    const clipboard = typeof navigator !== "undefined" ? navigator.clipboard : undefined;
-    if (!clipboard) {
-      selectCommand();
-      return;
-    }
-    clipboard.writeText("spotcast photos setup").then(
-      () => {
-        setCopyNote(undefined);
-        setCopied(true);
-      },
-      () => selectCommand(),
-    );
-  };
-
   const left = st ? st.progress.text.left + st.progress.photos.left : 0;
   const timeLeft = st ? secondsLeft(st) : undefined;
 
@@ -258,8 +311,18 @@ export function Settings({ api, home, live, onClose }: Props) {
         <ul className="plain-list">
           {(folders ?? []).map((folder) => (
             <li key={folder.id} className="folder-row">
-              <span className="folder-path">{folder.path}</span>
+              <span className="folder-path" title={folder.path}>{folder.path}</span>
               <span className="folder-state">{folderStateWords(folder.state)}</span>
+              <label className="read-images">
+                <input
+                  type="checkbox"
+                  checked={folder.read_images === true}
+                  disabled={readBusy === folder.path}
+                  aria-label={`Read text in pictures in ${folder.path}`}
+                  onChange={(e) => void setReadImages(folder.path, e.target.checked)}
+                />
+                Read text in pictures
+              </label>
               {confirming === folder.path ? (
                 <span className="confirm">
                   <span>Stop searching this folder? Your files are not touched.</span>
@@ -282,6 +345,16 @@ export function Settings({ api, home, live, onClose }: Props) {
             </li>
           ))}
         </ul>
+        {(folders ?? []).length > 0 && (
+          <p className="quiet-text">
+            Text in pictures is read on this computer. Switching it off removes the text already read.
+          </p>
+        )}
+        {ocrMissing && (
+          <ModelNote command="spotcast ocr setup">
+            Text in pictures needs its reader, which is not installed. Run <code>spotcast ocr setup</code> in a terminal.
+          </ModelNote>
+        )}
         <div className="add-row">
           <label htmlFor="settings-add-folder">Folder to search</label>
           <input
@@ -336,20 +409,10 @@ export function Settings({ api, home, live, onClose }: Props) {
         />
         <FieldError message={view.errors.photos} />
         {st?.photos.model === "missing" && (
-          <div className="model-note">
-            <p>
-              Photos by description need a one-time download of about 690 MB. Run{" "}
-              <code ref={commandRef}>spotcast photos setup</code> in a terminal.
-            </p>
-            <button type="button" onClick={copyCommand}>
-              {copied ? "Copied" : "Copy command"}
-            </button>
-            {copyNote && (
-              <p className="copy-note" role="status">
-                {copyNote}
-              </p>
-            )}
-          </div>
+          <ModelNote command="spotcast photos setup">
+            Photos by description need a one-time download of about 690 MB. Run <code>spotcast photos setup</code> in a
+            terminal.
+          </ModelNote>
         )}
       </fieldset>
       </div>
@@ -365,7 +428,7 @@ export function Settings({ api, home, live, onClose }: Props) {
         <ul className="plain-list">
           {(s?.excluded ?? []).map((path) => (
             <li key={path} className="folder-row">
-              <span className="folder-path">{path}</span>
+              <span className="folder-path" title={path}>{path}</span>
               <button
                 type="button"
                 aria-label={`Stop excluding ${path}`}
@@ -460,7 +523,7 @@ export function Settings({ api, home, live, onClose }: Props) {
                 {failures.length === 0 && <li className="quiet-text">None now.</li>}
                 {failures.map((f) => (
                   <li key={f.file_id} title={f.error}>
-                    <span className="folder-path">{f.path}</span>
+                    <span className="folder-path" title={f.path}>{f.path}</span>
                     <span className="folder-state">{f.error}</span>
                   </li>
                 ))}

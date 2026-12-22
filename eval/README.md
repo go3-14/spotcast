@@ -59,3 +59,21 @@ generated queries contain some titles and words of those two sets, under their l
 
 None of these sets is a person's own files. Apart from that, the text is never committed. The text models are downloaded by
 `ensure` in the benchmark script and verified against pinned hashes; their licences are MIT or Apache-2.0 upstream.
+
+## OCR sets
+
+`eval/fetch_ocr_sets.py` builds three sets into `eval/data/ocr/` (not in version control). Run it with
+`python3 eval/fetch_ocr_sets.py`. It installs Pillow into `eval/data/ocr/venv` on first use, never into the system.
+
+- **screens** (100 rendered pictures): window, column, code and chat layouts, Liberation Sans, Serif and Mono fonts
+  (SIL Open Font License 1.1), 11 to 20 px text, light, dark and low-contrast grey themes. The text is XQuAD-en,
+  so the pictures are derived from it and carry its [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)
+  licence. They are local data only.
+- **scans** (60 rendered A4 pages at 150 to 200 dpi, rotated, blurred, noisy, unevenly lit, JPEG quality 40 to 70): same
+  text and licence as screens.
+- **photos** (200 pictures): the annotations are TextOCR 0.1 val, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+  The pictures come from the TextVQA image archive, which takes them from Open Images. Each photo keeps the licence
+  of its Flickr owner, so local testing only; do not redistribute them.
+
+The models are PP-OCRv6 tiny and small from PaddlePaddle's ONNX exports on Hugging Face (Apache-2.0), downloaded by the
+benchmark script into `eval/data/ocr/models`. Tesseract 5 is the system command (Apache-2.0).

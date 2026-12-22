@@ -115,6 +115,9 @@ pub struct QueueStatus {
     pub failed_meaning: u64,
     /// Queued image jobs, blocked ones included.
     pub waiting_images: u64,
+    /// Queued jobs that read text from pictures, blocked ones included. Like meaning, they
+    /// are not in the counts above.
+    pub waiting_image_text: u64,
     pub paused: bool,
     pub on_battery: bool,
 }

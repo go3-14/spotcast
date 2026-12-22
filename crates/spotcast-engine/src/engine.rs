@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use spotcast_core::documents;
 use spotcast_core::embed as core_embed;
+use spotcast_core::image_text as core_image_text;
 use spotcast_core::names::NameIndex;
 use spotcast_core::photos as core_photos;
 use spotcast_core::queue::JobHandler;
@@ -25,6 +26,7 @@ use spotcast_platform::private::{private_dir, private_file};
 use spotcast_proto::{Reply, ReplyBody, encode_line, error_code};
 
 use crate::apps::{AppSource, Catalog, system_apps};
+use crate::image_text::{ImageTextHandler, OcrSource, TextReaderSource};
 use crate::passage_embed::{EmbedHandler, PassageModelSource};
 use crate::passage_index::PassageIndex;
 use crate::passage_model::{MiniLmQuerySource, MiniLmSource};
@@ -54,6 +56,8 @@ pub struct Sources {
     pub passage_models: Arc<dyn PassageModelSource>,
     /// The text model that embeds a search query, for meaning search.
     pub meaning_model: Arc<QueryModel>,
+    /// The reader of text in pictures. Until one is installed, its jobs wait.
+    pub text_reader: Arc<dyn TextReaderSource>,
 }
 
 /// A running engine. Dropping it stops it.
@@ -169,6 +173,7 @@ impl Engine {
                 Arc::new(MiniLmQuerySource::new(config.models_dir.clone())),
                 QUERY_MODEL_UNLOAD_AFTER,
             )),
+            text_reader: Arc::new(OcrSource::new(config.models_dir.clone())),
         };
         Self::start_with(config, shutdown, backend, sources)
     }
@@ -188,6 +193,7 @@ impl Engine {
             pdf_child,
             passage_models,
             meaning_model,
+            text_reader,
         } = sources;
         private_dir(&config.data_dir)?;
         let lock_file = instance::take_lock(&config.data_dir.join("engine.lock"))?;
@@ -201,6 +207,7 @@ impl Engine {
             documents::enqueue_missing(tx)?;
             core_photos::enqueue_missing(tx, photos::MODEL_KEY)?;
             core_embed::enqueue_missing(tx, &passage_key)?;
+            core_image_text::enqueue_missing(tx, text_reader.key(), None)?;
             Ok(())
         })?;
         // The name index is loaded before the first scan, so that the scan misses nothing.
@@ -225,6 +232,11 @@ impl Engine {
             passage_models.clone(),
             crate::passage_embed::UNLOAD_AFTER,
         );
+        let image_text_handler = ImageTextHandler::new(
+            db.clone(),
+            text_reader.clone(),
+            crate::image_text::UNLOAD_AFTER,
+        );
         let queue = Arc::new(Queue::new(
             db.clone(),
             vec![
@@ -232,6 +244,7 @@ impl Engine {
                 Arc::new(photo_handler),
                 Arc::new(pdf_handler),
                 Arc::new(embed_handler),
+                Arc::new(image_text_handler),
             ],
             Arc::new(SystemPower),
             Arc::new(SystemClock),
@@ -247,6 +260,7 @@ impl Engine {
             passage_index,
             passage_models,
             meaning_model,
+            text_reader,
             meaning_search_failed: false.into(),
             sink,
             scanner,

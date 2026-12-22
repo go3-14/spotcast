@@ -3,8 +3,9 @@
 //!
 //! ClipVitB32: https://huggingface.co/Xenova/clip-vit-base-patch32 (MIT)
 //! Siglip2B16: https://huggingface.co/onnx-community/siglip2-base-patch16-224-ONNX (Apache-2.0)
+//! PP-OCRv6 tiny and small: https://huggingface.co/PaddlePaddle (Apache-2.0), see the OCR section below
 
-use crate::{PassageModel, PhotoModel, Precision};
+use crate::{OcrModel, PassageModel, PhotoModel, Precision};
 
 pub(crate) struct RemoteFile {
     /// File name on disk.
@@ -201,9 +202,105 @@ const E5_TOKENIZER: RemoteFile = RemoteFile {
     size: 17_082_730,
 };
 
+// The OCR models: PaddlePaddle's ONNX exports of PP-OCRv6 (Apache-2.0), each file pinned to
+// one commit of its repository. Four files per model: detector and recogniser weights, and
+// the inference.yml of each, which holds the character list and the detector settings.
+
+pub(crate) fn ocr_dir_name(model: OcrModel) -> &'static str {
+    match model {
+        OcrModel::PpOcrV6Tiny => "ppocr-v6-tiny",
+        OcrModel::PpOcrV6Small => "ppocr-v6-small",
+    }
+}
+
+/// Detector weights, recogniser weights, detector yml, recogniser yml, in that order.
+pub(crate) fn ocr_files(model: OcrModel) -> [RemoteFile; 4] {
+    match model {
+        OcrModel::PpOcrV6Tiny => [
+            OCR_TINY_DET,
+            OCR_TINY_REC,
+            OCR_TINY_DET_YML,
+            OCR_TINY_REC_YML,
+        ],
+        OcrModel::PpOcrV6Small => [
+            OCR_SMALL_DET,
+            OCR_SMALL_REC,
+            OCR_SMALL_DET_YML,
+            OCR_SMALL_REC_YML,
+        ],
+    }
+}
+
+// PaddlePaddle/PP-OCRv6_tiny_det_onnx at 2ba1506c0380b8f0b03dd142459aac66d4421f6c
+const OCR_TINY_DET: RemoteFile = RemoteFile {
+    name: "det.onnx",
+    url: "https://huggingface.co/PaddlePaddle/PP-OCRv6_tiny_det_onnx/resolve/2ba1506c0380b8f0b03dd142459aac66d4421f6c/inference.onnx",
+    sha256: "193bab7a04fca699a6c82e6abb5b81bdb28177f0abd4062552b04908dafb19f8",
+    size: 1_780_590,
+};
+const OCR_TINY_DET_YML: RemoteFile = RemoteFile {
+    name: "det.yml",
+    url: "https://huggingface.co/PaddlePaddle/PP-OCRv6_tiny_det_onnx/resolve/2ba1506c0380b8f0b03dd142459aac66d4421f6c/inference.yml",
+    sha256: "3ac018be6f97499a08faa3bbdeb33640968d9307f6736d152902747a9f259593",
+    size: 883,
+};
+// PaddlePaddle/PP-OCRv6_tiny_rec_onnx at 2612ab37152ae0a677521bae4e1e3d4fb4cf7c30
+const OCR_TINY_REC: RemoteFile = RemoteFile {
+    name: "rec.onnx",
+    url: "https://huggingface.co/PaddlePaddle/PP-OCRv6_tiny_rec_onnx/resolve/2612ab37152ae0a677521bae4e1e3d4fb4cf7c30/inference.onnx",
+    sha256: "9ef676d6ed3c88256a2d92c640c44f25b0c40947e111b14b8be8f594091563e6",
+    size: 4_462_639,
+};
+const OCR_TINY_REC_YML: RemoteFile = RemoteFile {
+    name: "rec.yml",
+    url: "https://huggingface.co/PaddlePaddle/PP-OCRv6_tiny_rec_onnx/resolve/2612ab37152ae0a677521bae4e1e3d4fb4cf7c30/inference.yml",
+    sha256: "66170210bad538e83fff3c4a3867e547d6bf20b50d64b20347c4b913f3034ea1",
+    size: 55_571,
+};
+// PaddlePaddle/PP-OCRv6_small_det_onnx at 28fe5895c24fd108c19eb3e8479f4ab385fbfc62
+const OCR_SMALL_DET: RemoteFile = RemoteFile {
+    name: "det.onnx",
+    url: "https://huggingface.co/PaddlePaddle/PP-OCRv6_small_det_onnx/resolve/28fe5895c24fd108c19eb3e8479f4ab385fbfc62/inference.onnx",
+    sha256: "d73e0058b7a8086bbd57f3d10b8bcd4ff95363f67e06e2762b5e814fe9c9410e",
+    size: 9_880_512,
+};
+const OCR_SMALL_DET_YML: RemoteFile = RemoteFile {
+    name: "det.yml",
+    url: "https://huggingface.co/PaddlePaddle/PP-OCRv6_small_det_onnx/resolve/28fe5895c24fd108c19eb3e8479f4ab385fbfc62/inference.yml",
+    sha256: "193f435274bf9f0b5f71a929bbfbcf148282df7e633b34e7c373e8f44741b516",
+    size: 885,
+};
+// PaddlePaddle/PP-OCRv6_small_rec_onnx at b8f84f0b80c529de40b4fbb3544b84fa7233a513
+const OCR_SMALL_REC: RemoteFile = RemoteFile {
+    name: "rec.onnx",
+    url: "https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx/resolve/b8f84f0b80c529de40b4fbb3544b84fa7233a513/inference.onnx",
+    sha256: "5435fd747c9e0efe15a96d0b378d5bd157e9492ed8fd80edf08f30d02fa24634",
+    size: 21_159_378,
+};
+const OCR_SMALL_REC_YML: RemoteFile = RemoteFile {
+    name: "rec.yml",
+    url: "https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx/resolve/b8f84f0b80c529de40b4fbb3544b84fa7233a513/inference.yml",
+    sha256: "ab078671bb49f06228eadccd34f1bb501e157f7a047095ffb943ba81512c77d1",
+    size: 150_579,
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ocr_entries_are_well_formed() {
+        for model in [OcrModel::PpOcrV6Tiny, OcrModel::PpOcrV6Small] {
+            let files = ocr_files(model);
+            let mut names: Vec<&str> = files.iter().map(|f| f.name).collect();
+            for file in &files {
+                check(file);
+            }
+            names.sort_unstable();
+            names.dedup();
+            assert_eq!(names.len(), 4, "file names within one model must differ");
+        }
+    }
 
     #[test]
     fn passage_entries_are_well_formed() {

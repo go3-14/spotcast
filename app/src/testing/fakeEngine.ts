@@ -32,6 +32,7 @@ export function makeStatus(patch: Partial<StatusInfo> = {}): StatusInfo {
     watched: 0,
     unwatched: 0,
     photos: { indexed: 0, waiting: 0, model: "ready" },
+    image_text: { waiting: 0, folders: 0, model: "ready" },
     problems: [],
     progress: {
       text: { done: 0, left: 0 },
@@ -108,9 +109,19 @@ export function fakeEngine(options: { folders?: Folder[]; settings?: Partial<Set
       case "folders":
         return { type: "folders", folders: state.folders };
       case "add_folder": {
-        const folder: Folder = { id: state.nextId++, path: body.path as string, state: "ready", added_at: 0 };
+        const folder: Folder = { id: state.nextId++, path: body.path as string, state: "ready", added_at: 0, read_images: false };
         state.folders.push(folder);
         state.status = { ...state.status, folders: state.folders.length };
+        return { type: "folder", folder };
+      }
+      case "set_folder": {
+        const folder = state.folders.find((f) => f.path === body.path);
+        if (!folder) return { type: "error", code: "not_found", message: "That folder has not been added." };
+        folder.read_images = body.read_images as boolean;
+        state.status = {
+          ...state.status,
+          image_text: { ...state.status.image_text!, folders: state.folders.filter((f) => f.read_images).length },
+        };
         return { type: "folder", folder };
       }
       case "remove_folder":

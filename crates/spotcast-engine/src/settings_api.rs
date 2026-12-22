@@ -34,6 +34,10 @@ pub(crate) fn disabled_kinds(settings: &UserSettings) -> Vec<JobKind> {
     if !settings.photos {
         kinds.push(JobKind::Image);
     }
+    // Text in pictures needs both: it is a picture's text, and it is OCR work.
+    if !settings.photos || !settings.contents {
+        kinds.push(JobKind::ImageText);
+    }
     kinds
 }
 

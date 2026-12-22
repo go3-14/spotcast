@@ -4,6 +4,7 @@ mod client;
 mod documents;
 mod engine_cmds;
 mod launcher_cmds;
+mod ocr;
 mod photos;
 mod render;
 
@@ -30,6 +31,8 @@ enum Command {
     Photos(photos::PhotosArgs),
     /// Read the text of PDFs: download the library that reads them.
     Documents(documents::DocumentsArgs),
+    /// Read the text in pictures: download the reader that does it.
+    Ocr(ocr::OcrArgs),
     /// Find files by name or by what is inside them.
     Search(engine_cmds::SearchArgs),
     /// Find photos that look like a photo.
@@ -80,6 +83,7 @@ fn main() -> ExitCode {
         }
         Some(Command::Photos(args)) => photos::run(args),
         Some(Command::Documents(args)) => documents::run(args),
+        Some(Command::Ocr(args)) => ocr::run(args),
         Some(Command::Search(args)) => engine_cmds::search(args),
         Some(Command::Similar(args)) => engine_cmds::similar(args),
         Some(Command::Status(args)) => engine_cmds::status(args),

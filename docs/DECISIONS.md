@@ -87,6 +87,8 @@ The real-model test asserts under 150 MB after unloading on Linux with glibc.
 
 **Costs:** two `unsafe` calls, the only ones in the workspace, each with a safety note. It needs the `libc` crate on that target only. Failure is ignored, which costs memory but no correctness.
 
+**Rejected, 2026-12-23:** a 4 MiB mmap threshold with a 64 MiB trim threshold was measured and rejected, because the OCR reader ran in 31 s instead of 44 s for 20 pictures, but photo search peaked at 846 MiB instead of 612 MiB, and the photo model and the OCR reader kept 26 to 39 MB more after unloading (the measurements are in [the OCR report](../eval/reports/2026-12-22-ocr.md#speed-in-the-engine-measured-after-the-choice)).
+
 ## 12. Photos need a score of 0.09
 
 **Decision:** a photo is shown only if its cosine score for the query is at least 0.09 (`MIN_PHOTO_SCORE` in the engine's `search.rs`), and at most 24 photos are shown. Text that is clearly not a description (a file name, a path, an option, an identifier, no letters, under 3 characters) does not search photos at all.
@@ -161,3 +163,11 @@ The lowest score of a resized or cropped copy was 0.88, so copies are far above 
 
 **Costs:** for a one-word search, files found only by meaning take some places of files that have the word (24 of 300 first places in that check). 0.35 misses the 95% rule by one hit and would show fewer unrelated files. At 0.30, 10 of 50 unrelated texts still show a file. It is labelled "Similar meaning", but it can stand among keyword hits. The measurement is on short English articles and abstracts; a person's own files may score differently. On the 50 test queries the fused list has Recall@10 0.94, against 0.24 for names and keywords that need every word, and 0.92 for a keyword search that needs any word. The last has the higher mean reciprocal rank (0.91 against 0.87): see [the report](../eval/reports/2026-12-22-combined-search.md).
 
+
+## 17. Text in pictures: PP-OCRv6 small, read with ONNX Runtime
+
+**Decision:** read text in screenshots, scans and photos with PP-OCRv6 small (`ppocrv6-small/v1`): a text detector and a recogniser from PaddlePaddle's ONNX exports, 31 MB in all, run through ONNX Runtime with 4 threads. The runner is in `crates/spotcast-models`, with no new crates. ONNX Runtime's CPU memory arena is off for these sessions. The choice follows a rule fixed before measuring: both ONNX models qualify under a 500 MiB peak and a 3 s screenshot median; small wins unless tiny is within 3 points; Tesseract must beat the chosen model by more than 5 points. The measurements are in [the OCR report](../eval/reports/2026-12-22-ocr.md).
+
+**Why:** on rendered screenshots, scans and TextOCR photos, small scored 0.866 (mean F1), tiny 0.829 and Tesseract 5 0.666. Small is 3.7 points above tiny, more than the 3-point margin. Tesseract is 20 points below small and would need a second set of native libraries built and shipped on Windows. Small's peak is 487 MiB, under the limit; its screenshot median is 1.4 s.
+
+**Costs:** the peak of 487 MiB is 13 MiB under the limit, so a larger picture or a different machine could push it over. In the engine the reader is slower than in the benchmark, because of the 128 KiB mmap threshold of decision 11: 56 s against 31 s for 15 screens, with the arena off. Keeping the arena on and shrinking it after each run was faster (about 31 s) but peaked above 500 MiB on the scans, so the arena stays off. (2026-12-23, see [the OCR report](../eval/reports/2026-12-22-ocr.md#speed-in-the-engine-measured-after-the-choice).) Without the arena the resident size stays between 79 and 149 MiB over 200 pictures of varied size, but with the arena it grew to 459 MiB on screenshots, which is why it is off. Photo text is hard for every engine: the photo F1 is 0.60 at best, and the photo ground truth includes illegible annotations. The sets are rendered and English only, and the timings were measured on a loaded laptop. Lines wider than 3200 px after scaling are squeezed, not split, and this was not measured.

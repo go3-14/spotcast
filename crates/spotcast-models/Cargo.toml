@@ -33,3 +33,7 @@ test = true
 [[example]]
 name = "text_benchmark"
 test = true
+
+[[example]]
+name = "ocr_benchmark"
+test = true

@@ -59,6 +59,8 @@ pub struct Folder {
     /// Unix seconds.
     pub added_at: i64,
     pub state: FolderState,
+    /// Text in the pictures of this folder is read. Off unless the user switched it on.
+    pub read_images: bool,
 }
 
 /// Adds a folder by its real path. It must be an existing directory that does not
@@ -106,12 +108,13 @@ pub fn add(tx: &Transaction<'_>, path: &Path) -> Result<Folder> {
         path: stored,
         added_at,
         state: FolderState::New,
+        read_images: false,
     })
 }
 
 pub fn list(conn: &Connection) -> Result<Vec<Folder>> {
-    let mut stmt =
-        conn.prepare_cached("SELECT id, path, added_at, state FROM folders ORDER BY id")?;
+    let mut stmt = conn
+        .prepare_cached("SELECT id, path, added_at, state, read_images FROM folders ORDER BY id")?;
     let folders = stmt
         .query_map([], |row| {
             Ok(Folder {
@@ -119,6 +122,7 @@ pub fn list(conn: &Connection) -> Result<Vec<Folder>> {
                 path: row.get(1)?,
                 added_at: row.get(2)?,
                 state: row.get(3)?,
+                read_images: row.get(4)?,
             })
         })?
         .collect::<rusqlite::Result<_>>()?;

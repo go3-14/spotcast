@@ -25,7 +25,7 @@ One file, `spotcast.db`, in the Spotcast data folder.
 | Table | Holds |
 |---|---|
 | `settings` | Key and value pairs, such as whether indexing is paused |
-| `folders` | Folders the user chose, with their state |
+| `folders` | Folders the user chose, with their state and whether text in their pictures is read |
 | `files` | Every file and folder found inside them |
 | `sections` | Text taken from a file: a block of lines, a page or a slide |
 | `scanned_pages` | Pages of a PDF with almost no text but a picture over the page. A list for OCR, which is not done yet |
@@ -33,6 +33,7 @@ One file, `spotcast.db`, in the Spotcast data folder.
 | `passages` | Parts of a section sized for the text model, as byte ranges |
 | `images` | Width and height of a photo, as shown (after rotation) |
 | `thumbnails` | A small JPEG for each photo |
+| `image_text` | One row per picture read for text: the reader's key and the hash of the contents it was read from |
 | `image_vectors` | One vector per photo and model. `seq` goes up on every write |
 | `passage_vectors` | One vector per passage and model. `seq` goes up on every write |
 | `embedded_files` | Per file: the model key its passages were cut for, and whether every passage has a vector |
@@ -77,7 +78,7 @@ A partial scan uses the same walk, limited to the folders that changed, so both 
 - Finishing saves the results and deletes the job in one transaction, only if the generation is unchanged. Otherwise the file changed during the work, so the results are dropped and the newer job runs.
 - A temporary error is retried after 10 seconds, 1 minute, then 10 minutes. A permanent error, or a fourth failure, marks the job failed. It is tried again when the file changes.
 - Pausing survives a restart. On battery, the worker rests for three times as long as it works. The battery setting changes that: `pause` claims no work on battery, and `normal` does not rest. The power is looked at again every 10 seconds while work is held back, since no event comes when it changes.
-- A job whose kind is not ready, such as a photo job without its model, stays queued. It is counted as blocked, not as waiting, and nothing wakes up for it. The same holds for a kind switched off in the settings (`contents` for text and PDFs and passage embedding, `photos` for photos). Switched-off work is never counted as left or as a problem.
+- A job whose kind is not ready, such as a photo job without its model, stays queued. It is counted as blocked, not as waiting, and nothing wakes up for it. The same holds for a kind switched off in the settings (`contents` for text and PDFs and passage embedding, `photos` for photos, and both for text in pictures). Switched-off work is never counted as left or as a problem.
 - A run can stop early with `Unfinished` (embed jobs do, see Embedding passages). Then the job goes back to the queue at once, its attempt is not counted, and it is neither a failure nor done. Its time counts towards the speed, but no job does. A job queued meanwhile with a higher priority runs first.
 - Embed jobs are not in `waiting`, `retrying`, `running`, `failed` or `failures`, because they are not files that are left or broken. They are reported as `meaning`, see Messages.
 - Progress is `done` (jobs that finished a try since start) and `left` (queued or running). The time left is measured: the worker keeps finished jobs per kind, with the wall-clock time they took including any rest on battery, for the last 5 minutes of work or 500 jobs. Idle time is never recorded. There is no estimate until 20 jobs of the kind have finished since start, and none while paused, held by the battery setting, blocked, or with nothing left. Photos add the text time left, when that is known.
@@ -173,6 +174,19 @@ Photos can be found by a description. The photo model turns a picture into a vec
 - `warm_up` starts loading the text model and replies `done` at once. A search with `photos: false` leaves photos out.
 - `similar` finds photos like one photo. The photo's stored vector is the query, so no model is loaded, and the photo itself is never in the list. The file must be in a searched folder, be a photo Spotcast reads, be indexed and not be an icon, and otherwise the reply says which. Its minimum score is set from measurements, because picture-to-picture scores are on another scale than text-to-picture ones.
 
+## Text in pictures
+
+Text in a picture (a screenshot, a scan, a photo of a page) can be searched like the text of a file. It is opt-in per folder and off by default, also for folders that were added before this version. The reader is PP-OCRv6 small (ONNX, engine key `ppocrv6-small/v1`), installed with `spotcast ocr setup` (about 31 MB). Until it is installed, the pictures wait.
+
+- **Storage.** The text read goes into `sections`, the same table as the text of a file, so keyword and meaning search need no change. A picture found by its text is an ordinary `contents` result with kind `image`. Its preview is still the picture. The content hash of `files` belongs to the photo job and is never used here. `image_text` keeps one row per picture: the reader's key and the hash of the contents it was read from. A row exists even when no text was found.
+- **Reader.** `OcrSource` in `image_text.rs` looks for the installed files in the model folder, never downloads, and loads the reader with the photo model's thread count. The ONNX memory arena is off for it (see `eval/reports/2026-12-22-ocr.md`). With the engine's allocator setting, the reader takes about 56 s for 15 screens; the benchmark program, which does not set it, is faster (see the report's "Speed in the engine" section). In the benchmark the peak was 487 MiB and the resident size about 150 MiB while reading; the real-picture test (`tests/real_image_text.rs`, release build, one process) measured 74 MB after reading 20 pictures and 39 MB after unloading. Of 17 pictures with a distinctive word of their ground truth, 14 were found by that word: all 10 screens, and 4 of 7 photos. The three misses were photos (`boliden`, `brewing`, `aastralmedia`).
+- **Switching on** queues the pictures of the folder, and the engine queues the missing ones at start. A picture with a row for the current key, or with a job in any state, is left alone. So a restart does not retry a picture that failed. A new reader key queues the pictures again, and the failed ones too, once.
+- **Switching off** removes, in one transaction, the text, the rows, the embed state and the jobs of the pictures of that folder. A job that finishes later finds no job and drops its result. Setting the value a folder already has does nothing.
+- **Job.** `image_text`, with priority -3, below text, photos and meaning. One picture per job. The picture is hashed; if the hash has a row for this key, nothing else happens. A picture whose longer side is under 128 pixels gets a row and no text. A picture that cannot be decoded loses its old text and gets a row with no text; the photo job reports it. The reader loads for the first picture that needs it and is freed after a minute idle.
+- **Errors.** A reader that is not installed makes its jobs wait, blocked, and they are not counted as work left. A load that fails is temporary. A reader that fails on a picture is permanent: the picture's old text is removed, since it no longer fits the file, and the job fails. A panic in the reader counts the same way, and the reader is loaded again for the next picture. A picture too large to read (over 512 MiB, or too large to decode safely) loses its old text and its row, and its job finishes without an error, since the photo job reports that file already. Such a picture has no row, so it is tried again once per engine start, not on every scan. A picture that cannot be read for lack of permission keeps its text, since it is not known to have changed, but loses its row, so the next change or start reads it again. Messages never contain the text read or the path.
+- **Scanning.** A new picture in a folder that has it on gets a job. A picture that is changed gets a job too, but keeps its text until the job decides, so a picture that was only touched is not read again. A picture that is renamed or moved keeps its text. A picture that stops being a picture (renamed to `.txt` or `.xyz`) loses its text, its row and its job.
+- **Settings.** `photos` off, or `contents` off, switches the kind off, and its jobs wait without being counted.
+
 ## Searching
 
 - **Names** are kept in memory. The order is: exact name, name starts with the query, a word in the name starts with it, name contains it, fuzzy match, then spelling mistakes. Spelling is checked only for queries of 4 letters or more. Files the user opened move up within their tier, by score (see Usage).
@@ -226,6 +240,8 @@ One JSON object per line over a local socket that only the current user can open
 - `status` has `progress` with `text` and `photos`, each with `done`, `left` and `seconds_left` (left out when not known). An engine that does not send it still parses.
 - `status` has `pdf` with `waiting` (PDF jobs queued, including blocked ones) and `library` (`ready` or `missing`). An engine that does not send it still parses.
 - `status` has `meaning` with `waiting` (embed jobs queued, including blocked ones), `failed` (embed jobs that failed) and `model` (`ready` or `missing`). `waiting` and `failed` are 0 while `contents` is off. An engine that does not send it still parses.
+- `set_folder` (`path`, `read_images`) switches text in the pictures of a chosen folder on or off and replies `folder`. A relative path replies `invalid`, and a folder that was not added replies `not_found`. Each folder in `folders` and in the `folder` reply has `read_images`, false when an older engine does not send it.
+- `status` has `image_text` with `waiting` (picture text jobs queued, including ones waiting for the reader), `folders` (how many folders have it switched on) and `model` (`ready` or `missing`). When a folder is on and the reader is missing, `problems` says to run `spotcast ocr setup`. An engine that does not send it still parses.
 - `search` takes `apps` (default false, left out when false). When true, `results` carries `apps`, left out when empty.
 - A result from a document carries `page` (the slide number for a presentation) and `heading` (the slide title or the nearest heading), each left out when not known. Engines before the heading was added send no `heading`, and clients must cope with that.
 - `used` with `kind` `app` (key: an app id) or `file` (key: an indexed path) records an open and replies `done`. An unknown key replies `not_found`, and an unknown kind `invalid`.
