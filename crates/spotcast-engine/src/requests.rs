@@ -4,12 +4,13 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
 use spotcast_core::folders::{self, Folder, FolderState};
+use spotcast_core::image_text as core_image_text;
 use spotcast_core::scan::{ScanOptions, ScanOutcome};
 use spotcast_core::usage::{self, Kind};
 use spotcast_core::{ChangeSink, Database, Error, FileChange};
 use spotcast_proto::{
-    Body, FailureInfo, FolderInfo, MAX_FAILURES_LIMIT, MAX_SEARCH_LIMIT, MeaningStatus, PROTOCOL,
-    PdfStatus, PhotoStatus, ReplyBody, StatusInfo, error_code,
+    Body, FailureInfo, FolderInfo, ImageTextStatus, MAX_FAILURES_LIMIT, MAX_SEARCH_LIMIT,
+    MeaningStatus, PROTOCOL, PdfStatus, PhotoStatus, ReplyBody, StatusInfo, error_code,
 };
 
 use crate::photos::MODEL_KEY;
@@ -91,6 +92,7 @@ pub(crate) fn handle(shared: &Shared, body: Body) -> Reply {
         }),
         Body::AddFolder { path } => add_folder(shared, &path),
         Body::RemoveFolder { path } => remove_folder(shared, &path),
+        Body::SetFolder { path, read_images } => set_folder(shared, &path, read_images),
         Body::Settings => settings_api::read(shared),
         Body::ChangeSettings {
             contents,
@@ -147,6 +149,7 @@ fn folder_info(folder: &Folder) -> FolderInfo {
         path: folder.path.clone(),
         state: folder.state.as_str().to_string(),
         added_at: folder.added_at,
+        read_images: folder.read_images,
     }
 }
 
@@ -194,6 +197,20 @@ fn find_folder(shared: &Shared, path: &str) -> Result<Folder, ApiError> {
         error_code::NOT_FOUND,
         "that folder has not been added",
     ))
+}
+
+/// Switches text in the pictures of a chosen folder on or off. Replies with the folder.
+fn set_folder(shared: &Shared, path: &str, read_images: bool) -> Reply {
+    let folder = find_folder(shared, path)?;
+    let key = shared.text_reader.key().to_string();
+    shared
+        .db
+        .write(|tx| core_image_text::set_folder(tx, folder.id, read_images, &key))?;
+    shared.queue.wake();
+    let folder = find_folder(shared, &folder.path)?;
+    Ok(ReplyBody::Folder {
+        folder: folder_info(&folder),
+    })
 }
 
 fn remove_folder(shared: &Shared, path: &str) -> Reply {
@@ -379,6 +396,7 @@ fn status(shared: &Shared) -> Reply {
         .to_string(),
     };
     let contents_on = crate::shared::lock(&shared.settings).contents;
+    let image_text = image_text_status(shared, &chosen, &queue)?;
     let meaning = MeaningStatus {
         // Meaning work switched off with the contents is not work that is left.
         waiting: if contents_on {
@@ -396,6 +414,9 @@ fn status(shared: &Shared) -> Reply {
     };
     if queue.failed > 0 {
         problems.push(failed_problem(queue.failed));
+    }
+    if image_text.folders > 0 && image_text.model == "missing" {
+        problems.push(IMAGE_TEXT_PROBLEM.to_string());
     }
     if shared.photo_search_failed.load(Ordering::Relaxed) {
         problems.push(PHOTO_SEARCH_PROBLEM.to_string());
@@ -421,9 +442,37 @@ fn status(shared: &Shared) -> Reply {
         photos,
         pdf,
         meaning,
+        image_text,
         problems,
         progress: progress::progress(shared)?,
     }))
+}
+
+const IMAGE_TEXT_PROBLEM: &str = "Text in pictures is switched on for a folder, but its reader is \
+     not installed, so the pictures are not read yet. Run `spotcast ocr setup` to install it.";
+
+/// The state of text in pictures: how many folders have it on, the jobs waiting for it and
+/// whether its reader is installed.
+fn image_text_status(
+    shared: &Shared,
+    chosen: &[Folder],
+    queue: &spotcast_core::QueueStatus,
+) -> Result<ImageTextStatus, ApiError> {
+    let on = {
+        let settings = crate::shared::lock(&shared.settings);
+        settings.photos && settings.contents
+    };
+    Ok(ImageTextStatus {
+        // Switched off with the photos or the contents, it is not work that is left.
+        waiting: if on { queue.waiting_image_text } else { 0 },
+        folders: chosen.iter().filter(|f| f.read_images).count() as u64,
+        model: if shared.text_reader.installed() {
+            "ready"
+        } else {
+            "missing"
+        }
+        .to_string(),
+    })
 }
 
 const PHOTO_SEARCH_PROBLEM: &str = "Photo search is not working: its text model could not be \

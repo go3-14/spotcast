@@ -13,6 +13,7 @@ use spotcast_core::{ChangeSink, Database, Queue};
 use spotcast_platform::ipc::Stream;
 
 use crate::apps::Catalog;
+use crate::image_text::TextReaderSource;
 use crate::passage_embed::PassageModelSource;
 use crate::passage_index::PassageIndex;
 use crate::pdf::LibrarySource;
@@ -143,6 +144,8 @@ pub(crate) struct Shared {
     pub query_model: Arc<QueryModel>,
     /// The text model for queries in meaning search.
     pub meaning_model: Arc<QueryModel>,
+    /// The reader of text in pictures, for `status` and for new folders.
+    pub text_reader: Arc<dyn TextReaderSource>,
     /// Set when the last meaning search could not use its model.
     pub meaning_search_failed: AtomicBool,
     /// Set when the last photo search could not use the text model.

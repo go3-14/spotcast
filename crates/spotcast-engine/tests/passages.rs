@@ -169,6 +169,7 @@ fn start_with_query(home: &Home, passages: Arc<FakePassages>, query: FakeQuery) 
             pdf_child: Child::current(),
             passage_models: passages,
             meaning_model: Arc::new(QueryModel::new(Arc::new(query), Duration::from_secs(600))),
+            text_reader: Arc::new(spotcast_engine::image_text::NoReader),
         },
     )
     .unwrap()

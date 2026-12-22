@@ -4,6 +4,7 @@
 pub mod apps;
 mod conn;
 mod engine;
+pub mod image_text;
 mod merge;
 pub mod passage_embed;
 pub mod passage_index;
