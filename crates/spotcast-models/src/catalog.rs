@@ -4,7 +4,7 @@
 //! ClipVitB32: https://huggingface.co/Xenova/clip-vit-base-patch32 (MIT)
 //! Siglip2B16: https://huggingface.co/onnx-community/siglip2-base-patch16-224-ONNX (Apache-2.0)
 
-use crate::{PhotoModel, Precision};
+use crate::{PassageModel, PhotoModel, Precision};
 
 pub(crate) struct RemoteFile {
     /// File name on disk.
@@ -109,3 +109,142 @@ const SIGLIP_TOKENIZER: RemoteFile = RemoteFile {
     sha256: "cb9140fae3ac5122c972d37adf83e1248471a38147ad76f8215c8872c6fd8322",
     size: 34_363_039,
 };
+
+// The three text models. Each name is a Hugging Face repository (Xenova conversions of
+// the upstream models, which are MIT or Apache-2.0 licensed) pinned to one commit.
+// `model.onnx` is full precision and `model_int8.onnx` is quantised.
+
+pub(crate) fn passage_dir_name(model: PassageModel) -> &'static str {
+    match model {
+        PassageModel::MiniLmL6 => "all-minilm-l6-v2",
+        PassageModel::BgeSmallEn => "bge-small-en-v1.5",
+        PassageModel::MultilingualE5Small => "multilingual-e5-small",
+    }
+}
+
+pub(crate) fn passage_file(model: PassageModel, precision: Precision) -> RemoteFile {
+    match (model, precision) {
+        (PassageModel::MiniLmL6, Precision::Full) => MINILM,
+        (PassageModel::MiniLmL6, Precision::Int8) => MINILM_INT8,
+        (PassageModel::BgeSmallEn, Precision::Full) => BGE,
+        (PassageModel::BgeSmallEn, Precision::Int8) => BGE_INT8,
+        (PassageModel::MultilingualE5Small, Precision::Full) => E5,
+        (PassageModel::MultilingualE5Small, Precision::Int8) => E5_INT8,
+    }
+}
+
+pub(crate) fn passage_tokenizer(model: PassageModel) -> RemoteFile {
+    match model {
+        PassageModel::MiniLmL6 => MINILM_TOKENIZER,
+        PassageModel::BgeSmallEn => BGE_TOKENIZER,
+        PassageModel::MultilingualE5Small => E5_TOKENIZER,
+    }
+}
+
+// Xenova/all-MiniLM-L6-v2 at 751bff37182d3f1213fa05d7196b954e230abad9
+const MINILM: RemoteFile = RemoteFile {
+    name: "model.onnx",
+    url: "https://huggingface.co/Xenova/all-MiniLM-L6-v2/resolve/751bff37182d3f1213fa05d7196b954e230abad9/onnx/model.onnx",
+    sha256: "759c3cd2b7fe7e93933ad23c4c9181b7396442a2ed746ec7c1d46192c469c46e",
+    size: 90_387_606,
+};
+const MINILM_INT8: RemoteFile = RemoteFile {
+    name: "model_int8.onnx",
+    url: "https://huggingface.co/Xenova/all-MiniLM-L6-v2/resolve/751bff37182d3f1213fa05d7196b954e230abad9/onnx/model_int8.onnx",
+    sha256: "afdb6f1a0e45b715d0bb9b11772f032c399babd23bfc31fed1c170afc848bdb1",
+    size: 22_972_370,
+};
+const MINILM_TOKENIZER: RemoteFile = RemoteFile {
+    name: "tokenizer.json",
+    url: "https://huggingface.co/Xenova/all-MiniLM-L6-v2/resolve/751bff37182d3f1213fa05d7196b954e230abad9/tokenizer.json",
+    sha256: "da0e79933b9ed51798a3ae27893d3c5fa4a201126cef75586296df9b4d2c62a0",
+    size: 711_661,
+};
+
+// Xenova/bge-small-en-v1.5 at ea104dacec62c0de699686887e3f920caeb4f3e3
+const BGE: RemoteFile = RemoteFile {
+    name: "model.onnx",
+    url: "https://huggingface.co/Xenova/bge-small-en-v1.5/resolve/ea104dacec62c0de699686887e3f920caeb4f3e3/onnx/model.onnx",
+    sha256: "828e1496d7fabb79cfa4dcd84fa38625c0d3d21da474a00f08db0f559940cf35",
+    size: 133_093_490,
+};
+const BGE_INT8: RemoteFile = RemoteFile {
+    name: "model_int8.onnx",
+    url: "https://huggingface.co/Xenova/bge-small-en-v1.5/resolve/ea104dacec62c0de699686887e3f920caeb4f3e3/onnx/model_int8.onnx",
+    sha256: "bf64d05457cb391fa88d045faf5927a15ea36d96228ddf23ea970087afdc1197",
+    size: 33_760_831,
+};
+const BGE_TOKENIZER: RemoteFile = RemoteFile {
+    name: "tokenizer.json",
+    url: "https://huggingface.co/Xenova/bge-small-en-v1.5/resolve/ea104dacec62c0de699686887e3f920caeb4f3e3/tokenizer.json",
+    sha256: "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66",
+    size: 711_396,
+};
+
+// Xenova/multilingual-e5-small at 761b726dd34fb83930e26aab4e9ac3899aa1fa78
+const E5: RemoteFile = RemoteFile {
+    name: "model.onnx",
+    url: "https://huggingface.co/Xenova/multilingual-e5-small/resolve/761b726dd34fb83930e26aab4e9ac3899aa1fa78/onnx/model.onnx",
+    sha256: "4aa845c27760e06e9a686b9d8b5d440eae4b6612cd09e5b522b716d3941f77ff",
+    size: 470_268_533,
+};
+const E5_INT8: RemoteFile = RemoteFile {
+    name: "model_int8.onnx",
+    url: "https://huggingface.co/Xenova/multilingual-e5-small/resolve/761b726dd34fb83930e26aab4e9ac3899aa1fa78/onnx/model_int8.onnx",
+    sha256: "4d24e2bc01a447951524466ef533e52944bf48509e6552810bcee1a2711cb02c",
+    size: 118_054_593,
+};
+const E5_TOKENIZER: RemoteFile = RemoteFile {
+    name: "tokenizer.json",
+    url: "https://huggingface.co/Xenova/multilingual-e5-small/resolve/761b726dd34fb83930e26aab4e9ac3899aa1fa78/tokenizer.json",
+    sha256: "0b44a9d7b51c3c62626640cda0e2c2f70fdacdc25bbbd68038369d14ebdf4c39",
+    size: 17_082_730,
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn passage_entries_are_well_formed() {
+        let models = [
+            PassageModel::MiniLmL6,
+            PassageModel::BgeSmallEn,
+            PassageModel::MultilingualE5Small,
+        ];
+        for model in models {
+            let mut names = Vec::new();
+            for precision in [Precision::Full, Precision::Int8] {
+                let file = passage_file(model, precision);
+                names.push(file.name);
+                check(&file);
+            }
+            let tokenizer = passage_tokenizer(model);
+            check(&tokenizer);
+            names.push(tokenizer.name);
+            names.sort_unstable();
+            names.dedup();
+            assert_eq!(names.len(), 3, "file names within one model must differ");
+        }
+    }
+
+    fn check(file: &RemoteFile) {
+        assert!(
+            file.url.starts_with("https://huggingface.co/"),
+            "{}",
+            file.url
+        );
+        // Pinned to a commit: a 40-character hex id between /resolve/ and the file.
+        let rest = file
+            .url
+            .split("/resolve/")
+            .nth(1)
+            .expect("no /resolve/ in URL");
+        let commit = rest.split('/').next().unwrap_or_default();
+        assert_eq!(commit.len(), 40, "URL must name a commit: {}", file.url);
+        assert!(commit.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_eq!(file.sha256.len(), 64, "{}", file.name);
+        assert!(file.sha256.chars().all(|c| c.is_ascii_hexdigit()));
+        assert!(file.size > 0);
+    }
+}
