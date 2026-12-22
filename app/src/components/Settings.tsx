@@ -318,10 +318,10 @@ export function Settings({ api, home, live, onClose }: Props) {
                   type="checkbox"
                   checked={folder.read_images === true}
                   disabled={readBusy === folder.path}
-                  aria-label={`Read text in pictures in ${folder.path}`}
+                  aria-label={`Read text in pictures and scanned pages in ${folder.path}`}
                   onChange={(e) => void setReadImages(folder.path, e.target.checked)}
                 />
-                Read text in pictures
+                Read text in pictures and scanned pages
               </label>
               {confirming === folder.path ? (
                 <span className="confirm">
@@ -347,12 +347,12 @@ export function Settings({ api, home, live, onClose }: Props) {
         </ul>
         {(folders ?? []).length > 0 && (
           <p className="quiet-text">
-            Text in pictures is read on this computer. Switching it off removes the text already read.
+            Text in pictures and scanned pages is read on this computer. Switching it off removes the text already read.
           </p>
         )}
         {ocrMissing && (
           <ModelNote command="spotcast ocr setup">
-            Text in pictures needs its reader, which is not installed. Run <code>spotcast ocr setup</code> in a terminal.
+            Text in pictures and scanned pages needs their reader, which is not installed. Run <code>spotcast ocr setup</code> in a terminal.
           </ModelNote>
         )}
         <div className="add-row">

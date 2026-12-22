@@ -227,7 +227,7 @@ describe("Settings", () => {
   describe("text in pictures, per folder", () => {
     const pictures = (id: number, path: string, on: boolean | undefined): Folder =>
       ({ id, path, state: "ready", added_at: 0, read_images: on }) as Folder;
-    const box = (path: string) => screen.getByRole("checkbox", { name: `Read text in pictures in ${path}` });
+    const box = (path: string) => screen.getByRole("checkbox", { name: `Read text in pictures and scanned pages in ${path}` });
 
     it("turns it on, and the folder then says so", async () => {
       const engine = fakeEngine({ folders: [pictures(1, `${HOME}/Pictures`, false)] });
