@@ -61,7 +61,7 @@ impl Fixture {
             .map(|c| embed::sections_of(&c, file).unwrap())
             .unwrap()
             .iter()
-            .map(|s| (s.id, vec![0..s.text.len()]))
+            .map(|s| (s.id, std::iter::once(0..s.text.len()).collect()))
             .collect();
         self.db
             .write(|tx| embed::save_passages(tx, file, MODEL, &expected, &cuts))

@@ -115,8 +115,13 @@ fn the_commands_work_from_adding_a_folder_to_removing_it() {
     // Listed as plain once its first scan is done.
     assert_eq!(setup.ok(&["folders", "list"]), "~/docs\n");
 
+    // No text model is installed here, so the meaning search hint follows the summary.
     let status = setup.ok(&["status"]);
-    assert_eq!(status, "Up to date: 2 files in 1 folder\n");
+    assert_eq!(
+        status,
+        "Up to date: 2 files in 1 folder\n\
+         Meaning search is waiting for its model: 2 files waiting. Run `spotcast documents setup`.\n"
+    );
 
     let found = setup.ok(&["search", "quarterly"]);
     assert_eq!(found, "quarterly.txt\n  ~/docs\n");

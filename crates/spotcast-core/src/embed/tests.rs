@@ -58,7 +58,7 @@ fn cut_all(db: &Database, file: i64, model: &str) -> bool {
     let expected: Vec<i64> = sections.iter().map(|s| s.id).collect();
     let cuts: Vec<(i64, Vec<Range<usize>>)> = sections
         .iter()
-        .map(|s| (s.id, vec![0..s.text.len()]))
+        .map(|s| (s.id, std::iter::once(0..s.text.len()).collect()))
         .collect();
     db.write(|tx| save_passages(tx, file, model, &expected, &cuts))
         .unwrap()
@@ -126,7 +126,10 @@ fn save_passages_refuses_sections_that_changed_since_they_were_read() {
     let old_ids: Vec<i64> = before.iter().map(|s| s.id).collect();
     // The file is rewritten: the same text, but new section ids.
     store_text(&db, file, &["one", "two"], 2);
-    let cuts: Vec<(i64, Vec<Range<usize>>)> = old_ids.iter().map(|&id| (id, vec![0..3])).collect();
+    let cuts: Vec<(i64, Vec<Range<usize>>)> = old_ids
+        .iter()
+        .map(|&id| (id, std::iter::once(0..3).collect()))
+        .collect();
     let saved = db
         .write(|tx| save_passages(tx, file, MODEL, &old_ids, &cuts))
         .unwrap();

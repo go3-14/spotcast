@@ -556,11 +556,8 @@ fn changing_the_model_key_never_mixes_vectors() {
     // Re-embedding with B, one slice per run, so the runs are seen in between.
     let new = h.queue(vec![h.handler(&b, Duration::ZERO)]);
     let mut runs = 0;
-    loop {
-        match new.run_once().unwrap() {
-            Step::Ran { .. } => runs += 1,
-            _ => break,
-        }
+    while let Step::Ran { .. } = new.run_once().unwrap() {
+        runs += 1;
         // In between, each index returns only passages that have a vector of its own model.
         // Files not yet re-embedded keep their A vectors, so A may still have hits.
         let conn = h.db.reader().unwrap();

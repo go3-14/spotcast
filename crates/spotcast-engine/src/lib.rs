@@ -26,7 +26,7 @@ mod similar;
 use std::fmt;
 use std::path::PathBuf;
 
-pub use engine::Engine;
+pub use engine::{Engine, Sources};
 pub use merge::{Merged, merge, parts};
 pub use shared::ShutdownHandle;
 
