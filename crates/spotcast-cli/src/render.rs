@@ -50,6 +50,9 @@ pub fn result_lines(item: &ResultItem, home: Option<&Path>, bold: bool) -> Vec<S
         parts_text(&item.name_parts, bold),
         format!("  {}", escape_control(&shorten_home(&folder, home))),
     ];
+    if let Some(words) = picture_labels(item) {
+        lines.push(format!("  {words}"));
+    }
     if !item.snippet_parts.is_empty() {
         let mut place = match item.line {
             Some(line) => format!("{line}: "),
@@ -65,6 +68,23 @@ pub fn result_lines(item: &ResultItem, home: Option<&Path>, bold: bool) -> Vec<S
         ));
     }
     lines
+}
+
+/// The words for a picture that was found by its text, or that also looks like the query:
+/// "Text in picture, looks like it". None for anything else. A photo that is only a look
+/// needs no words: its name says what it is.
+pub fn picture_labels(item: &ResultItem) -> Option<String> {
+    if item.kind != "image" {
+        return None;
+    }
+    let mut words = Vec::new();
+    if item.reason == Reason::Contents || item.also.contains(&Reason::Contents) {
+        words.push("Text in picture");
+    }
+    if item.also.contains(&Reason::LooksLike) {
+        words.push("looks like it");
+    }
+    (!words.is_empty()).then(|| words.join(", "))
 }
 
 /// Where a hit is in a document, as "slide 3 · Results", "page 2", or the heading alone,
@@ -415,6 +435,7 @@ mod tests {
             heading: None,
             reason: Reason::Contents,
             score: None,
+            also: Vec::new(),
         }
     }
 
@@ -432,7 +453,25 @@ mod tests {
             heading: None,
             reason: Reason::LooksLike,
             score: Some(0.2),
+            also: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_picture_says_how_it_was_found_once() {
+        let mut picture = photo("trip.jpg");
+        picture.reason = Reason::Contents;
+        picture.snippet_parts = vec![Part::hit("gate")];
+        picture.also = vec![Reason::LooksLike];
+        let lines = result_lines(&picture, None, false);
+        assert_eq!(lines[2], "  Text in picture, looks like it");
+        assert_eq!(lines[3], "  gate");
+        picture.also.clear();
+        assert_eq!(picture_labels(&picture).as_deref(), Some("Text in picture"));
+        // A photo that is only a look, and a text file, keep their lines.
+        let only_look = photo("trip.jpg");
+        assert_eq!(result_lines(&only_look, None, false).len(), 2);
+        assert_eq!(picture_labels(&item()), None);
     }
 
     #[test]

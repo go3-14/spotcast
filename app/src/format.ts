@@ -110,6 +110,18 @@ export function reasonLabel(reason: string): string | null {
   }
 }
 
+/**
+ * The words for a picture found by its text or by its look, such as "Text in picture, looks
+ * like it". Null for any other row, and for a photo that is only a look.
+ */
+export function pictureLabel(reason: string, also: readonly string[], isPicture: boolean): string | null {
+  if (!isPicture) return null;
+  const words: string[] = [];
+  if (reason === "contents" || also.includes("contents")) words.push("Text in picture");
+  if (also.includes("looks_like")) words.push("looks like it");
+  return words.length > 0 ? words.join(", ") : null;
+}
+
 /** The file extension in capitals, at most three letters, for the mark. */
 export function extensionMark(name: string): string {
   const dot = name.lastIndexOf(".");

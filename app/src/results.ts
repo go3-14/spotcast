@@ -41,6 +41,8 @@ export interface WireFile {
   heading?: string | null;
   reason: string;
   score?: number | null;
+  /** The other ways a picture was found, when it also looks like the query. */
+  also?: string[];
 }
 
 /** What the program sends for each reply of the newest search. */
@@ -75,6 +77,8 @@ export interface FileItem {
   page: number | null;
   heading: string | null;
   reason: string;
+  /** The other ways a picture was found, when it also looks like the query. */
+  also: string[];
   sig: string;
 }
 
@@ -154,9 +158,14 @@ export function appItem(app: WireApp): AppItem {
   };
 }
 
+/**
+ * The row of a file. A picture has the same key in the Files list and in the Photos grid, so
+ * the selection stays on it when it moves between the two, and when a later reply moves it.
+ */
 export function fileItem(file: WireFile, kind: "file" | "photo"): FileItem {
+  const picture = kind === "photo" || file.kind === "image";
   return {
-    key: `${kind}:${file.id}`,
+    key: `${picture ? "photo" : "file"}:${file.id}`,
     kind,
     id: file.id,
     path: file.path,
@@ -168,8 +177,14 @@ export function fileItem(file: WireFile, kind: "file" | "photo"): FileItem {
     page: file.page ?? null,
     heading: file.heading?.trim() || null,
     reason: file.reason,
+    also: file.also ?? [],
     sig: JSON.stringify(file),
   };
+}
+
+/** A picture that the Photos grid shows because it looks like the query. */
+function looksLike(file: WireFile): boolean {
+  return file.reason === "looks_like" || (file.also ?? []).includes("looks_like");
 }
 
 /** The longest heading shown, in characters. A longer one ends with an ellipsis. */
@@ -196,20 +211,44 @@ function unique(items: Item[]): Item[] {
   return items.filter((item) => !seen.has(item.key) && !!seen.add(item.key));
 }
 
+/**
+ * The rows of a reply. The Files list has every result. The Photos grid has the results that
+ * look like the query, in their order, then the photos that were not in the results.
+ */
 function fresh(reply: WireReply): Sections {
+  const items = reply.items ?? [];
   return {
     apps: unique((reply.apps ?? []).map(appItem)),
-    files: unique((reply.items ?? []).map((f) => fileItem(f, "file"))),
-    photos: unique((reply.photos ?? []).map((f) => fileItem(f, "photo"))),
+    files: unique(items.map((f) => fileItem(f, "file"))),
+    photos: unique([
+      ...items.filter(looksLike).map((f) => fileItem(f, "photo")),
+      ...(reply.photos ?? []).map((f) => fileItem(f, "photo")),
+    ]),
   };
+}
+
+/** The photos the All view shows under the files: those that are not already among them. */
+function photosNotInFiles(sections: Sections): Item[] {
+  const inFiles = new Set(sections.files.map((item) => item.key));
+  return sections.photos.filter((item) => !inFiles.has(item.key));
 }
 
 /**
  * Merges a later reply of the same query into the rows on screen. Rows keep their place and
  * their order; a row the reply no longer has stays only if it is selected; changed content
  * is replaced in place; new rows go to the end.
+ *
+ * `reorder` is for the last reply when a picture was found both ways: that picture can move up
+ * then, so the rows take the reply's order. The selected row stays selected wherever it goes,
+ * and a row the reply no longer has stays at the end only if it is selected.
  */
-export function mergeSection(shown: Item[], incoming: Item[], selectedKey: string | null): Item[] {
+export function mergeSection(
+  shown: Item[],
+  incoming: Item[],
+  selectedKey: string | null,
+  reorder = false,
+): Item[] {
+  if (reorder) return reorderSection(shown, incoming, selectedKey);
   const byKey = new Map(incoming.map((item) => [item.key, item]));
   const out: Item[] = [];
   const seen = new Set<string>();
@@ -227,6 +266,18 @@ export function mergeSection(shown: Item[], incoming: Item[], selectedKey: strin
   return out;
 }
 
+function reorderSection(shown: Item[], incoming: Item[], selectedKey: string | null): Item[] {
+  const before = new Map(shown.map((item) => [item.key, item]));
+  const keys = new Set(incoming.map((item) => item.key));
+  const out = incoming.map((item) => {
+    const old = before.get(item.key);
+    return old && old.sig === item.sig ? old : item;
+  });
+  const selected = shown.find((item) => item.key === selectedKey);
+  if (selected && !keys.has(selected.key)) out.push(selected);
+  return out;
+}
+
 /** The rows the view shows, in order, section by section. */
 export function visibleSections(sections: Sections, view: View): Sections {
   switch (view) {
@@ -234,7 +285,7 @@ export function visibleSections(sections: Sections, view: View): Sections {
       return {
         apps: sections.apps.slice(0, ALL_LIMITS.apps),
         files: sections.files.slice(0, ALL_LIMITS.files),
-        photos: sections.photos,
+        photos: photosNotInFiles(sections),
       };
     case "apps":
       return { apps: sections.apps, files: [], photos: [] };
@@ -250,11 +301,13 @@ export function visibleItems(state: Pick<State, "sections" | "view">): Item[] {
   return [...v.apps, ...v.files, ...v.photos];
 }
 
+/** The number on each tab: what the tab shows. The All count has each picture once. */
 export function counts(sections: Sections): Record<View, number> {
   const apps = sections.apps.length;
   const files = sections.files.length;
   const photos = sections.photos.length;
-  return { all: apps + files + photos, apps, files, photos };
+  const under = photosNotInFiles(sections).length;
+  return { all: apps + files + under, apps, files, photos };
 }
 
 export function selectedItem(state: State): Item | null {
@@ -345,10 +398,13 @@ export function reduce(state: State, action: Action): State {
         }
         return next;
       }
+      // The last reply can move a picture that the text and the look both found: then the rows
+      // take its order. Any other reply keeps the rows where they are.
+      const last = reply.complete && (reply.items ?? []).some((f) => (f.also ?? []).length > 0);
       const sections: Sections = {
-        apps: mergeSection(state.sections.apps, incoming.apps, state.selectedKey),
-        files: mergeSection(state.sections.files, incoming.files, state.selectedKey),
-        photos: mergeSection(state.sections.photos, incoming.photos, state.selectedKey),
+        apps: mergeSection(state.sections.apps, incoming.apps, state.selectedKey, last),
+        files: mergeSection(state.sections.files, incoming.files, state.selectedKey, last),
+        photos: mergeSection(state.sections.photos, incoming.photos, state.selectedKey, last),
       };
       const next: State = { ...state, sections, complete: reply.complete };
       // Nothing was selected, so there was nothing to keep: take the first row.
