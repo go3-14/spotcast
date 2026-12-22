@@ -5,10 +5,44 @@ use serde::{Deserialize, Serialize};
 
 /// The argument that makes `spotcastd` act as the child.
 pub const FLAG: &str = "--read-pdf";
+/// The argument that makes `spotcastd` render one page of a PDF to pixels. See `render.rs`.
+pub const RENDER_FLAG: &str = "--render-pdf-page";
 
 pub const ERR_ENCRYPTED: &str = "encrypted";
 pub const ERR_DAMAGED: &str = "damaged";
 pub const ERR_LIBRARY: &str = "library";
+/// The page does not exist, or cannot be drawn.
+pub const ERR_PAGE: &str = "page";
+
+/// The first line of a rendered page: its size. The pixels follow it, as RGB, without any
+/// separator: exactly `width * height * 3` bytes. An error line replaces both.
+#[derive(Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RenderHeader {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+impl RenderHeader {
+    pub fn size(width: u32, height: u32) -> Self {
+        Self {
+            width: Some(width),
+            height: Some(height),
+            error: None,
+        }
+    }
+
+    pub fn error(code: &str) -> Self {
+        Self {
+            width: None,
+            height: None,
+            error: Some(code.to_string()),
+        }
+    }
+}
 
 #[derive(Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Line {
