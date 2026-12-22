@@ -23,7 +23,7 @@ use image::imageops::{self, FilterType};
 use ort::session::Session;
 use ort::value::Tensor;
 
-use crate::encoder::load_session;
+use crate::encoder::load_session_with;
 use crate::error::{Error, Result};
 use crate::store::OcrFiles;
 
@@ -76,8 +76,9 @@ impl OcrReader {
         let params = parse_det_params(&read(&files.det_yml)?).map_err(yml_error(&files.det_yml))?;
         let chars =
             parse_character_dict(&read(&files.rec_yml)?).map_err(yml_error(&files.rec_yml))?;
-        let det = load_session(&files.det, threads, false)?;
-        let rec = load_session(&files.rec, threads, false)?;
+        // No arena: pictures of many shapes would otherwise grow the memory without limit.
+        let det = load_session_with(&files.det, threads, false, false)?;
+        let rec = load_session_with(&files.rec, threads, false, false)?;
         if det.inputs().is_empty() || det.outputs().is_empty() {
             return Err(Error::ModelShape {
                 path: files.det.clone(),
