@@ -171,3 +171,13 @@ The lowest score of a resized or cropped copy was 0.88, so copies are far above 
 **Why:** on rendered screenshots, scans and TextOCR photos, small scored 0.866 (mean F1), tiny 0.829 and Tesseract 5 0.666. Small is 3.7 points above tiny, more than the 3-point margin. Tesseract is 20 points below small and would need a second set of native libraries built and shipped on Windows. Small's peak is 487 MiB, under the limit; its screenshot median is 1.4 s.
 
 **Costs:** the peak of 487 MiB is 13 MiB under the limit, so a larger picture or a different machine could push it over. In the engine the reader is slower than in the benchmark, because of the 128 KiB mmap threshold of decision 11: 56 s against 31 s for 15 screens, with the arena off. Keeping the arena on and shrinking it after each run was faster (about 31 s) but peaked above 500 MiB on the scans, so the arena stays off. (2026-12-23, see [the OCR report](../eval/reports/2026-12-22-ocr.md#speed-in-the-engine-measured-after-the-choice).) Without the arena the resident size stays between 79 and 149 MiB over 200 pictures of varied size, but with the arena it grew to 459 MiB on screenshots, which is why it is off. Photo text is hard for every engine: the photo F1 is 0.60 at best, and the photo ground truth includes illegible annotations. The sets are rendered and English only, and the timings were measured on a loaded laptop. Lines wider than 3200 px after scaling are squeezed, not split, and this was not measured.
+
+## 18. A picture found both ways is one result, ranked by both
+
+**Decision:** a picture found by its text (name, contents or meaning) that also looks like the query is in the results, once, with its look as `score` and its other reasons in `also`. Its visual rank is a fourth list in the rank fusion (only for pictures another list found). A picture that only looks like the query stays a photo, and no picture is both a result and a photo. Good name matches keep their places.
+
+**Why:** a picture that matched two ways was shown twice. Ranking it by both ways puts it where the user will look first, and no other result moves.
+
+**Measured (2026-12-23):** the text search tables are identical to the base. COCO Recall@10 and Recall@1 are unchanged with picture text (93.70% and 64.70%). No COCO caption was found by its picture text, so the blend's effect is not measured on COCO. See `eval/reports/2026-12-23-blended-pictures.md`.
+
+**Costs:** `also` is only filled when the picture also looks like the query. Other two-way pictures (for example a picture found by its name and its text, without the look) carry no `also`.
