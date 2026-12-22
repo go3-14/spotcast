@@ -95,7 +95,7 @@ export const Row = memo(function Row({ item, id, selected, home, onSelect, onAct
       id={id}
       role="option"
       aria-selected={selected}
-      aria-label={[item.name, secondText, where].filter(Boolean).join(", ")}
+      aria-label={[item.name, secondText, where, reason].filter(Boolean).join(", ")}
       className="row"
       data-selected={selected || undefined}
       onMouseDown={(e) => e.preventDefault()}

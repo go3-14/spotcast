@@ -111,14 +111,21 @@ export function reasonLabel(reason: string): string | null {
 }
 
 /**
- * The words for a picture found by its text or by its look, such as "Text in picture, looks
- * like it". Null for any other row, and for a photo that is only a look.
+ * The words for a picture: its usual label first (contents is "Text in picture" for a picture),
+ * then "looks like it" when it also looks like the query. "Looks like it" has a capital when it
+ * stands alone. Null when there is nothing to say, as for a plain name match or a photo that is
+ * only a look.
  */
 export function pictureLabel(reason: string, also: readonly string[], isPicture: boolean): string | null {
   if (!isPicture) return null;
   const words: string[] = [];
-  if (reason === "contents" || also.includes("contents")) words.push("Text in picture");
-  if (also.includes("looks_like")) words.push("looks like it");
+  const add = (word: string | null) => {
+    if (word && !words.includes(word)) words.push(word);
+  };
+  const usual = (way: string) => (way === "contents" ? "Text in picture" : reasonLabel(way));
+  add(usual(reason));
+  for (const way of also) if (way !== "looks_like") add(usual(way));
+  if (also.includes("looks_like")) words.push(words.length > 0 ? "looks like it" : "Looks like it");
   return words.length > 0 ? words.join(", ") : null;
 }
 

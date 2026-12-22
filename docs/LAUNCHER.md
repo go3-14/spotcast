@@ -96,6 +96,8 @@ the photo section shows a quiet "Looking through photos…" until it does.
 `SPOTCAST_LAUNCHER_TIMING=1` also prints `results gen=N painted_ms=...`: from the input event
 in the page to the second frame after the first reply of that query was drawn.
 
+**Pictures found both ways.** The Files list has every result, pictures too. The Photos grid has the results that look like the query, in their order, then the other photos. All shows a picture once: under the files, only the photos that are not already among them. A picture found by its text says "Text in picture" where a file says "Contents", and one that also looks like the query adds "looks like it": "Text in picture, looks like it". A picture has the same key in the Files list and in the grid, so the selection stays on it when the view changes. The last reply can move such a picture up; then the rows take its order and the selected row stays selected. The tab counts are what each tab shows, with each picture once in All.
+
 ## Photos and previews
 
 **Thumbnails** are a custom scheme, `thumb`, registered in the program

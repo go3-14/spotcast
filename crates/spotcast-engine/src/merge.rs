@@ -163,6 +163,9 @@ pub fn merge_with_visual(
     visual: &[Visual],
     limit: usize,
 ) -> Vec<Merged> {
+    // The files that meaning found, before the good names are taken out of its list. Only
+    // the `also` of a picture that looks like the query uses them: no rank changes.
+    let meant: HashSet<i64> = meaning.iter().map(|h| h.file.id).collect();
     // Id to (visual rank from 1, score).
     let looks: HashMap<i64, (usize, f32)> = visual
         .iter()
@@ -190,6 +193,9 @@ pub fn merge_with_visual(
         let mut found = Vec::new();
         if keyword.is_some() {
             found.push(Reason::Contents);
+        }
+        if meant.contains(&hit.id) {
+            found.push(Reason::Meaning);
         }
         let (visual, also) = match blend(&looks, hit.id, hit.kind, reason, &found) {
             Some((score, also)) => (Some(score), also),
@@ -659,6 +665,19 @@ mod tests {
             merged[0].also,
             [Reason::Path, Reason::Meaning, Reason::LooksLike]
         );
+    }
+
+    #[test]
+    fn a_good_name_that_meaning_also_found_says_so_in_also_without_moving() {
+        let mut picture = name(1, NameTier::Exact);
+        picture.kind = FileKind::Image;
+        let mut hit = meaning(1);
+        hit.file.kind = FileKind::Image;
+        let without = merge(vec![picture.clone()], vec![], vec![hit.clone()], 50);
+        let with = merge_with_visual(vec![picture], vec![], vec![hit], &visual(&[1]), 50);
+        assert_eq!(ids(&with), ids(&without));
+        assert_eq!(with[0].reason, Reason::Name);
+        assert_eq!(with[0].also, [Reason::Meaning, Reason::LooksLike]);
     }
 
     #[test]

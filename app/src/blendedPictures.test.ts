@@ -102,3 +102,50 @@ describe("labels for a picture", () => {
     expect(reasonLabel("contents")).toBe("Contents");
   });
 });
+
+describe("a picture below the cut of the files", () => {
+  it("is in the photo grid of All, once, and counted once", () => {
+    const files = [1, 2, 3, 4, 5, 6, 7].map((id) => text(id));
+    const s = run([query, reply(true, [...files, blended(9)])]);
+    const shown = keys(s);
+    expect(shown).toEqual(["file:1", "file:2", "file:3", "file:4", "file:5", "file:6", "photo:9"]);
+    expect(shown.filter((k) => k === "photo:9")).toHaveLength(1);
+    expect(counts(s.sections)).toEqual({ all: 8, apps: 0, files: 8, photos: 1 });
+  });
+});
+
+describe("the label of each reason, with and without the look", () => {
+  const cases: [string, string[], string | null][] = [
+    ["contents", [], "Text in picture"],
+    ["contents", ["looks_like"], "Text in picture, looks like it"],
+    ["meaning", [], "Similar meaning"],
+    ["meaning", ["looks_like"], "Similar meaning, looks like it"],
+    ["path", [], "Path"],
+    ["path", ["looks_like"], "Path, looks like it"],
+    ["similar_name", [], "Similar name"],
+    ["similar_name", ["looks_like"], "Similar name, looks like it"],
+    ["spelling", [], "Spelling"],
+    ["spelling", ["looks_like"], "Spelling, looks like it"],
+    ["name", [], null],
+    ["name", ["looks_like"], "Looks like it"],
+    ["looks_like", [], null],
+  ];
+  it.each(cases)("reason %s with also %j", (reason, also, expected) => {
+    expect(pictureLabel(reason, also, true)).toBe(expected);
+  });
+});
+
+describe("the selection on a picture that the last reply moves into the files", () => {
+  it("stays on it, and the arrow keys go on from its new place", () => {
+    let s = run([query, reply(false, [text(1), text(3)], [look(9)])]);
+    s = reduce(s, { type: "select", key: "photo:9" });
+    s = reduce(s, reply(true, [text(1), blended(9), text(3)]));
+    expect(keys(s)).toEqual(["file:1", "photo:9", "file:3"]);
+    expect(selectedItem(s)?.key).toBe("photo:9");
+    s = reduce(s, { type: "move", motion: "down", page: 5, columns: 5 });
+    expect(selectedItem(s)?.key).toBe("file:3");
+    s = reduce(s, { type: "move", motion: "up", page: 5, columns: 5 });
+    s = reduce(s, { type: "move", motion: "up", page: 5, columns: 5 });
+    expect(selectedItem(s)?.key).toBe("file:1");
+  });
+});

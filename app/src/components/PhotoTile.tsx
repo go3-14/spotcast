@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState, type RefObject } from "react";
-import { shortenMiddle, plainText } from "../format";
+import { shortenMiddle, plainText, pictureLabel } from "../format";
 import type { FileItem } from "../results";
 import { thumbnailUrl } from "../backend";
 import "../preview.css";
@@ -64,7 +64,7 @@ export const PhotoTile = memo(function PhotoTile({ item, id, selected, onSelect,
       id={id}
       role="option"
       aria-selected={selected}
-      aria-label={item.name}
+      aria-label={[item.name, pictureLabel(item.reason, item.also, true)].filter(Boolean).join(", ")}
       className="tile"
       data-selected={selected || undefined}
       onMouseDown={(e) => e.preventDefault()}

@@ -227,10 +227,10 @@ function fresh(reply: WireReply): Sections {
   };
 }
 
-/** The photos the All view shows under the files: those that are not already among them. */
-function photosNotInFiles(sections: Sections): Item[] {
-  const inFiles = new Set(sections.files.map((item) => item.key));
-  return sections.photos.filter((item) => !inFiles.has(item.key));
+/** The photos that are not among the given files. */
+function photosNotIn(photos: Item[], files: Item[]): Item[] {
+  const inFiles = new Set(files.map((item) => item.key));
+  return photos.filter((item) => !inFiles.has(item.key));
 }
 
 /**
@@ -281,12 +281,16 @@ function reorderSection(shown: Item[], incoming: Item[], selectedKey: string | n
 /** The rows the view shows, in order, section by section. */
 export function visibleSections(sections: Sections, view: View): Sections {
   switch (view) {
-    case "all":
+    case "all": {
+      // Only the files All shows take their pictures out of the grid. A picture below the cut
+      // of the files is still a photo here.
+      const files = sections.files.slice(0, ALL_LIMITS.files);
       return {
         apps: sections.apps.slice(0, ALL_LIMITS.apps),
-        files: sections.files.slice(0, ALL_LIMITS.files),
-        photos: photosNotInFiles(sections),
+        files,
+        photos: photosNotIn(sections.photos, files),
       };
+    }
     case "apps":
       return { apps: sections.apps, files: [], photos: [] };
     case "files":
@@ -306,7 +310,8 @@ export function counts(sections: Sections): Record<View, number> {
   const apps = sections.apps.length;
   const files = sections.files.length;
   const photos = sections.photos.length;
-  const under = photosNotInFiles(sections).length;
+  // A picture among the files is counted there, and not again as a photo.
+  const under = photosNotIn(sections.photos, sections.files).length;
   return { all: apps + files + under, apps, files, photos };
 }
 
