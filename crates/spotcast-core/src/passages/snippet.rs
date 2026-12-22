@@ -98,7 +98,10 @@ mod tests {
 
     #[test]
     fn without_such_a_line_the_first_line_that_is_not_blank_is_shown() {
-        assert_eq!(shown("\n  \nshort one\nno"), ("short one".to_string(), Some(12)));
+        assert_eq!(
+            shown("\n  \nshort one\nno"),
+            ("short one".to_string(), Some(12))
+        );
         assert_eq!(shown(""), (String::new(), Some(10)));
         assert_eq!(snippet(&passage("a b c d", None)).line, None);
     }
@@ -119,7 +122,10 @@ mod tests {
         let mut p = passage("of a sentence that goes on", Some(3));
         p.starts_mid_line = true;
         p.ends_mid_line = true;
-        assert_eq!(snippet(&p).text, "\u{2026}of a sentence that goes on\u{2026}");
+        assert_eq!(
+            snippet(&p).text,
+            "\u{2026}of a sentence that goes on\u{2026}"
+        );
         // A later line starts at a line, so only the passage's own ends are marked.
         let mut p = passage("x\nwhole line of four words\ntail", Some(1));
         p.starts_mid_line = true;

@@ -298,11 +298,12 @@ fn meaning_does_not_wait_for_the_photo_model() {
         },
     )
     .unwrap();
+    // Before any check: a model that stays closed could never be dropped.
+    photos.text.set_open(true);
     assert!(matches!(outcome, Outcome::Cancelled));
     let partials = partials.into_inner();
     assert_eq!(partials.len(), 2);
     assert_eq!(names(&partials[1]), ["meaning.txt"]);
-    photos.text.set_open(true);
 }
 
 #[test]
@@ -325,8 +326,8 @@ fn a_cancelled_search_does_not_wait_for_the_model() {
         &mut |_, _| partials += 1,
     )
     .unwrap();
+    f.text.set_open(true);
     assert!(matches!(outcome, Outcome::Cancelled));
     assert_eq!(partials, 2);
     assert!(started.elapsed() < Duration::from_secs(5));
-    f.text.set_open(true);
 }
