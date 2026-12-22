@@ -210,7 +210,13 @@ def main():
             if not path.exists():
                 print(f"missing {name}")
                 continue
-            print(f"{name}: {path.stat().st_size} {sha256_of(path)}")
+            size, digest = path.stat().st_size, sha256_of(path)
+            if args.print_pins:
+                print(f"{name}: {size} {digest}")
+                continue
+            _, pin_size, pin_hash = PINS[name]
+            ok = (size, digest) == (pin_size, pin_hash)
+            print(f"{name}: {'ok' if ok else 'DOES NOT MATCH THE PIN'}")
         return
 
     for name in names:

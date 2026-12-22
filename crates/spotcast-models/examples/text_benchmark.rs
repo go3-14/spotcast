@@ -5,6 +5,7 @@
 //!   ensure   download (if needed) and verify one model's files
 //!   quality  embed one set and save per-query nDCG@10 and Recall@10
 //!   timing   load time, memory, passages per second per batch size, query latency
+//!   consistency  cosine between a passage embedded alone and in a mixed-length batch
 //!   summary  read the saved results: tables, intervals and the choice rule
 //!
 //! Passages are cut to 256 content tokens for every model. `eval/run_text_benchmark.sh`
@@ -71,6 +72,7 @@ fn run() -> Res<()> {
         "ensure" => cmd_ensure(&args),
         "quality" => cmd_quality(&args),
         "timing" => cmd_timing(&args),
+        "consistency" => cmd_consistency(&args),
         "summary" => cmd_summary(&args),
         other => Err(format!("unknown command {other:?}\n{USAGE}").into()),
     }
@@ -310,6 +312,40 @@ fn cut_passages(enc: &PassageEncoder, corpus: &[Doc]) -> Res<(Vec<String>, usize
         out.push(words[..lo].join(" "));
     }
     Ok((out, cut))
+}
+
+/// Batch effects: each of the first 64 passages is embedded alone, then in batches of 16
+/// (mixed lengths). Reports the lowest and mean cosine between the two vectors.
+fn cmd_consistency(args: &Args) -> Res<()> {
+    let (model, precision) = (args.model()?, args.precision()?);
+    let set = load_set(&Path::new(args.get("data")?).join("scifact.json"))?;
+    let mut encoder = load_encoder(model, precision)?;
+    let (passages, _) = cut_passages(&encoder, &set.corpus[..64.min(set.corpus.len())])?;
+    let refs: Vec<&str> = passages.iter().map(String::as_str).collect();
+    let mut alone = Vec::new();
+    for text in &refs {
+        alone.push(encoder.embed(TextRole::Passage, &[*text])?.remove(0));
+    }
+    let mut batched = Vec::new();
+    for chunk in refs.chunks(16) {
+        batched.extend(encoder.embed(TextRole::Passage, chunk)?);
+    }
+    let cosines: Vec<f64> = alone
+        .iter()
+        .zip(&batched)
+        .map(|(a, b)| f64::from(dot(a.as_slice(), b.as_slice())))
+        .collect();
+    let min = cosines.iter().copied().fold(f64::INFINITY, f64::min);
+    let mean = cosines.iter().sum::<f64>() / cosines.len() as f64;
+    println!(
+        "{model} {precision}: alone vs batch of 16, min cosine {min:.6}, mean {mean:.6} over {}",
+        cosines.len()
+    );
+    let out = Path::new(args.get("out")?).join(format!("consistency-{model}-{precision}.json"));
+    write_json(
+        &out,
+        &json!({"model": model.to_string(), "precision": precision.to_string(), "min_cosine": min, "mean_cosine": mean, "n": cosines.len()}),
+    )
 }
 
 fn write_json(path: &Path, value: &Value) -> Res<()> {
