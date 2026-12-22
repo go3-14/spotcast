@@ -185,25 +185,39 @@ menu acts on the item it was opened for, even if the results change meanwhile. T
 the main keys for the selected kind.
 
 **Opening at the match** (`crates/spotcast-platform/src/open_at.rs`). A PDF match opens at its
-page, and a text, Markdown or code match at its line, when the file's default app is one of these:
+page, and a text, Markdown or code match at its line, when the file's default app is one of these.
+The page or line is counted from 1; the program is the one the desktop entry's `Exec` starts.
 
-| Program | Desktop ids | Command | Notes |
+| App | Desktop ids | Command | Terminal |
 | --- | --- | --- | --- |
-| Evince | `org.gnome.Evince.desktop`, `evince.desktop` | `evince --page-index=N -- FILE` | page counted from 1 |
-| Zathura | `org.pwmt.zathura.desktop`, `zathura.desktop` | `zathura -P N FILE` | page counted from 1 |
-| VS Code | `code.desktop`, `com.microsoft.VSCode.desktop` | `code --goto FILE:LINE` | not for a name with a colon |
-| Neovim | `nvim.desktop` | `nvim +LINE -- FILE`, in the terminal | |
-| Vim | `vim.desktop` | `vim +LINE -- FILE`, in the terminal | |
+| Evince | `org.gnome.Evince.desktop`, `evince.desktop` | `evince --page-index=N -- FILE` | no |
+| Papers | `org.gnome.Papers.desktop` | `papers --page-index=N -- FILE` | no |
+| Atril | `atril.desktop` | `atril --page-index=N -- FILE` | no |
+| Xreader | `xreader.desktop` | `xreader --page-index=N -- FILE` | no |
+| Okular | `org.kde.okular.desktop`, `okular.desktop`, `okularApplication_pdf.desktop` | `okular --page N -- FILE` (counting from 1 not proven) | no |
+| Zathura | `org.pwmt.zathura.desktop`, `zathura.desktop` | `zathura -P N FILE` | no |
+| VS Code | `code.desktop`, `com.microsoft.VSCode.desktop` | `code --goto FILE:LINE` | no |
+| VSCodium | `codium.desktop`, `vscodium.desktop` | `codium --goto FILE:LINE` (by descent from VS Code) | no |
+| Zed | `dev.zed.Zed.desktop` | `zed FILE:LINE` | no |
+| Sublime Text | `sublime_text.desktop`, `sublime-text.desktop` | `subl FILE:LINE` | no |
+| Helix | `Helix.desktop` | `hx -- FILE:LINE` | yes |
+| Micro | `micro.desktop` | `micro +LINE FILE` | yes |
+| Neovim | `nvim.desktop` | `nvim +LINE -- FILE` | yes |
+| Vim | `vim.desktop` | `vim +LINE -- FILE` | yes |
 
-The program must be on `PATH`, and the desktop entry's `Exec` must start that same program. A
-terminal editor runs in the terminal that `TERMINAL` or `xdg-terminal-exec` names. A presentation
-or Word document opens at its start, as does any file whose app is not in the list.
+A name with a colon is never sent to a `FILE:LINE` form, so it opens normally. The program must be
+on `PATH`, unless the `Exec` gives an absolute path, which is then started. The `Exec` may hold only
+the field codes that give the file (`%f`, `%F`, `%u`, `%U`), and may not start with a wrapper such as
+`env`, flatpak or snap. A terminal editor runs in the terminal that `TERMINAL` or
+`xdg-terminal-exec` names. A presentation or Word document opens at its start, as does any file whose
+app is not in the list.
 
-In every other case the file is opened the normal way, once. That covers a flatpak or snap app,
-a missing program, no terminal, a program that exits with an error within 1.5 seconds, and a
-query (`xdg-mime`) that takes more than one second. A program that is still running, or exits with
-0, counts as opened. Other systems open the file as before. Papers, Okular, Sioyek, the Atril and
-Xreader forks, the browsers and the other editors are not listed yet: their options are not verified.
+In every other case the file is opened the normal way, once. That covers an unknown app, a program that
+is missing or cannot be run, no terminal, a program that exits with an error within 1.5 seconds, and
+a query (`xdg-mime`) that takes more than one second, including one that keeps its output open. A
+program that is still running, or exits with 0, counts as opened. Other systems open the file as
+before. GNOME Text Editor (its line base is not shown in the source read), Kate, gedit, Emacs, Sioyek
+and the browsers are not listed: their options are not verified.
 
 **How an action is checked** (`app/src-tauri/src/actions.rs`, with fakes in its tests):
 
