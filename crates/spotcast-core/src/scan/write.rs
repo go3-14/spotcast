@@ -428,8 +428,13 @@ fn clear_text(tx: &Transaction<'_>, id: i64) -> Result<()> {
     crate::embed::forget(tx, id)?;
     crate::documents::clear_scanned_pages(tx, id)?;
     tx.execute(
-        "DELETE FROM jobs WHERE file_id = ?1 AND kind IN (?2, ?3)",
-        (id, JobKind::Text.as_str(), JobKind::Pdf.as_str()),
+        "DELETE FROM jobs WHERE file_id = ?1 AND kind IN (?2, ?3, ?4)",
+        (
+            id,
+            JobKind::Text.as_str(),
+            JobKind::Pdf.as_str(),
+            JobKind::ScannedPdf.as_str(),
+        ),
     )?;
     Ok(())
 }

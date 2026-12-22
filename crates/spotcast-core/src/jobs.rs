@@ -14,6 +14,9 @@ pub enum JobKind {
     Embed,
     /// Text read from a picture by OCR. Waits for its reader, which may be missing.
     ImageText,
+    /// Text read from one scanned page of a PDF by OCR. Waits for the PDF library and the
+    /// reader, which may be missing.
+    ScannedPdf,
 }
 
 impl JobKind {
@@ -24,6 +27,7 @@ impl JobKind {
             JobKind::Pdf => "pdf",
             JobKind::Embed => "embed",
             JobKind::ImageText => "image_text",
+            JobKind::ScannedPdf => "scanned_pdf",
         }
     }
 }
@@ -38,6 +42,7 @@ impl FromStr for JobKind {
             "pdf" => JobKind::Pdf,
             "embed" => JobKind::Embed,
             "image_text" => JobKind::ImageText,
+            "scanned_pdf" => JobKind::ScannedPdf,
             _ => return Err(Error::invalid("unknown job kind")),
         })
     }
@@ -133,6 +138,7 @@ mod tests {
             JobKind::Pdf,
             JobKind::Embed,
             JobKind::ImageText,
+            JobKind::ScannedPdf,
         ] {
             assert_eq!(kind.as_str().parse::<JobKind>().unwrap(), kind);
         }

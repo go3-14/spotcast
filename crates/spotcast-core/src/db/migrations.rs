@@ -10,6 +10,7 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0004_scanned_pages.sql"),
     include_str!("migrations/0005_passage_embeddings.sql"),
     include_str!("migrations/0006_image_text.sql"),
+    include_str!("migrations/0007_scanned_pdf_ocr.sql"),
 ];
 
 /// Applies every migration after the one the database is at. Each runs in its own

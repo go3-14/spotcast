@@ -18,6 +18,7 @@ pub mod photos;
 pub mod policy;
 pub mod queue;
 pub mod scan;
+pub mod scanned;
 pub mod settings;
 pub mod text;
 pub mod usage;

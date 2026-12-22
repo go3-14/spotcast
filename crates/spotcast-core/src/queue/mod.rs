@@ -514,6 +514,13 @@ impl Queue {
     }
 }
 
+/// True if the job is still the one that was claimed, and was not queued again or removed
+/// since. A handler that saves a result in its own transaction calls this in that
+/// transaction, so the result is dropped if the job no longer stands.
+pub fn is_current(tx: &Transaction<'_>, job: &ClaimedJob) -> Result<bool> {
+    store::is_current(tx, job)
+}
+
 fn parse_paused(value: Option<&str>) -> bool {
     matches!(value, Some("1" | "true"))
 }
