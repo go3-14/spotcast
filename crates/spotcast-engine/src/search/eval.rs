@@ -416,3 +416,73 @@ fn minimum_score_on_the_development_queries() {
         );
     }
 }
+
+/// True if the text has the word, or a longer word that starts with it, which is what
+/// keyword search counts as a match of the last word typed.
+fn contains(text: &str, word: &str) -> bool {
+    text.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|w| w.starts_with(word))
+}
+
+/// How much of the top of the list has the word, for one-word searches.
+#[test]
+#[ignore = "measures one-word searches; needs the text model and SPOTCAST_SEARCH_EVAL"]
+fn one_word_searches() {
+    let dir = eval_dir();
+    let words: Vec<String> =
+        serde_json::from_slice(&std::fs::read(dir.join("words.json")).unwrap()).unwrap();
+    let corpus = corpus(&dir);
+    let conn = corpus.db.reader().unwrap();
+    let limit = MAX_SEARCH_LIMIT as usize;
+    let failed = AtomicBool::new(false);
+    let (index, model) = meaning_parts(&corpus);
+    model.warm_up();
+    while !model.is_loaded() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let meaning = MeaningSearch {
+        index: &index,
+        model: &model,
+        failed: &failed,
+    };
+
+    let has = |name: &str, word: &str| {
+        let text = std::fs::read_to_string(dir.join("corpus").join(name)).unwrap();
+        contains(&text, word)
+    };
+    let mut before = (0.0, 0);
+    let mut now = (0.0, 0);
+    let (mut by_meaning_only, mut lost) = (0, 0);
+    for word in &words {
+        let hits = keywords::search(&conn, word, limit, None).unwrap();
+        let names = hits.into_iter().map(|h| h.file.name).collect();
+        let old = old_order(&corpus.names, word, limit, names);
+        let (new, _, _) = timed(&corpus, &conn, &meaning, word);
+        let mut with_word = [0, 0];
+        for (i, (list, total)) in [(&old, &mut before), (&new, &mut now)]
+            .into_iter()
+            .enumerate()
+        {
+            let top = &list[..list.len().min(10)];
+            with_word[i] = top.iter().filter(|n| has(n, word)).count();
+            total.0 += with_word[i] as f64 / top.len().max(1) as f64;
+            total.1 += with_word[i];
+        }
+        lost += with_word[0].saturating_sub(with_word[1]);
+        by_meaning_only += new.iter().take(10).filter(|n| !old.contains(n)).count();
+    }
+    let n = words.len() as f64;
+    println!("\none-word searches: {}", words.len());
+    for (title, total) in [("before meaning search", before), ("search::run", now)] {
+        println!(
+            "  {title:<22} share of the first 10 with the word {:.3}, files with it {:.2}",
+            total.0 / n,
+            total.1 as f64 / n
+        );
+    }
+    println!(
+        "  files with the word pushed out of the first 10: {lost}; files in the first 10 \
+         that only meaning found: {by_meaning_only}"
+    );
+}

@@ -31,6 +31,9 @@ SEED = 20261222
 XQUAD_QUERIES = 20
 SCIFACT_QUERIES = 15
 PER_RULE = 5
+# The one-word check: how many words, and in how many documents each must be.
+ONE_WORDS = 30
+WORD_DOCUMENTS = (5, 50)
 NAME_CHARS = 60
 
 
@@ -157,6 +160,11 @@ def main():
             relevant = [names[(key, d)] for d in data["qrels"][query_id]]
             test.append({"class": key, "query": texts[query_id], "files": relevant})
     test += [{"class": g["class"], "query": g["query"], "files": [g["file"]]} for g in generated]
+
+    # Single words that a fair number of documents have, for the one-word check.
+    usable = sorted(w for w, n in frequency.items() if WORD_DOCUMENTS[0] <= n <= WORD_DOCUMENTS[1])
+    one_words = random.Random(SEED).sample(usable, ONE_WORDS)
+    (OUT / "words.json").write_text(json.dumps(one_words), encoding="utf-8")
 
     (OUT / "development.json").write_text(json.dumps(development), encoding="utf-8")
     (OUT / "test.json").write_text(json.dumps(test), encoding="utf-8")

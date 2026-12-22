@@ -94,7 +94,9 @@ impl Fused {
 ///    gave them;
 /// 2. everything else, by reciprocal rank fusion of three lists: keyword matches, meaning
 ///    matches, and the weak name matches (Path, Fuzzy and Spelling). The files of part 1
-///    are not in these lists, and ranks start at 1 in each.
+///    are not in these lists. Keyword and meaning ranks start at 1. The ranks of the weak
+///    names continue after the keyword matches, so that a folder whose name is like the
+///    word typed does not take every second place from files that have the word.
 ///
 /// A file appears once. One found by keyword is `Contents`, also if meaning found it,
 /// because its snippet shows the matched words. The list is cut to `limit` after merging.
@@ -130,7 +132,9 @@ pub fn merge(
     }
 
     let mut rest: HashMap<i64, Fused> = HashMap::new();
+    let mut keyword_count = 0;
     for (i, hit) in keywords.into_iter().flatten().enumerate() {
+        keyword_count = i + 1;
         let entry = rest
             .entry(hit.file.id)
             .or_insert_with(|| Fused::new(Reason::Contents));
@@ -141,7 +145,7 @@ pub fn merge(
         let entry = rest
             .entry(hit.id)
             .or_insert_with(|| Fused::new(name_reason(hit.tier)));
-        entry.name_rank = Some(i + 1);
+        entry.name_rank = Some(keyword_count + i + 1);
         entry.merged.name = Some(hit);
     }
     let meaning = meaning.into_iter().filter(|h| !placed.contains(&h.file.id));
@@ -309,16 +313,17 @@ mod tests {
             name(6, NameTier::Fuzzy),
             name(7, NameTier::Spelling),
         ];
-        // Ranks: keyword 20=1, 21=2. Weak name 5=1, 6=2, 7=3. Meaning 30=1, 21=2, 7=3; 2 is
-        // a good name, so it is not in the meaning list and 30 keeps rank 1.
-        // 21: 2/62. 7: 2/63. 20, 5, 30: 1/61, keyword before name before meaning. 6: 1/62.
+        // Ranks: keyword 20=1, 21=2. Weak names follow them: 5=3, 6=4, 7=5. Meaning 30=1,
+        // 21=2, 7=3; 2 is a good name, so it is not in the meaning list and 30 keeps rank 1.
+        // 21: 2/62. 7: 1/65 + 1/63. 20 and 30: 1/61, keyword before meaning. 5: 1/63.
+        // 6: 1/64.
         let merged = merge(
             names,
             vec![keyword(20), keyword(21)],
             vec![meaning(2), meaning(30), meaning(21), meaning(7)],
             50,
         );
-        assert_eq!(ids(&merged), [1, 2, 3, 4, 21, 7, 20, 5, 30, 6]);
+        assert_eq!(ids(&merged), [1, 2, 3, 4, 21, 7, 20, 30, 5, 6]);
         let reasons: Vec<Reason> = merged.iter().map(|m| m.reason).collect();
         assert_eq!(
             reasons,
@@ -330,23 +335,34 @@ mod tests {
                 Reason::Contents,
                 Reason::Spelling,
                 Reason::Contents,
-                Reason::Path,
                 Reason::Meaning,
+                Reason::Path,
                 Reason::SimilarName
             ]
         );
     }
 
     #[test]
-    fn without_meaning_keywords_and_weak_names_take_turns() {
-        let names = vec![name(5, NameTier::Path), name(6, NameTier::Fuzzy)];
+    fn without_meaning_keywords_come_first_then_weak_names() {
+        let names = (31..=40).map(|id| name(id, NameTier::Path)).collect();
+        let keywords = (1..=10).map(keyword).collect();
+        let merged = merge(names, keywords, vec![], 50);
+        let expected: Vec<i64> = (1..=10).chain(31..=40).collect();
+        assert_eq!(ids(&merged), expected);
+    }
+
+    #[test]
+    fn a_file_in_the_keyword_and_weak_name_lists_moves_up() {
+        // Keyword: 20=1, 21=2, 22=3. Weak names follow: 5=4, 22=5. 22: 1/63 + 1/65.
+        let names = vec![name(5, NameTier::Path), name(22, NameTier::Fuzzy)];
         let merged = merge(
             names,
             vec![keyword(20), keyword(21), keyword(22)],
             vec![],
             50,
         );
-        assert_eq!(ids(&merged), [20, 5, 21, 6, 22]);
+        assert_eq!(ids(&merged), [22, 20, 21, 5]);
+        assert_eq!(merged[0].reason, Reason::Contents);
     }
 
     #[test]
@@ -386,7 +402,7 @@ mod tests {
     #[test]
     fn a_file_found_both_ways_appears_once_with_both_highlights() {
         // 1 is a good name match and also a keyword match: it stays among the names.
-        // 5 is a weak name match and a keyword match: the two lists add up.
+        // 5 is a weak name match and a keyword match: the two lists add up (1/62 + 1/63).
         let names = vec![name(1, NameTier::Prefix), name(5, NameTier::Fuzzy)];
         let merged = merge(names, vec![keyword(20), keyword(5), keyword(1)], vec![], 50);
         assert_eq!(ids(&merged), [1, 5, 20]);
