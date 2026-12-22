@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use crate::catalog::{self, RemoteFile};
 use crate::error::{Error, Result};
 use crate::pdfium;
-use crate::{PhotoModel, Precision};
+use crate::{PassageModel, PhotoModel, Precision};
 
 /// Bytes of the picture model file, as downloaded.
 pub fn image_model_bytes(model: PhotoModel, precision: Precision) -> u64 {
@@ -18,6 +18,12 @@ pub fn image_model_bytes(model: PhotoModel, precision: Precision) -> u64 {
 /// Bytes of the text model file and its tokenizer, as downloaded.
 pub fn text_model_bytes(model: PhotoModel, precision: Precision) -> u64 {
     catalog::text_file(model, precision).size + catalog::tokenizer_file(model).size
+}
+
+/// Bytes of the text model file and its tokenizer for the three candidate text models,
+/// as downloaded.
+pub fn passage_model_bytes(model: PassageModel, precision: Precision) -> u64 {
+    catalog::passage_file(model, precision).size + catalog::passage_tokenizer(model).size
 }
 
 /// What a download callback is told.
@@ -47,6 +53,15 @@ pub struct ImageFiles {
 #[derive(Debug, Clone)]
 pub struct TextFiles {
     pub model: PhotoModel,
+    pub precision: Precision,
+    pub onnx: PathBuf,
+    pub tokenizer: PathBuf,
+}
+
+/// Files needed to embed passages and queries with a candidate text model.
+#[derive(Debug, Clone)]
+pub struct PassageModelFiles {
+    pub model: PassageModel,
     pub precision: Precision,
     pub onnx: PathBuf,
     pub tokenizer: PathBuf,
@@ -148,6 +163,52 @@ impl ModelStore {
         })
     }
 
+    /// Makes sure a candidate text model and its tokenizer are on disk and verified.
+    pub fn ensure_passage_model(
+        &self,
+        model: PassageModel,
+        precision: Precision,
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<PassageModelFiles> {
+        let dir = self.passage_dir(model);
+        let onnx = ensure_file(
+            &catalog::passage_file(model, precision),
+            &dir,
+            &Settings::default(),
+            progress,
+        )?;
+        let tokenizer = ensure_file(
+            &catalog::passage_tokenizer(model),
+            &dir,
+            &Settings::default(),
+            progress,
+        )?;
+        Ok(PassageModelFiles {
+            model,
+            precision,
+            onnx,
+            tokenizer,
+        })
+    }
+
+    /// A candidate text model and its tokenizer, if both are already on disk and
+    /// verified. Never downloads.
+    pub fn installed_passage_model(
+        &self,
+        model: PassageModel,
+        precision: Precision,
+    ) -> Option<PassageModelFiles> {
+        let dir = self.passage_dir(model);
+        let onnx = installed_file(&dir, &catalog::passage_file(model, precision))?;
+        let tokenizer = installed_file(&dir, &catalog::passage_tokenizer(model))?;
+        Some(PassageModelFiles {
+            model,
+            precision,
+            onnx,
+            tokenizer,
+        })
+    }
+
     /// Makes sure the PDF library is on disk and verified. Only this crate's own download
     /// path is used, and the library is never loaded here. Returns the library's path.
     pub fn ensure_pdfium(&self, progress: &mut dyn FnMut(Progress)) -> Result<PathBuf> {
@@ -161,6 +222,10 @@ impl ModelStore {
 
     fn pdfium_dir(&self) -> PathBuf {
         self.root.join("pdfium")
+    }
+
+    fn passage_dir(&self, model: PassageModel) -> PathBuf {
+        self.root.join(catalog::passage_dir_name(model))
     }
 
     fn model_dir(&self, model: PhotoModel) -> PathBuf {

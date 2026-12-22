@@ -57,7 +57,7 @@ fn environment() -> std::result::Result<&'static Environment, String> {
         .map_err(Clone::clone)
 }
 
-fn load_session(path: &Path, threads: usize, memory_pattern: bool) -> Result<Session> {
+pub(crate) fn load_session(path: &Path, threads: usize, memory_pattern: bool) -> Result<Session> {
     fn fail<T>(path: &Path) -> impl Fn(ort::Error<T>) -> Error + '_ {
         |e| Error::ModelLoad {
             path: path.to_path_buf(),
@@ -89,7 +89,7 @@ fn load_session(path: &Path, threads: usize, memory_pattern: bool) -> Result<Ses
 }
 
 /// Picks the output that lives in the shared image-text space.
-fn pick_output(session: &Session, path: &Path, wanted: &[&str]) -> Result<String> {
+pub(crate) fn pick_output(session: &Session, path: &Path, wanted: &[&str]) -> Result<String> {
     for name in wanted {
         if session.outputs().iter().any(|o| o.name() == *name) {
             return Ok((*name).to_string());
@@ -106,7 +106,7 @@ fn pick_output(session: &Session, path: &Path, wanted: &[&str]) -> Result<String
     })
 }
 
-fn require_input(session: &Session, path: &Path, name: &str) -> Result<()> {
+pub(crate) fn require_input(session: &Session, path: &Path, name: &str) -> Result<()> {
     if session.inputs().iter().any(|i| i.name() == name) {
         return Ok(());
     }
