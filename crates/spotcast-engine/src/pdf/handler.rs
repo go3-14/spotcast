@@ -1,10 +1,11 @@
 //! The parent side: queues a PDF job, runs the child that reads the file, and saves what it
 //! found. The child is killed when it takes too long or prints too much. See decision 14.
 
+use std::ffi::OsStr;
 use std::fs::{self, File};
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Child as Process, Command, ExitStatus, Stdio};
+use std::process::Child as Process;
 use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
@@ -13,10 +14,12 @@ use std::time::{Duration, Instant};
 use sha2::{Digest, Sha256};
 use spotcast_core::documents::{self, MAX_DOCUMENT_BYTES};
 use spotcast_core::queue::{ClaimedJob, JobError, JobHandler, SaveFn};
+use spotcast_core::scanned;
 use spotcast_core::text::{self, Section};
 use spotcast_core::{Database, JobKind};
 use spotcast_models::ModelStore;
 
+use super::process::{kill, read_line_capped, spawn, wait_until};
 use super::protocol::{ERR_DAMAGED, ERR_ENCRYPTED, ERR_LIBRARY, FLAG, Line};
 
 const HASH_BUF: usize = 64 * 1024;
@@ -119,7 +122,10 @@ impl PdfHandler {
             Err(e) => return Err(io_error(&e)),
         };
         if self.stored_hash(id)?.as_deref() == Some(hash.as_slice()) {
-            return Ok(Box::new(|_| Ok(())));
+            // The contents did not change, so there is no text to read. A job for the
+            // scanned pages may have stopped because the file was touched; queue it again if
+            // pages are still unread.
+            return Ok(Box::new(move |tx| scanned::requeue_unread(tx, id)));
         }
         match read_document(&exe, &library, path, &self.child.limits) {
             Ok(pages) => Ok(save(id, hash, pages)),
@@ -180,7 +186,8 @@ fn save(id: i64, hash: Vec<u8>, pages: Vec<PageText>) -> SaveFn {
     }
     Box::new(move |tx| {
         text::store(tx, id, Some(&hash), &sections)?;
-        documents::store_scanned_pages(tx, id, &scanned)
+        documents::store_scanned_pages(tx, id, &scanned)?;
+        scanned::queue_after_read(tx, id)
     })
 }
 
@@ -256,19 +263,9 @@ fn read_document(
         ));
     };
     let deadline = Instant::now() + limits.timeout;
-    let mut child = Command::new(exe)
-        .arg(FLAG)
-        .arg(library)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
+    let args: [&OsStr; 2] = [OsStr::new(FLAG), library.as_os_str()];
+    let mut child = spawn(exe, &args, pdf_text.as_bytes())
         .map_err(|_| JobError::Temporary("the PDF reader could not be started".into()))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        // A short path fits in the pipe, so this does not wait. A child that has already
-        // gone makes it fail, which is reported below.
-        let _ = stdin.write_all(pdf_text.as_bytes());
-    }
     let Some(stdout) = child.stdout.take() else {
         let _ = child.kill();
         let _ = child.wait();
@@ -309,33 +306,6 @@ fn read_lines(stdout: impl Read, max: usize, tx: &mpsc::SyncSender<Message>) {
         if tx.send(message).is_err() || stop {
             return;
         }
-    }
-}
-
-/// One line without its newline, or None at the end. A line longer than `max` is an error,
-/// so a child cannot make the engine hold unbounded memory.
-fn read_line_capped(reader: &mut impl BufRead, max: usize) -> io::Result<Option<Vec<u8>>> {
-    let too_long = || io::Error::new(io::ErrorKind::InvalidData, "line too long");
-    let mut line = Vec::new();
-    loop {
-        let available = reader.fill_buf()?;
-        if available.is_empty() {
-            return Ok((!line.is_empty()).then_some(line));
-        }
-        if let Some(at) = available.iter().position(|b| *b == b'\n') {
-            if line.len() + at > max {
-                return Err(too_long());
-            }
-            line.extend_from_slice(&available[..at]);
-            reader.consume(at + 1);
-            return Ok(Some(line));
-        }
-        let n = available.len();
-        if line.len() + n > max {
-            return Err(too_long());
-        }
-        line.extend_from_slice(available);
-        reader.consume(n);
     }
 }
 
@@ -420,23 +390,6 @@ fn too_much_text() -> JobError {
 
 fn unsafe_read() -> JobError {
     JobError::Permanent("the PDF could not be read safely".into())
-}
-
-/// Waits for the child to exit, up to the deadline. None if it did not.
-fn wait_until(child: &mut Process, deadline: Instant) -> Option<ExitStatus> {
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return Some(status),
-            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(5)),
-            _ => return None,
-        }
-    }
-}
-
-/// Kills the child and reaps it, so that no process is left behind.
-fn kill(child: &mut Process) {
-    let _ = child.kill();
-    let _ = child.wait();
 }
 
 #[cfg(all(test, unix))]

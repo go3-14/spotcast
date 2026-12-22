@@ -395,16 +395,12 @@ fn status(shared: &Shared) -> Reply {
         }
         .to_string(),
     };
-    let contents_on = crate::shared::lock(&shared.settings).contents;
+    let contents = crate::shared::lock(&shared.settings).contents;
     let image_text = image_text_status(shared, &chosen, &queue)?;
     let meaning = MeaningStatus {
         // Meaning work switched off with the contents is not work that is left.
-        waiting: if contents_on {
-            queue.waiting_meaning
-        } else {
-            0
-        },
-        failed: if contents_on { queue.failed_meaning } else { 0 },
+        waiting: if contents { queue.waiting_meaning } else { 0 },
+        failed: if contents { queue.failed_meaning } else { 0 },
         model: if shared.passage_models.installed() {
             "ready"
         } else {
@@ -415,8 +411,13 @@ fn status(shared: &Shared) -> Reply {
     if queue.failed > 0 {
         problems.push(failed_problem(queue.failed));
     }
-    // A missing reader is a problem only while the kind is switched on.
-    if image_text.folders > 0 && image_text.model == "missing" && picture_text_on(shared) {
+    // A missing reader is a problem only while a kind that needs it is switched on and has work:
+    // pictures need photos and contents, scanned pages need the contents.
+    let scans_wait = contents_on(shared) && queue.waiting_scanned_pdf > 0;
+    if image_text.folders > 0
+        && image_text.model == "missing"
+        && (picture_text_on(shared) || scans_wait)
+    {
         problems.push(IMAGE_TEXT_PROBLEM.to_string());
     }
     if shared.photo_search_failed.load(Ordering::Relaxed) {
@@ -449,13 +450,19 @@ fn status(shared: &Shared) -> Reply {
     }))
 }
 
-const IMAGE_TEXT_PROBLEM: &str = "Text in pictures is switched on for a folder, but its reader is \
-     not installed, so the pictures are not read yet. Run `spotcast ocr setup` to install it.";
+const IMAGE_TEXT_PROBLEM: &str = "Text in pictures and scans is switched on for a folder, but its \
+     reader is not installed, so the pictures and scans are not read yet. Run \
+     `spotcast ocr setup` to install it.";
 
 /// True while text in pictures is switched on: it needs both photos and contents.
 fn picture_text_on(shared: &Shared) -> bool {
     let settings = crate::shared::lock(&shared.settings);
     settings.photos && settings.contents
+}
+
+/// True while the contents are read, which is what scanned pages of PDFs need.
+fn contents_on(shared: &Shared) -> bool {
+    crate::shared::lock(&shared.settings).contents
 }
 
 /// The state of text in pictures: how many folders have it on, the jobs waiting for it and
@@ -466,12 +473,17 @@ fn image_text_status(
     queue: &spotcast_core::QueueStatus,
 ) -> Result<ImageTextStatus, ApiError> {
     Ok(ImageTextStatus {
-        // Switched off with the photos or the contents, it is not work that is left.
-        waiting: if picture_text_on(shared) {
+        // Pictures are switched off with the photos or the contents, and scans with the
+        // contents only. Work that is switched off is not work that is left.
+        waiting: (if picture_text_on(shared) {
             queue.waiting_image_text
         } else {
             0
-        },
+        }) + (if contents_on(shared) {
+            queue.waiting_scanned_pdf
+        } else {
+            0
+        }),
         folders: chosen.iter().filter(|f| f.read_images).count() as u64,
         model: if shared.text_reader.installed() {
             "ready"

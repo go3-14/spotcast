@@ -318,17 +318,17 @@ fn image_text_line(image_text: &ImageTextStatus) -> Option<String> {
         None
     } else if image_text.model != "ready" {
         Some(format!(
-            "Text in pictures is switched on for {}, but its reader is not installed. Run `spotcast ocr setup`.",
+            "Text in pictures and scans is switched on for {}, but its reader is not installed. Run `spotcast ocr setup`.",
             count(image_text.folders, "folder", "folders")
         ))
     } else if image_text.waiting > 0 {
         Some(format!(
-            "Text in pictures: {} waiting to be read in the background.",
-            count(image_text.waiting, "picture", "pictures")
+            "Text in pictures and scans: {} waiting to be read in the background.",
+            count(image_text.waiting, "file", "files")
         ))
     } else {
         Some(format!(
-            "Text in pictures is read in {}.",
+            "Text in pictures and scans is read in {}.",
             count(image_text.folders, "folder", "folders")
         ))
     }
@@ -846,7 +846,7 @@ mod tests {
             model: "missing".into(),
         };
         let lines = status_lines(&status);
-        assert!(lines.iter().any(|l| l.starts_with("Text in pictures is switched on for 1 folder, but its reader is not installed. Run `spotcast ocr setup`.")), "{lines:?}");
+        assert!(lines.iter().any(|l| l.starts_with("Text in pictures and scans is switched on for 1 folder, but its reader is not installed. Run `spotcast ocr setup`.")), "{lines:?}");
         status.image_text = ImageTextStatus {
             waiting: 4,
             folders: 2,
@@ -855,7 +855,8 @@ mod tests {
         let lines = status_lines(&status);
         assert!(
             lines.contains(
-                &"Text in pictures: 4 pictures waiting to be read in the background.".to_string()
+                &"Text in pictures and scans: 4 files waiting to be read in the background."
+                    .to_string()
             ),
             "{lines:?}"
         );
@@ -865,7 +866,8 @@ mod tests {
             model: "ready".into(),
         };
         assert!(
-            status_lines(&status).contains(&"Text in pictures is read in 2 folders.".to_string())
+            status_lines(&status)
+                .contains(&"Text in pictures and scans is read in 2 folders.".to_string())
         );
     }
 

@@ -29,7 +29,13 @@ pub(crate) fn info(settings: &UserSettings) -> SettingsInfo {
 pub(crate) fn disabled_kinds(settings: &UserSettings) -> Vec<JobKind> {
     let mut kinds = Vec::new();
     if !settings.contents {
-        kinds.extend([JobKind::Text, JobKind::Pdf, JobKind::Embed]);
+        // Scanned pages are the text of a document, so only the contents setting covers them.
+        kinds.extend([
+            JobKind::Text,
+            JobKind::Pdf,
+            JobKind::Embed,
+            JobKind::ScannedPdf,
+        ]);
     }
     if !settings.photos {
         kinds.push(JobKind::Image);

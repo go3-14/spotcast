@@ -60,8 +60,8 @@ pub enum FoldersCommand {
     Add { path: PathBuf },
     /// Stop searching a folder, and forget its files.
     Remove { path: PathBuf },
-    /// Read the text in the pictures of a folder, so that it can be searched. Turning it
-    /// off removes the text read so far.
+    /// Read the text in the pictures and scanned PDF pages of a folder, so that it can be
+    /// searched. Turning it off removes the text read so far.
     ReadImages {
         path: PathBuf,
         /// `on` or `off`.
@@ -251,10 +251,12 @@ pub fn folders(command: FoldersCommand) -> Result<()> {
             };
             let shown = render::folder_line_for(&folder.path, home.as_deref());
             say([if on {
-                format!("Text in the pictures of {shown} will be read and can be searched.")
+                format!(
+                    "Text in the pictures and scans of {shown} will be read and can be searched."
+                )
             } else {
                 format!(
-                    "Text in the pictures of {shown} will not be read. The text already read has been removed."
+                    "Text in the pictures and scans of {shown} will not be read. The text already read has been removed."
                 )
             }])
         }

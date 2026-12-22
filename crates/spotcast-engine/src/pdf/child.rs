@@ -8,7 +8,8 @@ use std::process::ExitCode;
 
 use pdfium_render::prelude::*;
 
-use super::protocol::{ERR_DAMAGED, ERR_ENCRYPTED, ERR_LIBRARY, Line};
+use super::protocol::{ERR_DAMAGED, ERR_ENCRYPTED, ERR_LIBRARY, ERR_PAGE, Line, RenderHeader};
+use super::render::{MAX_DPI, MAX_SIDE};
 
 /// The path is read from stdin, which is capped here. A real path is far shorter.
 const MAX_PATH_BYTES: u64 = 64 * 1024;
@@ -130,4 +131,102 @@ fn write_line(out: &mut impl Write, line: &Line) -> Result<(), Stop> {
     json.push('\n');
     out.write_all(json.as_bytes()).map_err(|_| Stop::Output)?;
     out.flush().map_err(|_| Stop::Output)
+}
+
+/// Runs the child that renders one page: `spotcastd --render-pdf-page LIBRARY`. Stdin holds
+/// the page number (1-based) on the first line, then the path of the PDF on the next. The
+/// output is a `RenderHeader` line, then the RGB pixels, or an error line. Nothing goes to
+/// stderr.
+pub fn render(library: &OsStr) -> ExitCode {
+    std::panic::set_hook(Box::new(|_| {}));
+    let mut input = String::new();
+    if io::stdin()
+        .take(MAX_PATH_BYTES)
+        .read_to_string(&mut input)
+        .is_err()
+    {
+        return ExitCode::FAILURE;
+    }
+    let Some((page, path)) = parse_render_input(&input) else {
+        return ExitCode::FAILURE;
+    };
+    let stdout = io::stdout();
+    let mut out = stdout.lock();
+    match render_page(library, path, page) {
+        Ok(page) => {
+            let header = RenderHeader::size(page.width, page.height);
+            if write_header(&mut out, &header).is_err() || out.write_all(&page.rgb).is_err() {
+                return ExitCode::FAILURE;
+            }
+            if out.flush().is_err() {
+                return ExitCode::FAILURE;
+            }
+            ExitCode::SUCCESS
+        }
+        Err(code) => {
+            let _ = write_header(&mut out, &RenderHeader::error(code));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// The page number and the path from the stdin of the render child.
+fn parse_render_input(input: &str) -> Option<(u32, &str)> {
+    let (number, rest) = input.split_once('\n')?;
+    let page: u32 = number.trim().parse().ok()?;
+    let path = rest.strip_suffix('\n').unwrap_or(rest);
+    (page >= 1).then_some((page, path))
+}
+
+/// One rendered page: its size and its pixels as RGB.
+struct Rendered {
+    width: u32,
+    height: u32,
+    rgb: Vec<u8>,
+}
+
+/// Draws one page at most `MAX_SIDE` pixels on its longer side, and at most `MAX_DPI`. The
+/// error is the code to tell the parent. Page rotation is applied by pdfium, since the page
+/// size it reports is the one after rotation.
+fn render_page(library: &OsStr, path: &str, page: u32) -> Result<Rendered, &'static str> {
+    let bindings = Pdfium::bind_to_library(library).map_err(|_| ERR_LIBRARY)?;
+    let pdfium = Pdfium::new(bindings);
+    let document = pdfium
+        .load_pdf_from_file(path, None)
+        .map_err(|_| ERR_PAGE)?;
+    let index = i32::try_from(page - 1).map_err(|_| ERR_PAGE)?;
+    let pdf_page = document.pages().get(index).map_err(|_| ERR_PAGE)?;
+    let (width_pt, height_pt) = (pdf_page.width().value, pdf_page.height().value);
+    if !(width_pt.is_finite() && height_pt.is_finite() && width_pt > 0.0 && height_pt > 0.0) {
+        return Err(ERR_PAGE);
+    }
+    let scale = (MAX_DPI / 72.0).min(MAX_SIDE as f32 / width_pt.max(height_pt));
+    let target_w = (width_pt * scale).round().clamp(1.0, MAX_SIDE as f32) as i32;
+    let target_h = (height_pt * scale).round().clamp(1.0, MAX_SIDE as f32) as i32;
+    let config = PdfRenderConfig::new().set_target_size(target_w, target_h);
+    let bitmap = pdf_page.render_with_config(&config).map_err(|_| ERR_PAGE)?;
+    let (width, height) = (bitmap.width(), bitmap.height());
+    let rgba = bitmap.as_rgba_bytes();
+    let (Ok(width), Ok(height)) = (u32::try_from(width), u32::try_from(height)) else {
+        return Err(ERR_PAGE);
+    };
+    let pixels = (width as usize)
+        .checked_mul(height as usize)
+        .ok_or(ERR_PAGE)?;
+    if pixels == 0 || rgba.len() != pixels.checked_mul(4).ok_or(ERR_PAGE)? {
+        return Err(ERR_PAGE);
+    }
+    let rgb = rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|px| [px[0], px[1], px[2]])
+        .collect();
+    Ok(Rendered { width, height, rgb })
+}
+
+fn write_header(out: &mut impl Write, header: &RenderHeader) -> Result<(), Stop> {
+    let mut json = serde_json::to_string(header).map_err(|_| Stop::Output)?;
+    json.push('\n');
+    out.write_all(json.as_bytes()).map_err(|_| Stop::Output)
 }

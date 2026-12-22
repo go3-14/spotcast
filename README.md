@@ -62,7 +62,7 @@ Photos are indexed in the background once their models are downloaded, which tak
 
 Reading PDFs needs a reader library of about 4 MB, and finding passages by meaning needs a text model of about 24 MB. Run `target/release/spotcast documents setup` once to get both. Until then, PDFs are only found by name, and passages are not searched by meaning.
 
-Text in pictures, such as a screenshot or a scanned page, can be searched too. It is off by default and is switched on folder by folder: `target/release/spotcast folders read-images ~/Pictures on` (or `off`, which removes the text read so far). It needs a reader that is installed separately, with `spotcast ocr setup` (about 31 MB, downloaded once). Until then, those pictures wait.
+Text in pictures, such as a screenshot, and the scanned pages of a PDF can be searched too. It is off by default and is switched on folder by folder: `target/release/spotcast folders read-images ~/Pictures on` (or `off`, which removes the text read so far). It needs a reader that is installed separately, with `spotcast ocr setup` (about 31 MB, downloaded once). Until then, those pictures wait.
 
 `spotcast service install` starts the engine at login as a systemd user service.
 Data is kept in `~/.local/share/spotcast`, and the engine listens on a socket that only

@@ -20,6 +20,16 @@ fn main() -> ExitCode {
             None => ExitCode::FAILURE,
         };
     }
+    // Drawing one page of a PDF for OCR is the same kind of child. See `pdf/render.rs`.
+    if args
+        .get(1)
+        .is_some_and(|arg| arg == spotcast_engine::pdf::RENDER_FLAG)
+    {
+        return match args.get(2) {
+            Some(library) => spotcast_engine::pdf::child::render(library),
+            None => ExitCode::FAILURE,
+        };
+    }
     // First, before any thread starts. See DECISIONS.md, decision 11.
     spotcast_platform::memory::return_freed_memory_to_system();
     let config = match Config::from_env() {

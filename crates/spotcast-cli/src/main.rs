@@ -31,7 +31,7 @@ enum Command {
     Photos(photos::PhotosArgs),
     /// Read the text of PDFs: download the library that reads them.
     Documents(documents::DocumentsArgs),
-    /// Read the text in pictures: download the reader that does it.
+    /// Read the text in pictures and scans: download the reader that does it.
     Ocr(ocr::OcrArgs),
     /// Find files by name or by what is inside them.
     Search(engine_cmds::SearchArgs),

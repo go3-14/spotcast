@@ -686,7 +686,8 @@ fn record_path_error(walk: &mut Walk, root: &Path, path: &Path) {
     walk.keep.push(path.to_path_buf());
 }
 
-fn system_time_ns(time: SystemTime) -> i64 {
+/// A modified time as nanoseconds since the Unix epoch, the form `files.mtime_ns` is kept in.
+pub fn system_time_ns(time: SystemTime) -> i64 {
     match time.duration_since(UNIX_EPOCH) {
         Ok(after) => i64::try_from(after.as_nanos()).unwrap_or(i64::MAX),
         Err(before) => i64::try_from(before.duration().as_nanos()).map_or(i64::MIN, |n| -n),

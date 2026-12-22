@@ -5,7 +5,7 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 use spotcast_core::image_text as core_image_text;
@@ -92,31 +92,112 @@ impl TextReader for Ocr {
     }
 }
 
-/// Runs image text jobs. The reader is loaded for the first picture that needs it.
-pub struct ImageTextHandler {
-    db: Arc<Database>,
+/// The text reader, shared by every job that reads text by OCR: pictures and scanned PDF
+/// pages. It is loaded for the first read that needs it, and freed after a time without
+/// reads. One instance exists per engine, so two jobs never hold two copies.
+pub struct SharedReader {
     source: Arc<dyn TextReaderSource>,
     unload_after: Duration,
-    reader: Mutex<Option<Box<dyn TextReader>>>,
+    slot: Mutex<Slot>,
+}
+
+struct Slot {
+    reader: Option<Box<dyn TextReader>>,
+    last_used: Instant,
+}
+
+/// Why a read failed. `Load` means the reader could not start, which is not the picture's
+/// fault. `Failed` means this read failed, or the reader panicked, and the next read loads
+/// a fresh reader.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ReadError {
+    Load(String),
+    Failed,
+}
+
+impl SharedReader {
+    pub fn new(source: Arc<dyn TextReaderSource>, unload_after: Duration) -> Self {
+        Self {
+            source,
+            unload_after,
+            slot: Mutex::new(Slot {
+                reader: None,
+                last_used: Instant::now(),
+            }),
+        }
+    }
+
+    /// The key of the reader, which names the text it reads.
+    pub fn key(&self) -> &str {
+        self.source.key()
+    }
+
+    /// True if the reader's files are on disk.
+    pub fn installed(&self) -> bool {
+        self.source.installed()
+    }
+
+    /// Reads the text of one picture or page. The lock is held for the read, so reads run
+    /// one at a time.
+    pub fn read(&self, img: &RgbImage) -> Result<String, ReadError> {
+        let mut slot = lock(&self.slot);
+        slot.last_used = Instant::now();
+        if slot.reader.is_none() {
+            let reader = self
+                .source
+                .load()
+                .map_err(|_| ReadError::Load(LOAD_FAILED.to_string()))?;
+            slot.reader = Some(reader);
+        }
+        let Some(reader) = slot.reader.as_mut() else {
+            return Err(ReadError::Load(LOAD_FAILED.to_string()));
+        };
+        match catch_unwind(AssertUnwindSafe(|| reader.read(img))) {
+            Ok(Ok(text)) => Ok(text),
+            Ok(Err(_)) => Err(ReadError::Failed),
+            Err(_) => {
+                // The reader is dropped, so the next read loads a fresh one.
+                slot.reader = None;
+                spotcast_platform::memory::trim_heap();
+                Err(ReadError::Failed)
+            }
+        }
+    }
+
+    /// Frees the reader once it has not been used for `unload_after`, or at once when
+    /// `paused` (the queue asks for memory to be freed). Returns how long until it should be
+    /// asked again, or None if there is nothing to free.
+    pub fn idle(&self, paused: bool) -> Option<Duration> {
+        let mut slot = lock(&self.slot);
+        slot.reader.as_ref()?;
+        let idle_for = if paused {
+            self.unload_after
+        } else {
+            slot.last_used.elapsed()
+        };
+        if idle_for >= self.unload_after {
+            slot.reader = None;
+            spotcast_platform::memory::trim_heap();
+            return None;
+        }
+        Some(self.unload_after - idle_for)
+    }
+}
+
+/// Runs image text jobs, one picture at a time, with the shared reader.
+pub struct ImageTextHandler {
+    db: Arc<Database>,
+    reader: Arc<SharedReader>,
 }
 
 impl ImageTextHandler {
-    pub fn new(
-        db: Arc<Database>,
-        source: Arc<dyn TextReaderSource>,
-        unload_after: Duration,
-    ) -> Self {
-        Self {
-            db,
-            source,
-            unload_after,
-            reader: Mutex::new(None),
-        }
+    pub fn new(db: Arc<Database>, reader: Arc<SharedReader>) -> Self {
+        Self { db, reader }
     }
 
     fn process(&self, job: &ClaimedJob) -> Result<SaveFn, JobError> {
         let id = job.file.id;
-        let key = self.source.key().to_string();
+        let key = self.reader.key().to_string();
         let path = Path::new(&job.file.path);
         let bytes = match read_photo(path) {
             Ok(bytes) => bytes,
@@ -154,38 +235,16 @@ impl ImageTextHandler {
     /// Runs the reader on a picture. A reader that fails for this picture makes the job
     /// permanently failed, and its old text is removed, since it no longer fits the file.
     fn read_text(&self, img: &RgbImage, id: i64) -> Result<String, JobError> {
-        let mut slot = lock(&self.reader);
-        if slot.is_none() {
-            match self.source.load() {
-                Ok(reader) => *slot = Some(reader),
-                Err(_) => return Err(temporary(LOAD_FAILED)),
-            }
-        }
-        let Some(reader) = slot.as_mut() else {
-            return Err(temporary(LOAD_FAILED));
-        };
-        match catch_unwind(AssertUnwindSafe(|| reader.read(img))) {
-            Ok(Ok(text)) => Ok(text),
-            Ok(Err(_)) => {
-                drop(slot);
-                self.forget_text(id);
-                Err(permanent(READ_FAILED))
-            }
-            Err(_) => {
-                // The reader is dropped, so the next picture loads a fresh one.
-                *slot = None;
-                spotcast_platform::memory::trim_heap();
-                drop(slot);
-                self.forget_text(id);
+        match self.reader.read(img) {
+            Ok(text) => Ok(text),
+            Err(ReadError::Load(message)) => Err(temporary(&message)),
+            Err(ReadError::Failed) => {
+                // Removed in its own write. If that fails, the old text stays, and the
+                // failed job says why the picture has no new text.
+                let _ = self.db.write(|tx| core_image_text::clear(tx, id));
                 Err(permanent(READ_FAILED))
             }
         }
-    }
-
-    /// Removes the old text of a picture in its own write. If that fails, the old text
-    /// stays, and the failed job says why the picture has no new text.
-    fn forget_text(&self, id: i64) {
-        let _ = self.db.write(|tx| core_image_text::clear(tx, id));
     }
 }
 
@@ -195,7 +254,7 @@ impl JobHandler for ImageTextHandler {
     }
 
     fn ready(&self) -> bool {
-        self.source.installed()
+        self.reader.installed()
     }
 
     fn run(&self, jobs: &[ClaimedJob]) -> Vec<Result<SaveFn, JobError>> {
@@ -203,14 +262,8 @@ impl JobHandler for ImageTextHandler {
     }
 
     fn idle(&self, idle_for: Duration) -> Option<Duration> {
-        let mut slot = lock(&self.reader);
-        slot.as_ref()?;
-        if idle_for >= self.unload_after {
-            drop(slot.take());
-            spotcast_platform::memory::trim_heap();
-            return None;
-        }
-        Some(self.unload_after - idle_for)
+        // The queue passes Duration::MAX while it is paused.
+        self.reader.idle(idle_for == Duration::MAX)
     }
 }
 

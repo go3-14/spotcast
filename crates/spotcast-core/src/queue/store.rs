@@ -234,6 +234,11 @@ pub(super) fn counts(conn: &Connection, not_ready: &[JobKind]) -> Result<QueueSt
             status.waiting_image_text += count;
             continue;
         }
+        if kind == Some(JobKind::ScannedPdf) && state == "queued" {
+            // Scanned pages have their own count too, for the same reason.
+            status.waiting_scanned_pdf += count;
+            continue;
+        }
         let blocked = kind.is_some_and(|k| not_ready.contains(&k));
         match (state.as_str(), tried, blocked) {
             ("queued", _, true) => status.blocked += count,

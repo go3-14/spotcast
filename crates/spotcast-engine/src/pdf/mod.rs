@@ -5,7 +5,9 @@
 
 pub mod child;
 mod handler;
+mod process;
 mod protocol;
+pub mod render;
 
 pub use handler::{Child, LibrarySource, Limits, PdfHandler, StoreLibrary};
-pub use protocol::FLAG;
+pub use protocol::{FLAG, RENDER_FLAG};

@@ -167,7 +167,9 @@ fn text_content(
     line: Option<u32>,
 ) -> Result<PreviewContent, ApiError> {
     let mut stmt = conn
-        .prepare_cached("SELECT text FROM sections WHERE file_id = ?1 ORDER BY ord")
+        .prepare_cached(
+            "SELECT text FROM sections WHERE file_id = ?1 ORDER BY coalesce(page, 0), ord",
+        )
         .map_err(db_error)?;
     let mut full = String::new();
     for text in stmt
@@ -220,7 +222,9 @@ fn document_content(
     // A file kind this engine does not read (such as an old .doc) has no text at all.
     let read = TextFormat::of(file.kind, file.size, &file.name).is_some();
     let mut stmt = conn
-        .prepare_cached("SELECT page, text FROM sections WHERE file_id = ?1 ORDER BY ord")
+        .prepare_cached(
+            "SELECT page, text FROM sections WHERE file_id = ?1 ORDER BY coalesce(page, 0), ord",
+        )
         .map_err(db_error)?;
     let mut rows = stmt.query([file.id]).map_err(db_error)?;
     let mut started = page.is_none();

@@ -118,6 +118,9 @@ pub struct QueueStatus {
     /// Queued jobs that read text from pictures, blocked ones included. Like meaning, they
     /// are not in the counts above.
     pub waiting_image_text: u64,
+    /// Queued jobs that read scanned PDF pages by OCR, blocked ones included. They are not in
+    /// the counts above, and they depend on the contents setting, not on photos.
+    pub waiting_scanned_pdf: u64,
     pub paused: bool,
     pub on_battery: bool,
 }
@@ -512,6 +515,13 @@ impl Queue {
         self.wake();
         Ok(n)
     }
+}
+
+/// True if the job is still the one that was claimed, and was not queued again or removed
+/// since. A handler that saves a result in its own transaction calls this in that
+/// transaction, so the result is dropped if the job no longer stands.
+pub fn is_current(tx: &Transaction<'_>, job: &ClaimedJob) -> Result<bool> {
+    store::is_current(tx, job)
 }
 
 fn parse_paused(value: Option<&str>) -> bool {

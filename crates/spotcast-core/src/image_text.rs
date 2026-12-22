@@ -12,6 +12,7 @@ use crate::embed;
 use crate::error::{Error, Result};
 use crate::jobs::{self, JobKind};
 use crate::photos;
+use crate::scanned;
 use crate::settings;
 use crate::text::Section;
 
@@ -174,8 +175,11 @@ pub fn set_folder(tx: &Transaction<'_>, folder_id: i64, on: bool, engine: &str) 
     )?;
     if on {
         enqueue_missing(tx, engine, Some(folder_id))?;
+        // The scanned pages of PDFs are read by the same reader.
+        scanned::enqueue_missing(tx, engine, Some(folder_id))?;
         return Ok(());
     }
+    scanned::clear_folder(tx, folder_id)?;
     let ids: Vec<i64> = {
         let mut stmt = tx.prepare(
             "SELECT file_id FROM image_text WHERE file_id IN \

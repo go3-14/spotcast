@@ -222,12 +222,13 @@ export function Settings({ api, home, live, onClose }: Props) {
     }
   };
 
-  // The reader is needed only while text in pictures is on: photos and contents both on.
+  // The reader is needed while scans are read (contents on), and while pictures are too (photos
+  // on as well). With photos off, the engine counts only scans, so the note follows the count.
   const ocrMissing =
     (live.status?.image_text?.folders ?? 0) > 0 &&
     live.status?.image_text?.model === "missing" &&
-    !!s?.photos &&
-    !!s?.contents;
+    !!s?.contents &&
+    (!!s?.photos || (live.status?.image_text?.waiting ?? 0) > 0);
 
   const chosen = new Set((folders ?? []).map((f) => f.path));
   const notChosen = suggested.filter((c) => !chosen.has(c.path));
@@ -318,10 +319,10 @@ export function Settings({ api, home, live, onClose }: Props) {
                   type="checkbox"
                   checked={folder.read_images === true}
                   disabled={readBusy === folder.path}
-                  aria-label={`Read text in pictures in ${folder.path}`}
+                  aria-label={`Read text in pictures and scans in ${folder.path}`}
                   onChange={(e) => void setReadImages(folder.path, e.target.checked)}
                 />
-                Read text in pictures
+                Read text in pictures and scans
               </label>
               {confirming === folder.path ? (
                 <span className="confirm">
@@ -347,12 +348,12 @@ export function Settings({ api, home, live, onClose }: Props) {
         </ul>
         {(folders ?? []).length > 0 && (
           <p className="quiet-text">
-            Text in pictures is read on this computer. Switching it off removes the text already read.
+            Text in pictures and scans is read on this computer. Switching this off removes the text already read.
           </p>
         )}
         {ocrMissing && (
           <ModelNote command="spotcast ocr setup">
-            Text in pictures needs its reader, which is not installed. Run <code>spotcast ocr setup</code> in a terminal.
+            Reading text in pictures and scans needs a reader, which is not installed. Run <code>spotcast ocr setup</code> in a terminal.
           </ModelNote>
         )}
         <div className="add-row">
