@@ -17,6 +17,9 @@ use rusqlite::{Connection, OptionalExtension, Transaction};
 
 use crate::error::{Error, Result};
 
+mod snippet;
+pub use snippet::{Snippet, snippet};
+
 /// Gives the splitter the tokens a model would read, without tying it to one model.
 pub trait TokenCounter {
     /// The byte range in `text` of every token the model would see, in order. Special
@@ -299,6 +302,9 @@ pub struct PassageText {
     /// The line of the file where the passage starts, for sections cut by lines.
     pub line: Option<i64>,
     pub file_id: i64,
+    /// Whether text of the first line lies before the passage, and of the last after it.
+    pub starts_mid_line: bool,
+    pub ends_mid_line: bool,
 }
 
 /// Stores the passages of a section, replacing the old ones (and, by the cascade, their
@@ -373,7 +379,12 @@ pub fn text_of(conn: &Connection, passage_id: i64) -> Result<PassageText> {
         .ok_or_else(stale)?;
     let line =
         start_line.map(|l| l + section[..start].bytes().filter(|&b| b == b'\n').count() as i64);
+    let inside = |part: &str| !part.trim().is_empty();
+    let before = section[..start].rsplit('\n').next().unwrap_or("");
+    let after = section[end..].split('\n').next().unwrap_or("");
     Ok(PassageText {
+        starts_mid_line: inside(before),
+        ends_mid_line: inside(after) && !text.ends_with('\n'),
         text: text.to_string(),
         heading,
         page,
