@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use crate::catalog::{self, RemoteFile};
 use crate::error::{Error, Result};
 use crate::pdfium;
-use crate::{PassageModel, PhotoModel, Precision};
+use crate::{OcrModel, PassageModel, PhotoModel, Precision};
 
 /// Bytes of the picture model file, as downloaded.
 pub fn image_model_bytes(model: PhotoModel, precision: Precision) -> u64 {
@@ -18,6 +18,11 @@ pub fn image_model_bytes(model: PhotoModel, precision: Precision) -> u64 {
 /// Bytes of the text model file and its tokenizer, as downloaded.
 pub fn text_model_bytes(model: PhotoModel, precision: Precision) -> u64 {
     catalog::text_file(model, precision).size + catalog::tokenizer_file(model).size
+}
+
+/// Bytes of the four OCR files (detector, recogniser and their two yml files), as downloaded.
+pub fn ocr_model_bytes(model: OcrModel) -> u64 {
+    catalog::ocr_files(model).iter().map(|f| f.size).sum()
 }
 
 /// Bytes of the text model file and its tokenizer for the three candidate text models,
@@ -65,6 +70,20 @@ pub struct PassageModelFiles {
     pub precision: Precision,
     pub onnx: PathBuf,
     pub tokenizer: PathBuf,
+}
+
+/// Files needed to read text with an OCR model.
+#[derive(Debug, Clone)]
+pub struct OcrFiles {
+    pub model: OcrModel,
+    /// Text detector (finds text lines).
+    pub det: PathBuf,
+    /// Text recogniser (reads one line).
+    pub rec: PathBuf,
+    /// The detector's inference.yml: its postprocess settings.
+    pub det_yml: PathBuf,
+    /// The recogniser's inference.yml: its character list.
+    pub rec_yml: PathBuf,
 }
 
 /// A folder of downloaded models.
@@ -209,6 +228,37 @@ impl ModelStore {
         })
     }
 
+    /// Makes sure the four OCR files are on disk and verified.
+    pub fn ensure_ocr(
+        &self,
+        model: OcrModel,
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<OcrFiles> {
+        let dir = self.ocr_dir(model);
+        let [det, rec, det_yml, rec_yml] = catalog::ocr_files(model);
+        let settings = Settings::default();
+        Ok(OcrFiles {
+            model,
+            det: ensure_file(&det, &dir, &settings, progress)?,
+            rec: ensure_file(&rec, &dir, &settings, progress)?,
+            det_yml: ensure_file(&det_yml, &dir, &settings, progress)?,
+            rec_yml: ensure_file(&rec_yml, &dir, &settings, progress)?,
+        })
+    }
+
+    /// The OCR files, if all four are already on disk and verified. Never downloads.
+    pub fn installed_ocr(&self, model: OcrModel) -> Option<OcrFiles> {
+        let dir = self.ocr_dir(model);
+        let [det, rec, det_yml, rec_yml] = catalog::ocr_files(model);
+        Some(OcrFiles {
+            model,
+            det: installed_file(&dir, &det)?,
+            rec: installed_file(&dir, &rec)?,
+            det_yml: installed_file(&dir, &det_yml)?,
+            rec_yml: installed_file(&dir, &rec_yml)?,
+        })
+    }
+
     /// Makes sure the PDF library is on disk and verified. Only this crate's own download
     /// path is used, and the library is never loaded here. Returns the library's path.
     pub fn ensure_pdfium(&self, progress: &mut dyn FnMut(Progress)) -> Result<PathBuf> {
@@ -222,6 +272,10 @@ impl ModelStore {
 
     fn pdfium_dir(&self) -> PathBuf {
         self.root.join("pdfium")
+    }
+
+    fn ocr_dir(&self, model: OcrModel) -> PathBuf {
+        self.root.join(catalog::ocr_dir_name(model))
     }
 
     fn passage_dir(&self, model: PassageModel) -> PathBuf {

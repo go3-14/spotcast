@@ -9,6 +9,7 @@ mod decode;
 mod embedding;
 mod encoder;
 mod error;
+mod ocr;
 mod passage_encoder;
 mod pdfium;
 mod preprocess;
@@ -27,11 +28,12 @@ pub use encoder::{ImageEncoder, TextEncoder, preferred_batch_size};
 pub use error::{Error, Result};
 pub use image;
 pub use image::RgbImage;
+pub use ocr::OcrReader;
 pub use passage_encoder::{PassageEncoder, PassageModel, TextRole};
 pub use preprocess::{INPUT_SIZE, preprocess_image};
 pub use store::{
-    ImageFiles, ModelStore, PassageModelFiles, Phase, Progress, TextFiles, image_model_bytes,
-    passage_model_bytes, text_model_bytes,
+    ImageFiles, ModelStore, OcrFiles, PassageModelFiles, Phase, Progress, TextFiles,
+    image_model_bytes, ocr_model_bytes, passage_model_bytes, text_model_bytes,
 };
 pub use tokens::HfTokenCounter;
 
@@ -62,6 +64,22 @@ impl FromStr for PhotoModel {
                 value: s.to_string(),
             }),
         }
+    }
+}
+
+/// The two OCR models: PP-OCRv6 tiny (faster, smaller) and small (more accurate).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OcrModel {
+    PpOcrV6Tiny,
+    PpOcrV6Small,
+}
+
+impl fmt::Display for OcrModel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::PpOcrV6Tiny => "ocr-tiny",
+            Self::PpOcrV6Small => "ocr-small",
+        })
     }
 }
 
