@@ -25,8 +25,9 @@ use spotcast_platform::private::{private_dir, private_file};
 use spotcast_proto::{Reply, ReplyBody, encode_line, error_code};
 
 use crate::apps::{AppSource, Catalog, system_apps};
-use crate::passage_embed::{EmbedHandler, NoPassageModel, PassageModelSource};
+use crate::passage_embed::{EmbedHandler, PassageModelSource};
 use crate::passage_index::PassageIndex;
+use crate::passage_model::MiniLmSource;
 use crate::pdf::{Child, LibrarySource, PdfHandler, StoreLibrary};
 use crate::photo_index::{PhotoIndex, Sinks};
 use crate::photos::{self, ImageModelSource, PhotoHandler, SiglipSource};
@@ -161,7 +162,7 @@ impl Engine {
             apps,
             text: Box::new(text),
             pdf_child,
-            passage_models: Arc::new(NoPassageModel),
+            passage_models: Arc::new(MiniLmSource::new(config.models_dir.clone())),
         };
         Self::start_with(config, shutdown, backend, sources)
     }

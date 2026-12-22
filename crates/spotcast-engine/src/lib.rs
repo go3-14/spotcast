@@ -7,6 +7,7 @@ mod engine;
 mod merge;
 pub mod passage_embed;
 pub mod passage_index;
+pub mod passage_model;
 pub mod passage_tokens;
 pub mod pdf;
 pub mod photo_index;

@@ -52,23 +52,6 @@ pub trait PassageModelSource: Send + Sync {
     fn load(&self) -> Result<Box<dyn PassageModel>, String>;
 }
 
-/// The source used until a passage model exists. Its jobs wait.
-pub struct NoPassageModel;
-
-impl PassageModelSource for NoPassageModel {
-    fn key(&self) -> &str {
-        "none"
-    }
-
-    fn installed(&self) -> bool {
-        false
-    }
-
-    fn load(&self) -> Result<Box<dyn PassageModel>, String> {
-        Err("no passage model is available".to_string())
-    }
-}
-
 /// Runs embed jobs. One job is one file: its passages are cut, then embedded in slices.
 pub struct EmbedHandler {
     db: Arc<Database>,
