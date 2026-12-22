@@ -184,6 +184,27 @@ puts the focus back in the input. Typing closes it and the typed text goes to th
 menu acts on the item it was opened for, even if the results change meanwhile. The footer lists
 the main keys for the selected kind.
 
+**Opening at the match** (`crates/spotcast-platform/src/open_at.rs`). A PDF match opens at its
+page, and a text, Markdown or code match at its line, when the file's default app is one of these:
+
+| Program | Desktop ids | Command | Notes |
+| --- | --- | --- | --- |
+| Evince | `org.gnome.Evince.desktop`, `evince.desktop` | `evince --page-index=N -- FILE` | page counted from 1 |
+| Zathura | `org.pwmt.zathura.desktop`, `zathura.desktop` | `zathura -P N FILE` | page counted from 1 |
+| VS Code | `code.desktop`, `com.microsoft.VSCode.desktop` | `code --goto FILE:LINE` | not for a name with a colon |
+| Neovim | `nvim.desktop` | `nvim +LINE -- FILE`, in the terminal | |
+| Vim | `vim.desktop` | `vim +LINE -- FILE`, in the terminal | |
+
+The program must be on `PATH`, and the desktop entry's `Exec` must start that same program. A
+terminal editor runs in the terminal that `TERMINAL` or `xdg-terminal-exec` names. A presentation
+or Word document opens at its start, as does any file whose app is not in the list.
+
+In every other case the file is opened the normal way, once. That covers a flatpak or snap app,
+a missing program, no terminal, a program that exits with an error within 1.5 seconds, and a
+query (`xdg-mime`) that takes more than one second. A program that is still running, or exits with
+0, counts as opened. Other systems open the file as before. Papers, Okular, Sioyek, the Atril and
+Xreader forks, the browsers and the other editors are not listed yet: their options are not verified.
+
 **How an action is checked** (`app/src-tauri/src/actions.rs`, with fakes in its tests):
 
 - A file action first asks the engine to `resolve` the id and path the page got from a search.
