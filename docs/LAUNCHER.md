@@ -275,7 +275,7 @@ input takes it back when it closes. The view has these sections:
 
 - *Folders*: each folder with its state in words (Ready, Not reachable, Looks empty). Remove asks
   once inline. Add takes `~/…` or an absolute path; suggestions are the folders that exist and are
-  not chosen yet. Each folder has a "Read text in pictures and scanned pages" checkbox (off by default, one
+  not chosen yet. Each folder has a "Read text in pictures and scans" checkbox (off by default, one
   switch per folder); the page says the text is read on this computer and that switching it off
   removes it. A reader that is not installed is named with `spotcast ocr setup`, while photos and
   contents are on.

@@ -227,7 +227,7 @@ describe("Settings", () => {
   describe("text in pictures, per folder", () => {
     const pictures = (id: number, path: string, on: boolean | undefined): Folder =>
       ({ id, path, state: "ready", added_at: 0, read_images: on }) as Folder;
-    const box = (path: string) => screen.getByRole("checkbox", { name: `Read text in pictures and scanned pages in ${path}` });
+    const box = (path: string) => screen.getByRole("checkbox", { name: `Read text in pictures and scans in ${path}` });
 
     it("turns it on, and the folder then says so", async () => {
       const engine = fakeEngine({ folders: [pictures(1, `${HOME}/Pictures`, false)] });
@@ -296,7 +296,7 @@ describe("Settings", () => {
     it("says what removing the text costs, in one quiet line", async () => {
       const engine = fakeEngine({ folders: [pictures(1, `${HOME}/Pictures`, true)] });
       await open(engine);
-      expect(screen.getByText(/Switching it off removes the text already read/)).toBeTruthy();
+      expect(screen.getByText(/Switching this off removes the text already read/)).toBeTruthy();
     });
 
     it("says to run spotcast ocr setup when the reader is missing and the kinds are on", async () => {
