@@ -386,6 +386,9 @@ fn items(merged: Vec<crate::merge::Merged>) -> Vec<ResultItem> {
 }
 
 #[cfg(test)]
+mod eval;
+
+#[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use std::fs;
