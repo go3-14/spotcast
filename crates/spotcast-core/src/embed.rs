@@ -199,6 +199,37 @@ pub fn vectors_after(
     Ok(rows.collect::<std::result::Result<_, _>>()?)
 }
 
+/// The vectors that the database has now for one file and model, as (passage id, seq), and
+/// the highest `seq` in the table at that moment. Read in one transaction. Passages of the
+/// file that are not in the list were deleted or rewritten.
+pub fn file_vectors(
+    conn: &Connection,
+    model: &str,
+    file_id: i64,
+) -> Result<(Vec<(i64, i64)>, i64)> {
+    let tx = conn.unchecked_transaction()?;
+    let rows = {
+        let mut stmt = tx.prepare_cached(
+            "SELECT v.passage_id, v.seq FROM sections s \
+             JOIN passages p ON p.section_id = s.id \
+             JOIN passage_vectors v ON v.passage_id = p.id \
+             WHERE s.file_id = ?1 AND v.model = ?2",
+        )?;
+        let rows = stmt.query_map(params![file_id, model], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
+        rows.collect::<std::result::Result<Vec<(i64, i64)>, _>>()?
+    };
+    // The largest seq is the last row of the table's rowid index, so this is quick.
+    let newest: i64 = tx.query_row(
+        "SELECT coalesce(max(seq), 0) FROM passage_vectors",
+        [],
+        |r| r.get(0),
+    )?;
+    tx.finish()?;
+    Ok((rows, newest))
+}
+
 /// Looks up passage hits found in memory. A hit counts only if the database still has
 /// that vector, with that `seq`, for this model. Everything is read in one transaction,
 /// so the answers fit together. One entry per hit, in order: the file the passage is in.

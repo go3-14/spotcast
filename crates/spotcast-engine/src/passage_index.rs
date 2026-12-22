@@ -68,6 +68,23 @@ impl State {
         }
     }
 
+    /// Forgets the passages of a file that the database no longer has. A passage that memory
+    /// has with a `seq` above `read_to` was written after the read, so it is kept.
+    fn forget_stale(&mut self, file_id: i64, live: &[(i64, i64)], read_to: i64) {
+        let Some(passages) = self.passages_of.get(&file_id).cloned() else {
+            return;
+        };
+        let live: HashSet<i64> = live.iter().map(|&(p, _)| p).collect();
+        for passage_id in passages {
+            let Some(seq) = self.vectors.as_ref().and_then(|v| v.seq_of(passage_id)) else {
+                continue;
+            };
+            if !live.contains(&passage_id) && seq <= read_to {
+                self.forget(passage_id);
+            }
+        }
+    }
+
     fn forget_file(&mut self, file_id: i64) {
         let Some(passages) = self.passages_of.remove(&file_id) else {
             return;
@@ -190,11 +207,11 @@ impl PassageIndex {
                                 continue;
                             }
                             if seen.insert(file_id) {
-                                best.push((hit.file_id, hit.seq, hit.score));
+                                best.push((hit.file_id, hit.seq, hit.score, Some(file_id)));
                             }
                         }
                         // Not mapped: checked against the database, which says the file.
-                        None => best.push((hit.file_id, hit.seq, hit.score)),
+                        None => best.push((hit.file_id, hit.seq, hit.score, None)),
                     }
                 }
                 (hits.len(), best)
@@ -202,12 +219,12 @@ impl PassageIndex {
             if cancelled() {
                 return Ok(out);
             }
-            let pairs: Vec<(i64, i64)> = best.iter().map(|&(p, seq, _)| (p, seq)).collect();
+            let pairs: Vec<(i64, i64)> = best.iter().map(|&(p, seq, _, _)| (p, seq)).collect();
             let files = embed::current_hits(conn, &self.model, &pairs)?;
             let mut gone = Vec::new();
             out.clear();
             let mut seen = HashSet::new();
-            for ((passage_id, _, score), file) in best.iter().zip(files) {
+            for ((passage_id, _, score, origin), file) in best.iter().zip(files) {
                 match file {
                     Some(file) => {
                         if only.is_some_and(|set| !set.contains(&file.id)) || !seen.insert(file.id)
@@ -223,12 +240,23 @@ impl PassageIndex {
                             break;
                         }
                     }
-                    None => gone.push(*passage_id),
+                    None => gone.push((*passage_id, *origin)),
                 }
             }
             if !gone.is_empty() {
-                self.forget(&gone);
-                // The same size again: the files of the gone passages may have others left.
+                // A gone passage means its file changed. The whole file is brought up to date
+                // at once, so the next round finds its new passages, not its old ones.
+                let mut stale_files = HashSet::new();
+                for (passage_id, origin) in gone {
+                    self.forget(&[passage_id]);
+                    if let Some(file_id) = origin {
+                        stale_files.insert(file_id);
+                    }
+                }
+                for file_id in stale_files {
+                    let (live, newest) = embed::file_vectors(conn, &self.model, file_id)?;
+                    self.write().forget_stale(file_id, &live, newest);
+                }
                 continue;
             }
             if out.len() == limit || hits_found < want {

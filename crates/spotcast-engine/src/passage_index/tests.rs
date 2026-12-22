@@ -28,6 +28,45 @@ fn fixture() -> Fixture {
 
 impl Fixture {
     /// A file with one section and one passage per vector, and the vectors of the model.
+    /// Replaces the text and the vectors of a file. Its old passages go with their vectors.
+    fn replace_vectors(&self, file: i64, name: &str, vectors: &[[f32; 2]], salt: u8) {
+        let sections: Vec<Section> = (0..vectors.len())
+            .map(|i| Section {
+                text: format!("{name} new part {i}"),
+                ..Section::default()
+            })
+            .collect();
+        self.db
+            .write(|tx| text::store(tx, file, Some(&[file as u8, salt]), &sections))
+            .unwrap();
+        let expected: Vec<i64> = embed::sections_of(&self.db.reader().unwrap(), file)
+            .unwrap()
+            .iter()
+            .map(|s| s.id)
+            .collect();
+        let cuts: Vec<(i64, Vec<std::ops::Range<usize>>)> = self
+            .db
+            .reader()
+            .map(|c| embed::sections_of(&c, file).unwrap())
+            .unwrap()
+            .iter()
+            .map(|s| (s.id, std::iter::once(0..s.text.len()).collect()))
+            .collect();
+        self.db
+            .write(|tx| embed::save_passages(tx, file, MODEL, &expected, &cuts))
+            .unwrap();
+        let ids =
+            embed::pending_ids(&self.db.reader().unwrap(), MODEL, file, 0, 1_000_000).unwrap();
+        let saved: Vec<(i64, Quantized)> = ids
+            .iter()
+            .zip(vectors)
+            .map(|(&id, v)| (id, Quantized::from_unit(v).unwrap()))
+            .collect();
+        self.db
+            .write(|tx| embed::save_vectors(tx, MODEL, &saved))
+            .unwrap();
+    }
+
     fn add(&self, name: &str, vectors: &[[f32; 2]]) -> i64 {
         let path = self.dir.path().join(name).display().to_string();
         let file = self
@@ -216,4 +255,28 @@ fn a_file_with_thousands_of_passages_does_not_hide_a_small_one() {
         ["big.txt", "small.txt"]
     );
     assert_eq!(names(&search(&index, &f, &[1.0, 0.0], 1)), ["big.txt"]);
+}
+
+#[test]
+fn one_search_finds_a_rewritten_file_whose_old_passages_are_all_gone() {
+    let f = fixture();
+    let index = PassageIndex::new(MODEL);
+    let big = f.add("big.txt", &vec![[1.0, 0.0]; 500]);
+    f.add("other.txt", &[[0.6, 0.8]]);
+    assert_eq!(
+        names(&search(&index, &f, &[1.0, 0.0], 2)),
+        ["big.txt", "other.txt"]
+    );
+    assert_eq!(index.len(), 501);
+
+    // The file is rewritten: its new passages match a little less well than the old ones.
+    f.replace_vectors(big, "big.txt", &[[0.8, 0.6]; 3], 0xBB);
+    let hits = search(&index, &f, &[1.0, 0.0], 2);
+    assert_eq!(names(&hits), ["big.txt", "other.txt"]);
+    assert!(
+        (hits[0].1 - 0.8).abs() < 0.01,
+        "the best new passage is found"
+    );
+    // Memory holds the new passages and the other file only.
+    assert_eq!(index.len(), 4);
 }
