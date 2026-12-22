@@ -97,6 +97,8 @@ export function reasonLabel(reason: string): string | null {
   switch (reason) {
     case "contents":
       return "Contents";
+    case "meaning":
+      return "Similar meaning";
     case "similar_name":
       return "Similar name";
     case "spelling":

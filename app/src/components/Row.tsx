@@ -72,7 +72,7 @@ export const Row = memo(function Row({ item, id, selected, home, onSelect, onAct
     second = item.comment;
   } else {
     reason = reasonLabel(item.reason);
-    if (item.reason === "contents" && item.snippetParts.length > 0) {
+    if ((item.reason === "contents" || item.reason === "meaning") && item.snippetParts.length > 0) {
       second = <Marked parts={item.snippetParts} />;
       secondText = plainText(item.snippetParts);
       if (item.line !== null) where = `line ${item.line}`;
