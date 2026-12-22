@@ -66,6 +66,21 @@ describe("later replies of the same query", () => {
     expect(s.selectedKey).toBe("file:2");
     expect(keys(s)).toEqual(["file:1", "file:2", "file:3", "file:9", "file:8", "photo:7"]);
   });
+  it("keeps the same file selected when the engine reorders the list", () => {
+    let s = run([q("a", 1), reply(1, false, { files: [1, 2, 3] }), { type: "select", key: "file:3" }]);
+    // The fused list: a hit found by meaning now comes first, and the order changed.
+    s = reduce(s, {
+      type: "reply",
+      reply: {
+        generation: 1,
+        complete: true,
+        items: [file(9, "m.txt", { reason: "meaning" }), file(3, "f3.txt", { reason: "contents" }), file(2), file(1)],
+      },
+    });
+    expect(s.selectedKey).toBe("file:3");
+    const selected = selectedItem(s);
+    expect(selected?.kind !== "app" && selected?.id).toBe(3);
+  });
   it("keeps a row the reply lost only if it is selected", () => {
     let s = run([q("a", 1), reply(1, false, { files: [1, 2, 3] }), { type: "select", key: "file:2" }]);
     s = reduce(s, reply(1, true, { files: [3] }));

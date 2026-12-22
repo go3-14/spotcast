@@ -75,6 +75,10 @@ describe("labels", () => {
     expect(reasonLabel("spelling")).toBe("Spelling");
     expect(reasonLabel("name")).toBeNull();
     expect(reasonLabel("looks_like")).toBeNull();
+    expect(reasonLabel("meaning")).toBe("Similar meaning");
+    // A newer engine may send reasons this page does not know.
+    expect(reasonLabel("unknown")).toBeNull();
+    expect(reasonLabel("from_the_future")).toBeNull();
   });
   it("marks files by extension", () => {
     expect(extensionMark("a.markdown")).toBe("MAR");

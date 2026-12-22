@@ -279,6 +279,22 @@ describe("results", () => {
     expect(row.querySelector("b.hit")?.textContent).toBe("<img src=x>");
   });
 
+  it("labels a hit by meaning and shows its line without highlights", async () => {
+    const f = await open();
+    await userEvent.type(screen.getByRole("combobox"), "x");
+    const g = f.searches[f.searches.length - 1]!.generation;
+    await f.reply({
+      generation: g,
+      complete: true,
+      items: [wire(1, "bread.txt", { reason: "meaning", snippet_parts: [{ text: "feed the levain" }], line: 3 })],
+    });
+    const row = screen.getByRole("option");
+    expect(row.textContent).toContain("feed the levain");
+    expect(row.textContent).toContain("line 3");
+    expect(row.textContent).toContain("Similar meaning");
+    expect(row.querySelector("b.hit")).toBeNull();
+  });
+
   it("does not search or act while composing", async () => {
     const f = await open();
     const input = screen.getByRole("combobox") as HTMLInputElement;

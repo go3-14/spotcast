@@ -1,5 +1,5 @@
-//! One search: names first, then keywords, merged, then photos. Filters typed in the
-//! query narrow every part of it. See "Searching" in `docs/ENGINE.md`.
+//! One search: names first, then keywords, then meaning, merged into one list, then photos.
+//! Filters typed in the query narrow every part of it. See "Searching" in `docs/ENGINE.md`.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -11,11 +11,13 @@ use spotcast_core::apps::AppIndex;
 use spotcast_core::filters::{self, Filters, Prepared};
 use spotcast_core::keywords;
 use spotcast_core::names::{NameHit, NameIndex};
+use spotcast_core::passages;
 use spotcast_core::usage::Usage;
 use spotcast_core::{Error, Result};
 use spotcast_proto::{AppItem, Part, Reason, ResultItem};
 
-use crate::merge::{Merged, merge, parts, to_item};
+use crate::merge::{MeaningHit, Merged, merge, parts, to_item};
+use crate::passage_index::{PassageHit, PassageIndex};
 use crate::photo_index::{PhotoHit, PhotoIndex};
 use crate::photo_query::is_description;
 use crate::query_model::{QueryModel, QueryModelError};
@@ -29,16 +31,30 @@ use crate::ranking::Maps;
 pub(crate) const MIN_PHOTO_SCORE: f32 = 0.09;
 /// The most photos in one reply.
 pub(crate) const MAX_PHOTOS: usize = 24;
+/// Passages with a lower score are left out, so a search with no good match shows none.
+/// Chosen on development queries with all-MiniLM-L6-v2 at int8 (decision 16 in
+/// `docs/DECISIONS.md`).
+pub(crate) const MIN_MEANING_SCORE: f32 = 0.3;
+/// The most files found by meaning in one search.
+pub(crate) const MAX_MEANING: usize = 20;
 /// The most applications in one search.
 pub(crate) const MAX_APPS: usize = 8;
-/// How often photos are searched again after an interrupt that was not meant for them.
-const PHOTO_ATTEMPTS: usize = 3;
+/// How often a search by vectors is tried again after an interrupt that was not meant for it.
+const ATTEMPTS: usize = 3;
 /// How often the dates of a filter are looked up again after such an interrupt.
 const FILTER_ATTEMPTS: usize = 3;
 
 /// What a search needs to look among photos.
 pub(crate) struct PhotoSearch<'a> {
     pub index: &'a PhotoIndex,
+    pub model: &'a QueryModel,
+    /// Set when the text model failed, cleared when it worked.
+    pub failed: &'a AtomicBool,
+}
+
+/// What a search needs to look for passages by meaning.
+pub(crate) struct MeaningSearch<'a> {
+    pub index: &'a PassageIndex,
     pub model: &'a QueryModel,
     /// Set when the text model failed, cleared when it worked.
     pub failed: &'a AtomicBool,
@@ -80,9 +96,11 @@ pub(crate) enum Outcome {
     Cancelled,
 }
 
-/// Runs a search. `partial` gets the name matches as soon as they are known, and then
-/// names with contents if photos are still to come. Photos are looked for last, so they
-/// never hold up names and contents, not even while the text model loads.
+/// Runs a search. `partial` gets the name matches as soon as they are known. A meaning
+/// model that is already loaded answers in a few ms, so its hits are merged in before the
+/// next list is sent, and the list does not reorder in front of the user. While it has to
+/// load, names with contents are sent first. Photos are looked for last, so they never
+/// hold up the files, and nothing waits for the photo model.
 ///
 /// An interrupt meant for an older search can land just after that search ended and hit
 /// this one instead. So a search that was interrupted while `cancelled` is still false
@@ -94,6 +112,7 @@ pub(crate) fn run(
     query: &str,
     limit: usize,
     home: Option<&Path>,
+    meaning: Option<&MeaningSearch<'_>>,
     photos: Option<&PhotoSearch<'_>>,
     ranking: &Ranking<'_>,
     cancelled: &(dyn Fn() -> bool + Sync),
@@ -120,6 +139,7 @@ pub(crate) fn run(
         text,
         limit,
         filter.as_ref(),
+        meaning,
         photos,
         ranking,
         cancelled,
@@ -167,6 +187,7 @@ fn filter_only(
             to_item(&Merged {
                 name: Some(hit),
                 keyword: None,
+                meaning: None,
                 reason: Reason::Filter,
             })
         })
@@ -190,6 +211,7 @@ fn run_with(
     query: &str,
     limit: usize,
     filter: Option<&Prepared>,
+    meaning: Option<&MeaningSearch<'_>>,
     photos: Option<&PhotoSearch<'_>>,
     ranking: &Ranking<'_>,
     cancelled: &(dyn Fn() -> bool + Sync),
@@ -211,7 +233,7 @@ fn run_with(
         return Ok(Outcome::Cancelled);
     }
     partial(
-        items(merge(name_hits.clone(), Vec::new(), limit)),
+        items(merge(name_hits.clone(), Vec::new(), Vec::new(), limit)),
         apps.clone(),
     );
     let mut restarts = 0;
@@ -231,8 +253,38 @@ fn run_with(
     if cancelled() {
         return Ok(Outcome::Cancelled);
     }
-    let items = items(merge(name_hits, keyword_hits, limit));
-    let Some(photos) = photos.filter(|p| photos_will_follow(p, conn, query, filter)) else {
+    let photos = photos.filter(|p| photos_will_follow(p, conn, query, filter));
+    let meaning = meaning.filter(|m| meaning_will_follow(m, conn, query));
+    let only = (meaning.is_some() || photos.is_some())
+        .then(|| filter.map(|f| names.ids_matching(f)))
+        .flatten();
+    let mut meaning_hits = Vec::new();
+    if let Some(meaning) = meaning {
+        if !meaning.model.is_loaded() {
+            // Names and contents are shown while the model loads. The photo model loads
+            // at the same time, so that photos are not later for it.
+            let first = merge(name_hits.clone(), keyword_hits.clone(), Vec::new(), limit);
+            partial(items(first), apps.clone());
+            if let Some(photos) = photos {
+                photos.model.warm_up();
+            }
+        }
+        let count = limit.min(MAX_MEANING);
+        match search_meaning(
+            meaning,
+            conn,
+            query,
+            count,
+            only.as_ref(),
+            filter,
+            cancelled,
+        ) {
+            Some(hits) => meaning_hits = hits,
+            None => return Ok(Outcome::Cancelled),
+        }
+    }
+    let items = items(merge(name_hits, keyword_hits, meaning_hits, limit));
+    let Some(photos) = photos else {
         return Ok(Outcome::Done(Found {
             items,
             photos: Vec::new(),
@@ -241,7 +293,6 @@ fn run_with(
     };
     // Names and contents are shown now. Photos come when the model has answered.
     partial(items.clone(), apps.clone());
-    let only = filter.map(|f| names.ids_matching(f));
     let Some(photos) = search_photos(photos, conn, query, limit, only.as_ref(), filter, cancelled)
     else {
         return Ok(Outcome::Cancelled);
@@ -290,6 +341,84 @@ fn reorder_by_usage(
     }
 }
 
+/// True if passages are worth looking at: the text may be a description and is not quoted
+/// (quotes mean "this exact text"), the model's files are there, and there are vectors.
+fn meaning_will_follow(meaning: &MeaningSearch<'_>, conn: &Connection, query: &str) -> bool {
+    !query.contains('"')
+        && is_description(query)
+        && meaning.model.installed()
+        && (0..ATTEMPTS).any(|_| meaning.index.refresh(conn).is_ok())
+        && !meaning.index.is_empty()
+}
+
+/// The files found by meaning, best first. None if the search was cancelled. As for photos,
+/// a failure of the model gives no hits, is remembered for `status`, and never fails the
+/// search.
+fn search_meaning(
+    meaning: &MeaningSearch<'_>,
+    conn: &Connection,
+    query: &str,
+    limit: usize,
+    only: Option<&HashSet<i64>>,
+    filter: Option<&Prepared>,
+    cancelled: &(dyn Fn() -> bool + Sync),
+) -> Option<Vec<MeaningHit>> {
+    let vector = match meaning.model.embed(query, cancelled) {
+        Ok(Some(vector)) => {
+            meaning.failed.store(false, Ordering::Relaxed);
+            vector
+        }
+        Ok(None) => return None,
+        Err(QueryModelError::NotInstalled) => return Some(Vec::new()),
+        Err(QueryModelError::Failed(_)) => {
+            meaning.failed.store(true, Ordering::Relaxed);
+            return Some(Vec::new());
+        }
+    };
+    for _ in 0..ATTEMPTS {
+        let found = meaning
+            .index
+            .search(conn, &vector, limit, MIN_MEANING_SCORE, only, cancelled)
+            .and_then(|mut hits| {
+                if let Some(filter) = filter {
+                    // The file may have moved since the names were read.
+                    hits.retain(|h| filter.matches(&h.file.path, h.file.kind, h.file.mtime_ns));
+                }
+                meaning_hits(conn, hits)
+            });
+        if cancelled() {
+            return None;
+        }
+        // An error is most likely an interrupt meant for an older search: try again.
+        if let Ok(found) = found {
+            return Some(found);
+        }
+    }
+    Some(Vec::new())
+}
+
+/// Each hit with the text that is shown for it. A passage that was rewritten in the
+/// meantime is left out.
+fn meaning_hits(conn: &Connection, hits: Vec<PassageHit>) -> Result<Vec<MeaningHit>> {
+    let mut out = Vec::with_capacity(hits.len());
+    for hit in hits {
+        let passage = match passages::text_of(conn, hit.passage_id) {
+            Ok(passage) if passage.file_id == hit.file.id => passage,
+            Ok(_) | Err(Error::NotFound(_) | Error::Invalid(_)) => continue,
+            Err(e) => return Err(e),
+        };
+        let shown = passages::snippet(&passage);
+        out.push(MeaningHit {
+            file: hit.file,
+            line: shown.line,
+            page: passage.page.and_then(|p| u32::try_from(p).ok()),
+            heading: passage.heading,
+            snippet: shown.text,
+        });
+    }
+    Ok(out)
+}
+
 /// True if photos are worth looking at: the text may be a description, the model's files
 /// are there, and there are photos with vectors.
 fn photos_will_follow(
@@ -307,7 +436,7 @@ fn photos_will_follow(
 
 /// Brings the index up to date. An interrupt for an older search may hit the first try.
 fn refreshed(index: &PhotoIndex, conn: &Connection) -> bool {
-    (0..PHOTO_ATTEMPTS).any(|_| index.refresh(conn).is_ok())
+    (0..ATTEMPTS).any(|_| index.refresh(conn).is_ok())
 }
 
 /// Quotes mean "this exact text" for keywords. They mean nothing to a picture.
@@ -339,7 +468,7 @@ fn search_photos(
         }
     };
     let count = limit.min(MAX_PHOTOS);
-    for _ in 0..PHOTO_ATTEMPTS {
+    for _ in 0..ATTEMPTS {
         match photos
             .index
             .search(conn, &vector, count, MIN_PHOTO_SCORE, None, only, cancelled)
@@ -386,7 +515,12 @@ fn items(merged: Vec<crate::merge::Merged>) -> Vec<ResultItem> {
 }
 
 #[cfg(test)]
+mod eval;
+
+#[cfg(test)]
 pub(crate) mod tests {
+    mod meaning;
+
     use super::*;
     use std::fs;
     use std::sync::Arc;
@@ -453,6 +587,7 @@ pub(crate) mod tests {
             limit,
             None,
             None,
+            None,
             &Ranking::none(),
             &|| false,
             &mut |_, _| {
@@ -513,6 +648,7 @@ pub(crate) mod tests {
             5,
             None,
             None,
+            None,
             &Ranking::none(),
             &|| true,
             &mut |_, _| partials += 1,
@@ -532,6 +668,7 @@ pub(crate) mod tests {
             &conn,
             "hello",
             5,
+            None,
             None,
             None,
             &Ranking::none(),
@@ -565,6 +702,7 @@ pub(crate) mod tests {
             5,
             None,
             None,
+            None,
             &Ranking::none(),
             &|| false,
             &mut |_, _| {},
@@ -583,6 +721,7 @@ pub(crate) mod tests {
             &conn,
             "hello",
             5,
+            None,
             None,
             None,
             &Ranking::none(),
@@ -725,6 +864,7 @@ pub(crate) mod tests {
                 &conn,
                 query,
                 limit,
+                None,
                 None,
                 Some(&photo_search),
                 &Ranking::none(),

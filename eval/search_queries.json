@@ -1,0 +1,119 @@
+{
+ "seed": 20261222,
+ "xquad_en": [
+  "56e0bb9f7aa994140058e6cd",
+  "5706074552bb8914006897d8",
+  "570610b275f01819005e792e",
+  "5706143575f01819005e7953",
+  "570966e0200fba1400367f4f",
+  "571cb27fdd7acb1400e4c135",
+  "5725bae289a1e219009abd91",
+  "5725c337271a42140099d165",
+  "5725fcbe271a42140099d3ad",
+  "57264d9edd62a815002e8100",
+  "572659535951b619008f7042",
+  "57276166dd62a815002e9bd8",
+  "57284b904b864d19001648e4",
+  "5729281baf94a219006aa121",
+  "572a07fc6aef0514001551dd",
+  "572a0bebaf94a219006aa772",
+  "572a1a5c6aef051400155286",
+  "572ffe6fb2c2fd14005686f0",
+  "572ffee1947a6a140053cf15",
+  "5730b2312461fd1900a9cfae"
+ ],
+ "scifact": [
+  "1012",
+  "1020",
+  "1099",
+  "1107",
+  "1191",
+  "1241",
+  "1271",
+  "1320",
+  "1359",
+  "218",
+  "3",
+  "437",
+  "743",
+  "805",
+  "94"
+ ],
+ "generated": [
+  {
+   "class": "exact_name",
+   "query": "Construction of an antisense CYP86MF gene plasmid vector and.txt",
+   "file": "Construction of an antisense CYP86MF gene plasmid vector and.txt"
+  },
+  {
+   "class": "exact_name",
+   "query": "Ctenophora 2.txt",
+   "file": "Ctenophora 2.txt"
+  },
+  {
+   "class": "exact_name",
+   "query": "Cancer treatment and survivorship statistics 2014.txt",
+   "file": "Cancer treatment and survivorship statistics 2014.txt"
+  },
+  {
+   "class": "exact_name",
+   "query": "Tracking the fate of glomerular epithelial cells in vivo.txt",
+   "file": "Tracking the fate of glomerular epithelial cells in vivo.txt"
+  },
+  {
+   "class": "exact_name",
+   "query": "Tet proteins can convert 5 methylcytosine to 5.txt",
+   "file": "Tet proteins can convert 5 methylcytosine to 5.txt"
+  },
+  {
+   "class": "typo_name",
+   "query": "Scottihs Parliament 0",
+   "file": "Scottish Parliament 0.txt"
+  },
+  {
+   "class": "typo_name",
+   "query": "Histoones are incorporated in trans during reassembly of the",
+   "file": "Histones are incorporated in trans during reassembly of the.txt"
+  },
+  {
+   "class": "typo_name",
+   "query": "Prevalence oz Multiple Sclerosis in Isfahan Iran",
+   "file": "Prevalence of Multiple Sclerosis in Isfahan Iran.txt"
+  },
+  {
+   "class": "typo_name",
+   "query": "Gene supplementation therapy nor recessive forms of",
+   "file": "Gene supplementation therapy for recessive forms of.txt"
+  },
+  {
+   "class": "typo_name",
+   "query": "Role of corin in trophoblast invasion and uterine piral",
+   "file": "Role of corin in trophoblast invasion and uterine spiral.txt"
+  },
+  {
+   "class": "rare_words",
+   "query": "esterification pectins",
+   "file": "TRICHOME BIREFRINGENCE and its homolog AT5G01360 encode.txt"
+  },
+  {
+   "class": "rare_words",
+   "query": "hyperacetylation rerepression",
+   "file": "Histones are incorporated in trans during reassembly of the.txt"
+  },
+  {
+   "class": "rare_words",
+   "query": "bristol sulfadiazine",
+   "file": "Randomized clinical study of Hydrofiber dressing with silver.txt"
+  },
+  {
+   "class": "rare_words",
+   "query": "suffix millimeter",
+   "file": "Ctenophora 2.txt"
+  },
+  {
+   "class": "rare_words",
+   "query": "magnetism lorentz",
+   "file": "Force 3.txt"
+  }
+ ]
+}

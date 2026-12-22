@@ -95,6 +95,11 @@ pub enum Reason {
     LooksLike,
     /// A file that passed the filters of a query that had no words left to match.
     Filter,
+    /// A file with a passage that means something like the query, without its words.
+    Meaning,
+    /// A reason from a newer engine. An older client still shows the result.
+    #[serde(other)]
+    Unknown,
 }
 
 /// A piece of text, and whether the search matched it. Parts are sent instead of byte
@@ -309,6 +314,16 @@ mod tests {
             state: "ready".into(),
             added_at: 1700000000,
         }
+    }
+
+    #[test]
+    fn meaning_is_sent_as_meaning_and_an_unknown_reason_is_accepted() {
+        assert_eq!(
+            serde_json::to_string(&Reason::Meaning).unwrap(),
+            "\"meaning\""
+        );
+        let reason: Reason = serde_json::from_str("\"from_the_future\"").unwrap();
+        assert_eq!(reason, Reason::Unknown);
     }
 
     #[test]

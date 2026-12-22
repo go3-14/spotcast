@@ -4,7 +4,7 @@ use std::path::{MAIN_SEPARATOR, Path};
 
 use spotcast_proto::{
     AppItem, FailureInfo, FolderInfo, KindProgress, MeaningStatus, Part, PdfStatus, PhotoStatus,
-    ResultItem, SettingsInfo, StatusInfo,
+    Reason, ResultItem, SettingsInfo, StatusInfo,
 };
 
 use crate::photos::escape_control;
@@ -51,10 +51,14 @@ pub fn result_lines(item: &ResultItem, home: Option<&Path>, bold: bool) -> Vec<S
         format!("  {}", escape_control(&shorten_home(&folder, home))),
     ];
     if !item.snippet_parts.is_empty() {
-        let place = match item.line {
+        let mut place = match item.line {
             Some(line) => format!("{line}: "),
             None => place_label(item),
         };
+        if item.reason == Reason::Meaning {
+            // Nothing is highlighted, so the row says why it is here.
+            place = format!("Similar meaning · {place}");
+        }
         lines.push(format!(
             "  {place}{}",
             parts_text(&item.snippet_parts, bold)
@@ -396,6 +400,21 @@ mod tests {
             reason: Reason::LooksLike,
             score: Some(0.2),
         }
+    }
+
+    #[test]
+    fn a_hit_by_meaning_says_so_before_its_line() {
+        let mut found = item();
+        found.reason = Reason::Meaning;
+        found.snippet_parts = vec![Part::plain("feed the levain")];
+        let lines = result_lines(&found, None, true);
+        assert_eq!(lines[2], "  Similar meaning · 12: feed the levain");
+        found.line = None;
+        found.page = Some(2);
+        assert_eq!(
+            result_lines(&found, None, false)[2],
+            "  Similar meaning · page 2: feed the levain"
+        );
     }
 
     #[test]

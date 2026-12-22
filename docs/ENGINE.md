@@ -126,7 +126,7 @@ The splitter (`crates/spotcast-core/src/passages.rs`) is pure and knows no model
 
 ## Embedding passages
 
-Passage vectors make meaning search possible. Search does not use them yet, so this only fills the index.
+Passage vectors make meaning search possible (see Searching).
 
 - **Model.** The engine uses all-MiniLM-L6-v2 at int8 (decision 15), with the key `minilm-l6/int8/v1` (`passage_model.rs`). Passages are embedded one per call to the encoder, which is batch size 1: the benchmark found it the fastest, and an int8 vector then does not depend on the passages next to it. The model's files are downloaded by `spotcast documents setup`, about 24 MB.
 - **Keys.** A passage model has a key, such as `minilm-l6/int8/v1`. A new model, or a new way of cutting, gets a new key. A file's passages were cut for one key, so an index holds the vectors of its own key only. When the key changes, each file is cut and embedded again, and the old passages go with their vectors.
@@ -167,7 +167,7 @@ Photos can be found by a description. The photo model turns a picture into a vec
 - Every hit is checked against the database, by file and `seq`, before it is shown. A photo that was deleted or replaced is dropped and the next best one takes its place.
 - Photos below a minimum score (0.09, decision 12) are left out, so a search with no good match shows none. At most 24 photos are shown.
 - Text that is not a description does not look for photos: text with no letter, text shorter than 3 characters, and any word that looks like a file name, path, option or identifier (a dot, slash, backslash, underscore, `=` or `::` before a letter or digit, as in `setup.exe`, `src/main`, `grep_regex`, `.env`; or a word that starts with `-` or `--` and a letter). A full stop or comma at the end of a word, hyphens inside words and apostrophes are fine.
-- A search sends names first, then names with contents (`complete` false) if photos will follow, then everything with `complete` true. If the model is not installed or no photo has a vector, the second reply is already complete. If the model fails, the last reply has no photos, `status` lists a problem and the search does not fail.
+- A search sends names first. When photos will follow, the merged list of files (see Searching) is sent next (`complete` false), then everything with `complete` true. If the model is not installed or no photo has a vector, the list of files is already complete. If the model fails, the last reply has no photos, `status` lists a problem and the search does not fail. Nothing waits for the photo model: photos are last.
 - Photos are a list of their own in the results, beside names and contents. The scores cannot be compared, and a common word would otherwise push every photo out of the list.
 - The text model is loaded by the first search, or by a `warm_up` message when the launcher opens, and unloaded after 10 minutes without a search. Names and contents never wait for it.
 - `warm_up` starts loading the text model and replies `done` at once. A search with `photos: false` leaves photos out.
@@ -177,14 +177,30 @@ Photos can be found by a description. The photo model turns a picture into a vec
 
 - **Names** are kept in memory. The order is: exact name, name starts with the query, a word in the name starts with it, name contains it, fuzzy match, then spelling mistakes. Spelling is checked only for queries of 4 letters or more. Files the user opened move up within their tier, by score (see Usage).
 - **Keywords** use SQLite FTS5. Every word must appear in the same section, and the last word also matches as a prefix. `snake_case` and `AB-1234` are searched as neighbouring parts. Text in quotes must match exactly, ignoring only case and the amount of white space.
+- **Meaning.** The query is embedded with the text model of the passages (MiniLM, in its query role) and compared with every passage vector. Each file counts once, with its best passage, and at most 20 files are found. A passage needs a score of 0.30 (decision 16), so a search with no good match shows none. Meaning is searched only if the text may be a description (the rule for photos above), has no double quote (quotes mean "this exact text"), the model is installed and there are passage vectors. Filters narrow it like the rest.
 - A newer query from the same client cancels the older one.
+
+**One list** (`crates/spotcast-engine/src/merge.rs`)
+
+1. Name matches of the tiers exact, start, word start and contains, in the order of the names search. So an exact name is always on top.
+2. Everything else, by reciprocal rank fusion: the score of a file is the sum of 1/(60 + rank) over three lists, keyword hits, meaning hits and weak name matches (path, fuzzy, spelling). The files of part 1 are not in these lists. Keyword and meaning ranks start at 1. The ranks of the weak names continue after the keyword hits: with K keyword hits, weak name i has rank K + i. Equal scores are ordered by keyword rank, then name rank, then meaning rank, then path.
+
+A file appears once. Its `reason` says why: the name reasons as before, `contents` for a file found by keyword (also if meaning found it too, because its snippet shows the matched words), and `meaning` for a file found only by meaning. A weak name match that meaning also found keeps its name reason. The CLI and the launcher show `meaning` as "Similar meaning". A client that gets a reason it does not know still shows the result.
+
+The snippet of a `meaning` hit is one line of its best passage, with no highlights: the first line with at least four words, or else the first that is not blank. It is cut at a word at about 160 characters, with "…" where it was cut, also where the passage starts or ends inside the line. `line` is the line of that text, and `page` and `heading` are those of the passage.
+
+So with no keyword hits a mistyped name stays on top, and weak names never push in among the files that have the words typed. Without meaning hits (no model, quotes, a file name), the list differs from the one before meaning search in one way only: a file that is both a keyword hit and a weak name match moves up.
+
+**Order of replies.** Names come at once. If the text model is loaded, meaning takes a few milliseconds and is in the next list that is sent, so the list does not reorder in front of the user. If it has to load, names with contents are sent first and the fused list later. The launcher keeps the rows it shows where they are and adds new ones at the end, so after such a cold start the files found by meaning stand last, and the selected row stays on the same file.
+
+- The query model for meaning is loaded by the first search that needs it, or by `warm_up`, and unloaded after 10 minutes without a search. It is separate from the one the embed job uses. If it cannot be loaded or run, the search works without it and `status` lists a problem.
 
 **Filters** (`crates/spotcast-core/src/filters.rs`)
 
 - `type:`, `is:`, `in:` and `modified:` are taken out of the query before anything is searched. A word that is not a valid filter stays in the text exactly as typed.
 - Several `type:` filters mean any of them. Each `in:` and each `modified:` must match. A file is never inside itself.
 - Dates are turned into time ranges once per search, by SQLite and in local time. Matching then needs no database.
-- Filters are applied before the limit, in names, keywords and photos. The cap on ranked sections counts only the sections that pass.
+- Filters are applied before the limit, in names, keywords, meaning and photos. The cap on ranked sections counts only the sections that pass.
 - A query with filters and no words gives the newest matching names, in one complete reply with the reason `filter`. No photos are looked for when no picture can pass.
 - A photo found through the filters is checked against them again, after the database check.
 
