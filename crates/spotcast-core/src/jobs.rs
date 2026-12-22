@@ -10,6 +10,8 @@ pub enum JobKind {
     Image,
     /// Text of a PDF. A kind of its own, because it needs a library that may be missing.
     Pdf,
+    /// Vectors of the passages of a document, for meaning search. Waits for its model.
+    Embed,
 }
 
 impl JobKind {
@@ -18,6 +20,7 @@ impl JobKind {
             JobKind::Text => "text",
             JobKind::Image => "image",
             JobKind::Pdf => "pdf",
+            JobKind::Embed => "embed",
         }
     }
 }
@@ -30,6 +33,7 @@ impl FromStr for JobKind {
             "text" => JobKind::Text,
             "image" => JobKind::Image,
             "pdf" => JobKind::Pdf,
+            "embed" => JobKind::Embed,
             _ => return Err(Error::invalid("unknown job kind")),
         })
     }
@@ -119,7 +123,7 @@ mod tests {
 
     #[test]
     fn kind_names_round_trip() {
-        for kind in [JobKind::Text, JobKind::Image, JobKind::Pdf] {
+        for kind in [JobKind::Text, JobKind::Image, JobKind::Pdf, JobKind::Embed] {
             assert_eq!(kind.as_str().parse::<JobKind>().unwrap(), kind);
         }
         assert!("video".parse::<JobKind>().is_err());

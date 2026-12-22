@@ -3,8 +3,8 @@
 use std::path::{MAIN_SEPARATOR, Path};
 
 use spotcast_proto::{
-    AppItem, FailureInfo, FolderInfo, KindProgress, Part, PdfStatus, PhotoStatus, ResultItem,
-    SettingsInfo, StatusInfo,
+    AppItem, FailureInfo, FolderInfo, KindProgress, MeaningStatus, Part, PdfStatus, PhotoStatus,
+    ResultItem, SettingsInfo, StatusInfo,
 };
 
 use crate::photos::escape_control;
@@ -267,10 +267,37 @@ fn pdf_line(pdf: &PdfStatus) -> Option<String> {
         None
     } else {
         Some(format!(
-            "PDFs are waiting, because their reader is not downloaded: {} waiting. Run `spotcast documents setup` (about 4 MB).",
+            "PDFs are waiting, because their reader is not downloaded: {} waiting. Run `spotcast documents setup` (about 28 MB).",
             number(pdf.waiting)
         ))
     }
+}
+
+/// One line about meaning search, while documents wait for their passage vectors.
+fn meaning_line(meaning: &MeaningStatus) -> Option<String> {
+    if meaning.waiting == 0 {
+        None
+    } else if meaning.model == "ready" {
+        Some(format!(
+            "Meaning search: {} waiting to be read in the background.",
+            count(meaning.waiting, "file", "files")
+        ))
+    } else {
+        Some(format!(
+            "Meaning search is waiting for its model: {} waiting. Run `spotcast documents setup`.",
+            count(meaning.waiting, "file", "files")
+        ))
+    }
+}
+
+/// One line about documents whose meaning could not be read. Shown even when nothing waits.
+fn meaning_failed_line(meaning: &MeaningStatus) -> Option<String> {
+    (meaning.failed > 0).then(|| {
+        format!(
+            "Meaning search could not read {}. They are still found by name and by their words.",
+            count(meaning.failed, "file", "files")
+        )
+    })
 }
 
 /// What the engine is doing, in plain words.
@@ -305,6 +332,12 @@ pub fn status_lines(status: &StatusInfo) -> Vec<String> {
         lines.push(line);
     }
     if let Some(line) = pdf_line(&status.pdf) {
+        lines.push(line);
+    }
+    if let Some(line) = meaning_line(&status.meaning) {
+        lines.push(line);
+    }
+    if let Some(line) = meaning_failed_line(&status.meaning) {
         lines.push(line);
     }
     if status.on_battery && left > 0 && !status.paused {
@@ -468,6 +501,7 @@ mod tests {
                 model: "ready".into(),
             },
             pdf: PdfStatus::default(),
+            meaning: MeaningStatus::default(),
             problems: vec![],
             progress: ProgressInfo::default(),
         }
@@ -684,13 +718,44 @@ mod tests {
         };
         assert_eq!(
             status_lines(&s)[1],
-            "PDFs are waiting, because their reader is not downloaded: 1,204 waiting. Run `spotcast documents setup` (about 4 MB)."
+            "PDFs are waiting, because their reader is not downloaded: 1,204 waiting. Run `spotcast documents setup` (about 28 MB)."
         );
         // Not counted as work left: the status still says up to date.
         assert_eq!(status_lines(&s)[0], "Up to date: 98,112 files in 2 folders");
 
         s.pdf.library = "ready".into();
         assert_eq!(status_lines(&s).len(), 1);
+    }
+
+    #[test]
+    fn meaning_work_has_one_line_and_says_how_to_get_the_model() {
+        let mut s = status();
+        assert_eq!(status_lines(&s).len(), 1);
+        s.meaning = MeaningStatus {
+            waiting: 3,
+            model: "missing".into(),
+            failed: 0,
+        };
+        assert_eq!(
+            status_lines(&s)[1],
+            "Meaning search is waiting for its model: 3 files waiting. Run `spotcast documents setup`."
+        );
+        // Not counted as work left.
+        assert_eq!(status_lines(&s)[0], "Up to date: 98,112 files in 2 folders");
+        s.meaning.model = "ready".into();
+        assert_eq!(
+            status_lines(&s)[1],
+            "Meaning search: 3 files waiting to be read in the background."
+        );
+        s.meaning.waiting = 0;
+        assert_eq!(status_lines(&s).len(), 1);
+
+        // Failures are said even when nothing waits.
+        s.meaning.failed = 2;
+        assert_eq!(
+            status_lines(&s)[1],
+            "Meaning search could not read 2 files. They are still found by name and by their words."
+        );
     }
 
     #[test]

@@ -34,7 +34,8 @@ One file, `spotcast.db`, in the Spotcast data folder.
 | `images` | Width and height of a photo, as shown (after rotation) |
 | `thumbnails` | A small JPEG for each photo |
 | `image_vectors` | One vector per photo and model. `seq` goes up on every write |
-| `passage_vectors` | One vector per passage and model |
+| `passage_vectors` | One vector per passage and model. `seq` goes up on every write |
+| `embedded_files` | Per file: the model key its passages were cut for, and whether every passage has a vector |
 | `jobs` | Work that is waiting, running or has failed |
 | `usage` | What the user opened: apps and files, with a score that halves every 14 days |
 
@@ -76,7 +77,9 @@ A partial scan uses the same walk, limited to the folders that changed, so both 
 - Finishing saves the results and deletes the job in one transaction, only if the generation is unchanged. Otherwise the file changed during the work, so the results are dropped and the newer job runs.
 - A temporary error is retried after 10 seconds, 1 minute, then 10 minutes. A permanent error, or a fourth failure, marks the job failed. It is tried again when the file changes.
 - Pausing survives a restart. On battery, the worker rests for three times as long as it works. The battery setting changes that: `pause` claims no work on battery, and `normal` does not rest. The power is looked at again every 10 seconds while work is held back, since no event comes when it changes.
-- A job whose kind is not ready, such as a photo job without its model, stays queued. It is counted as blocked, not as waiting, and nothing wakes up for it. The same holds for a kind switched off in the settings (`contents` for text, `photos` for photos). Switched-off work is never counted as left or as a problem.
+- A job whose kind is not ready, such as a photo job without its model, stays queued. It is counted as blocked, not as waiting, and nothing wakes up for it. The same holds for a kind switched off in the settings (`contents` for text and PDFs and passage embedding, `photos` for photos). Switched-off work is never counted as left or as a problem.
+- A run can stop early with `Unfinished` (embed jobs do, see Embedding passages). Then the job goes back to the queue at once, its attempt is not counted, and it is neither a failure nor done. Its time counts towards the speed, but no job does. A job queued meanwhile with a higher priority runs first.
+- Embed jobs are not in `waiting`, `retrying`, `running`, `failed` or `failures`, because they are not files that are left or broken. They are reported as `meaning`, see Messages.
 - Progress is `done` (jobs that finished a try since start) and `left` (queued or running). The time left is measured: the worker keeps finished jobs per kind, with the wall-clock time they took including any rest on battery, for the last 5 minutes of work or 500 jobs. Idle time is never recorded. There is no estimate until 20 jobs of the kind have finished since start, and none while paused, held by the battery setting, blocked, or with nothing left. Photos add the text time left, when that is known.
 - PDF jobs run one at a time, in their own child process (see Documents). A PDF whose library is missing is blocked like a photo without its model.
 - A handler that holds memory is asked to free it when the queue is idle or paused. Once it has nothing to free, it is not asked again.
@@ -100,7 +103,7 @@ PDF, DOCX and PPTX files give text as plain files do, in the same `sections` tab
 
 **PDF reading** (decision 14). pdfium is a C++ library, so it never runs inside the engine. For each PDF the engine starts its own program as a child, `spotcastd --read-pdf LIBRARY`, and gives it the path on stdin. The child loads pdfium, prints one JSON line per page and exits.
 
-- The library is downloaded only by `spotcast documents setup`, pinned by size and SHA-256 (`spotcast-models`, `pdfium.rs`). Until it is there, PDF jobs stay queued and blocked, and `status` says how to get it. Other documents are not affected.
+- The library is downloaded only by `spotcast documents setup` (which also fetches the text model), pinned by size and SHA-256 (`spotcast-models`, `pdfium.rs`). Until it is there, PDF jobs stay queued and blocked, and `status` says how to get it. Other documents are not affected.
 - Each line is `{"page":N,"text":"...","scanned":bool}`. A page that cannot be read is empty; a document where every page fails is damaged. The end is `{"done":true}`, or `{"error":"encrypted"|"damaged"|"library"}`. The child never writes to stderr.
 - A word split over a line end is joined: pdfium drops the hyphen and marks the break with U+0002, which is removed. Other line ends are kept as they are.
 - `scanned` is true when a page has fewer than 16 characters that are not spaces and one picture covers at least half of the page. The pages are saved in `scanned_pages`.
@@ -120,6 +123,24 @@ The splitter (`crates/spotcast-core/src/passages.rs`) is pure and knows no model
 - **No loss.** A passage is trimmed of white space. Every byte that is not white space is in at least one passage, and white space only text gives none. This is tested with random and awkward text (Chinese, emoji, combining marks, Windows line ends, long lines, only punctuation, 2 MB).
 - **The tokenizer library gives no offsets**, so `HfTokenCounter` cuts the text into pieces no tokenizer joins (a run of letters and digits, a punctuation mark, a Chinese character, an emoji with its modifiers), tokenizes each piece, and spreads its token count over its characters. The total is exact for WordPiece and may be a little high for SentencePiece; ranges inside a multi-token piece are approximate.
 - **Speed.** The counter is called once per section. Measured in a release build, with a WordPiece tokenizer: counting 32 KiB takes about 3 ms and 2 MiB about 160 ms. Cutting 659,000 tokens (2 MiB) into 2,996 passages takes about 4 ms on top.
+
+## Embedding passages
+
+Passage vectors make meaning search possible. Search does not use them yet, so this only fills the index.
+
+- **Model.** The engine uses all-MiniLM-L6-v2 at int8 (decision 15), with the key `minilm-l6/int8/v1` (`passage_model.rs`). Passages are embedded one per call to the encoder, which is batch size 1: the benchmark found it the fastest, and an int8 vector then does not depend on the passages next to it. The model's files are downloaded by `spotcast documents setup`, about 24 MB.
+- **Keys.** A passage model has a key, such as `minilm-l6/int8/v1`. A new model, or a new way of cutting, gets a new key. A file's passages were cut for one key, so an index holds the vectors of its own key only. When the key changes, each file is cut and embedded again, and the old passages go with their vectors.
+- **Jobs.** An embed job is one file, with priority -2, below text and photos. Text that is stored with sections queues one. An unchanged hash changes nothing. A file that is emptied, cleared, or removed loses its row, passages, vectors and job (`embed::forget` is called wherever sections are deleted). At start, files with text and no finished passages for the key get a job, unless they already have one in any state.
+- **A run.** The model loads for the first run that needs it, and is freed after a minute idle, as for photos.
+  1. If the file has no row for the key, its sections are split with the default `ChunkConfig`. The passages and the row (not done) are saved in one transaction, but only if the file's sections still have the same ids. A heading is counted in the room kept for each passage: its first 32 tokens and a line end.
+  2. The file's passages without a vector are embedded in slices of 16, in id order, each slice in its own transaction and only for passages that still exist. A passage that fails is skipped for the rest of the run, so the other passages of the file are still saved. A later run tries it again.
+  3. After 2 seconds of work with passages left, the run stops with `Unfinished`, but only after it has saved a new vector. So every run makes progress, and the next one continues without cutting or embedding again.
+  4. When none are left, the row is marked done. If some passages failed and none are left, the job fails with the permanent error; the vectors of the others stay.
+- **Length.** The splitter's token counts are estimates inside a word. Each passage is then counted exactly by the model. A passage with more than 256 content tokens is split again with half the size, down to 16 tokens. Text is never cut silently: a passage that is still too long fails the file.
+- **Failures.** A slice that fails is tried one passage at a time. A passage that fails alone is a permanent error for that passage, and the others are saved. A vector the model gives as zero or as not finite counts the same way. A failed model load is temporary. Errors never contain text or file names. A failed embed job is not counted in `failed` or listed by `failures`. It is counted as `meaning.failed` instead, so the user sees it. `retry_failed` queues it again.
+- **Missing model.** Jobs wait, blocked, and are not counted as text left. `status` says `meaning.model` is `missing`, and the hint is `spotcast documents setup`. `check_models` starts them.
+- **Index.** `PassageIndex` keeps the vectors of its key in memory. Before a search, rows with a higher `seq` are read. Hits are grouped by file in memory, and only the best passage of each file is checked against the database, by passage and `seq`. If it is gone, it is forgotten and the search is repeated. A search returns at most `limit` files, each once with its best passage. It asks for more passages until enough files are found, so one long file cannot push others out. Files that are removed are freed from memory.
+- **Settings.** `contents` off stops embed jobs too.
 
 ## Photos
 
@@ -188,6 +209,7 @@ One JSON object per line over a local socket that only the current user can open
 - `settings` replies `settings` with the settings. `change_settings` takes any of `contents`, `photos`, `battery` and `excluded` (the whole new list), changes only those, and replies `settings` with the result. A bad battery value, a relative or `..` path, a path outside the chosen folders, or a chosen folder itself replies `invalid`, and nothing changes.
 - `status` has `progress` with `text` and `photos`, each with `done`, `left` and `seconds_left` (left out when not known). An engine that does not send it still parses.
 - `status` has `pdf` with `waiting` (PDF jobs queued, including blocked ones) and `library` (`ready` or `missing`). An engine that does not send it still parses.
+- `status` has `meaning` with `waiting` (embed jobs queued, including blocked ones), `failed` (embed jobs that failed) and `model` (`ready` or `missing`). `waiting` and `failed` are 0 while `contents` is off. An engine that does not send it still parses.
 - `search` takes `apps` (default false, left out when false). When true, `results` carries `apps`, left out when empty.
 - A result from a document carries `page` (the slide number for a presentation) and `heading` (the slide title or the nearest heading), each left out when not known. Engines before the heading was added send no `heading`, and clients must cope with that.
 - `used` with `kind` `app` (key: an app id) or `file` (key: an indexed path) records an open and replies `done`. An unknown key replies `not_found`, and an unknown kind `invalid`.

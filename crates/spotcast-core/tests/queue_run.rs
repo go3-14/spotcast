@@ -462,3 +462,54 @@ fn two_handlers_for_one_kind_are_refused() {
     );
     assert!(result.is_err());
 }
+
+#[test]
+fn an_unfinished_run_is_queued_again_without_an_attempt_or_a_done_count() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let env = setup();
+    let f = env.add_files(2);
+    env.enqueue(f[0], JobKind::Embed, -2);
+    let runs = Arc::new(AtomicUsize::new(0));
+    let counter = runs.clone();
+    // Stops early twice, then finishes.
+    let embed = FnHandler::new(JobKind::Embed, 1, move |jobs| {
+        let n = counter.fetch_add(1, Ordering::SeqCst);
+        jobs.iter()
+            .map(|j| {
+                if n < 2 {
+                    Err(JobError::Unfinished)
+                } else {
+                    Ok(save_result(j.file.id))
+                }
+            })
+            .collect()
+    });
+    let text = FnHandler::saving(JobKind::Text, 1);
+    let queue = env.queue(handlers(&[&embed, &text]));
+
+    // The first run stops early. Text work queued meanwhile runs before the job again.
+    ran(queue.run_once());
+    env.enqueue(f[1], JobKind::Text, 0);
+    let row = env.job(f[0], JobKind::Embed).unwrap();
+    assert_eq!((row.state.as_str(), row.attempts), ("queued", 0));
+    assert_eq!((row.not_before, row.error.as_str()), (0, ""));
+    assert_eq!(queue.progress(JobKind::Embed).unwrap().done, 0);
+    ran(queue.run_once());
+    assert_eq!(text.batches(), [vec![f[1]]]);
+    assert_eq!(
+        embed.batches().len(),
+        1,
+        "the text job ran before the second try"
+    );
+
+    // The second stop, then the finish. Only the finished run counts as done.
+    ran(queue.run_once());
+    assert_eq!(env.job(f[0], JobKind::Embed).unwrap().attempts, 0);
+    assert_eq!(queue.progress(JobKind::Embed).unwrap().done, 0);
+    ran(queue.run_once());
+    assert_eq!(env.job_count(), 0);
+    assert_eq!(env.result_count(f[0]), 1);
+    assert_eq!(queue.progress(JobKind::Embed).unwrap().done, 1);
+    assert_eq!(queue.status().unwrap().failed, 0);
+}

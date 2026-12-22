@@ -5,6 +5,9 @@ pub mod apps;
 mod conn;
 mod engine;
 mod merge;
+pub mod passage_embed;
+pub mod passage_index;
+pub mod passage_model;
 pub mod passage_tokens;
 pub mod pdf;
 pub mod photo_index;
@@ -24,7 +27,7 @@ mod similar;
 use std::fmt;
 use std::path::PathBuf;
 
-pub use engine::Engine;
+pub use engine::{Engine, Sources};
 pub use merge::{Merged, merge, parts};
 pub use shared::ShutdownHandle;
 

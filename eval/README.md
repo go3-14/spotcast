@@ -36,3 +36,22 @@ Photos and the downloaded annotations are never committed. `eval/data/` is in
 ## Licences
 
 The COCO annotations, including the captions, belong to the COCO Consortium and are licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The consortium does not own the photos. Each has its own licence chosen by its Flickr owner, and some do not allow commercial use or changes. Use of the photos must follow the Flickr Terms of Use. Spotcast uses this set only for local testing and does not redistribute it.
+
+## Text sets
+
+`eval/fetch_text_sets.py` downloads and builds the public text-search sets into `eval/data/text/`
+(not in version control). Run it with `python3 eval/fetch_text_sets.py`. The downloads are pinned by size and
+SHA-256 in the script.
+
+- **SciFact** (BEIR test split, a fixed sample of at most 300 queries and 2,000 documents). Claims and evidence
+  are [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); the abstracts are
+  [ODC-By 1.0](https://opendatacommons.org/licenses/by/1-0/), taken from S2ORC. Neither has a non-commercial or
+  share-alike term.
+- **NFCorpus** (BEIR test split, the same sampling). The BEIR page and the NFCorpus homepage name no licence. The
+  homepage says the data is free for academic use and that other uses of the NutritionFacts.org data need the
+  authors' consent. Spotcast uses it for local measurement only and does not redistribute it.
+- **XQuAD** (commit `7d30520c717524000f0d9d2f9c10a069acd9d285`, English, German, Spanish, Hindi, Chinese). Licensed
+  [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/), which requires share-alike for derived data.
+
+None of these sets is a person's own files. The text is never committed. The text models are downloaded by
+`ensure` in the benchmark script and verified against pinned hashes; their licences are MIT or Apache-2.0 upstream.

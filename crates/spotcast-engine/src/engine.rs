@@ -7,6 +7,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use spotcast_core::documents;
+use spotcast_core::embed as core_embed;
 use spotcast_core::names::NameIndex;
 use spotcast_core::photos as core_photos;
 use spotcast_core::queue::JobHandler;
@@ -24,6 +25,9 @@ use spotcast_platform::private::{private_dir, private_file};
 use spotcast_proto::{Reply, ReplyBody, encode_line, error_code};
 
 use crate::apps::{AppSource, Catalog, system_apps};
+use crate::passage_embed::{EmbedHandler, PassageModelSource};
+use crate::passage_index::PassageIndex;
+use crate::passage_model::MiniLmSource;
 use crate::pdf::{Child, LibrarySource, PdfHandler, StoreLibrary};
 use crate::photo_index::{PhotoIndex, Sinks};
 use crate::photos::{self, ImageModelSource, PhotoHandler, SiglipSource};
@@ -36,6 +40,19 @@ use crate::{Config, StartError, conn};
 const STOP_WAIT: Duration = Duration::from_secs(3);
 /// The text model is freed this long after the last search.
 pub const QUERY_MODEL_UNLOAD_AFTER: Duration = Duration::from_secs(10 * 60);
+
+/// What the engine is started with besides its folders: the models and programs it uses.
+/// Tests give fakes. The constructors `start`, `start_with_backend`, and so on fill it in.
+pub struct Sources {
+    pub photo_models: Arc<dyn ImageModelSource>,
+    pub query_model: Arc<QueryModel>,
+    pub apps: AppSource,
+    /// Builds the handler for text jobs. Tests use a slow one.
+    pub text: Box<dyn FnOnce(Arc<Database>) -> Arc<dyn JobHandler>>,
+    /// The program that reads PDFs.
+    pub pdf_child: Child,
+    pub passage_models: Arc<dyn PassageModelSource>,
+}
 
 /// A running engine. Dropping it stops it.
 pub struct Engine {
@@ -112,7 +129,7 @@ impl Engine {
         models: Arc<dyn ImageModelSource>,
         query_model: Arc<QueryModel>,
         apps: AppSource,
-        text: impl FnOnce(Arc<Database>) -> Arc<dyn JobHandler>,
+        text: impl FnOnce(Arc<Database>) -> Arc<dyn JobHandler> + 'static,
     ) -> Result<Self, StartError> {
         Self::start_with_pdf(
             config,
@@ -136,9 +153,35 @@ impl Engine {
         models: Arc<dyn ImageModelSource>,
         query_model: Arc<QueryModel>,
         apps: AppSource,
-        text: impl FnOnce(Arc<Database>) -> Arc<dyn JobHandler>,
+        text: impl FnOnce(Arc<Database>) -> Arc<dyn JobHandler> + 'static,
         pdf_child: Child,
     ) -> Result<Self, StartError> {
+        let sources = Sources {
+            photo_models: models,
+            query_model,
+            apps,
+            text: Box::new(text),
+            pdf_child,
+            passage_models: Arc::new(MiniLmSource::new(config.models_dir.clone())),
+        };
+        Self::start_with(config, shutdown, backend, sources)
+    }
+
+    /// The full start: every source is given. The other constructors fill in `Sources`.
+    pub fn start_with(
+        config: Config,
+        shutdown: ShutdownHandle,
+        backend: BackendFactory,
+        sources: Sources,
+    ) -> Result<Self, StartError> {
+        let Sources {
+            photo_models: models,
+            query_model,
+            apps,
+            text,
+            pdf_child,
+            passage_models,
+        } = sources;
         private_dir(&config.data_dir)?;
         let lock_file = instance::take_lock(&config.data_dir.join("engine.lock"))?;
         prepare_socket_dir(&config)?;
@@ -146,18 +189,23 @@ impl Engine {
 
         let db = open_database(&config.data_dir)?;
         let text = text(db.clone());
+        let passage_key = passage_models.key().to_string();
         db.write(|tx| {
             documents::enqueue_missing(tx)?;
-            core_photos::enqueue_missing(tx, photos::MODEL_KEY)
+            core_photos::enqueue_missing(tx, photos::MODEL_KEY)?;
+            core_embed::enqueue_missing(tx, &passage_key)?;
+            Ok(())
         })?;
         // The name index is loaded before the first scan, so that the scan misses nothing.
         let names = Arc::new(NameIndex::load(&db.reader()?)?);
         let usages = Usages::load(&db.reader()?)?;
         let user = user_settings::load(&db.reader()?)?;
         let photo_index = Arc::new(PhotoIndex::new(photos::MODEL_KEY));
+        let passage_index = Arc::new(PassageIndex::new(&passage_key));
         let sink: Arc<dyn ChangeSink> = Arc::new(Sinks(vec![
             names.clone() as Arc<dyn ChangeSink>,
             photo_index.clone() as Arc<dyn ChangeSink>,
+            passage_index.clone() as Arc<dyn ChangeSink>,
         ]));
         let scanner = Arc::new(Scanner::new(db.clone(), sink.clone()));
         scanner.set_excluded(settings_api::excluded_paths(&user));
@@ -165,9 +213,19 @@ impl Engine {
         let pdf_library: Arc<dyn LibrarySource> =
             Arc::new(StoreLibrary::new(config.models_dir.clone()));
         let pdf_handler = PdfHandler::new(db.clone(), pdf_library.clone(), pdf_child);
+        let embed_handler = EmbedHandler::new(
+            db.clone(),
+            passage_models.clone(),
+            crate::passage_embed::UNLOAD_AFTER,
+        );
         let queue = Arc::new(Queue::new(
             db.clone(),
-            vec![text, Arc::new(photo_handler), Arc::new(pdf_handler)],
+            vec![
+                text,
+                Arc::new(photo_handler),
+                Arc::new(pdf_handler),
+                Arc::new(embed_handler),
+            ],
             Arc::new(SystemPower),
             Arc::new(SystemClock),
         )?);
@@ -179,6 +237,8 @@ impl Engine {
             db,
             names,
             photo_index,
+            passage_index,
+            passage_models,
             sink,
             scanner,
             queue,

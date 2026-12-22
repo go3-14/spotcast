@@ -385,6 +385,7 @@ fn lacks_photo_state(tx: &Transaction<'_>, id: i64) -> Result<bool> {
 /// Removes the sections and text jobs of a file that must not be read as text.
 fn clear_text(tx: &Transaction<'_>, id: i64) -> Result<()> {
     tx.execute("DELETE FROM sections WHERE file_id = ?1", [id])?;
+    crate::embed::forget(tx, id)?;
     crate::documents::clear_scanned_pages(tx, id)?;
     tx.execute(
         "DELETE FROM jobs WHERE file_id = ?1 AND kind IN (?2, ?3)",

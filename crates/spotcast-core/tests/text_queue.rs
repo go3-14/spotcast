@@ -149,11 +149,15 @@ impl World {
             .ok()
     }
 
+    /// True if the file has a job of any kind that is not an embed job. Text stored
+    /// with sections queues an embed job, which is checked on its own.
     fn job_exists(&self, id: i64) -> bool {
         self.reader()
-            .query_row("SELECT count(*) FROM jobs WHERE file_id = ?1", [id], |r| {
-                r.get::<_, i64>(0)
-            })
+            .query_row(
+                "SELECT count(*) FROM jobs WHERE file_id = ?1 AND kind <> 'embed'",
+                [id],
+                |r| r.get::<_, i64>(0),
+            )
             .unwrap()
             > 0
     }

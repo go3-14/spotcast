@@ -132,6 +132,17 @@ pub(super) fn delete(tx: &Transaction<'_>, id: i64) -> Result<()> {
     Ok(())
 }
 
+/// Queues the job again at once. The attempt that stopped early is not counted, so a file
+/// that needs many runs does not run out of attempts. Guarded by the generation.
+pub(super) fn unfinished(tx: &Transaction<'_>, job: &ClaimedJob) -> Result<()> {
+    tx.execute(
+        "UPDATE jobs SET state = 'queued', attempts = attempts - 1, not_before = 0, last_error = NULL \
+         WHERE id = ?1 AND generation = ?2",
+        params![job.id, job.generation],
+    )?;
+    Ok(())
+}
+
 /// Queues the job again after a delay, or marks it failed. Does nothing if the job
 /// was queued again or removed in the meantime.
 pub(super) fn mark_failed(
@@ -209,6 +220,15 @@ pub(super) fn counts(conn: &Connection, not_ready: &[JobKind]) -> Result<QueueSt
         let kind: String = row.get(2)?;
         let count = u64::try_from(row.get::<_, i64>(3)?).unwrap_or(0);
         let kind = kind.parse::<JobKind>().ok();
+        if kind == Some(JobKind::Embed) {
+            // Meaning jobs have their own count, and a failed one is not a failed file.
+            match state.as_str() {
+                "queued" => status.waiting_meaning += count,
+                "failed" => status.failed_meaning += count,
+                _ => {}
+            }
+            continue;
+        }
         let blocked = kind.is_some_and(|k| not_ready.contains(&k));
         match (state.as_str(), tried, blocked) {
             ("queued", _, true) => status.blocked += count,
@@ -229,7 +249,7 @@ pub(super) fn failures(conn: &Connection, limit: usize) -> Result<Vec<FailedJob>
     let mut stmt = conn.prepare_cached(
         "SELECT j.file_id, f.path, j.kind, j.attempts, coalesce(j.last_error, '') \
          FROM jobs j JOIN files f ON f.id = j.file_id \
-         WHERE j.state = 'failed' ORDER BY j.id LIMIT ?1",
+         WHERE j.state = 'failed' AND j.kind <> 'embed' ORDER BY j.id LIMIT ?1",
     )?;
     let limit = i64::try_from(limit).unwrap_or(i64::MAX);
     let rows = stmt.query_map([limit], |row| {

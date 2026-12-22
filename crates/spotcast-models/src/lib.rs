@@ -9,6 +9,7 @@ mod decode;
 mod embedding;
 mod encoder;
 mod error;
+mod passage_encoder;
 mod pdfium;
 mod preprocess;
 mod store;
@@ -26,9 +27,11 @@ pub use encoder::{ImageEncoder, TextEncoder, preferred_batch_size};
 pub use error::{Error, Result};
 pub use image;
 pub use image::RgbImage;
+pub use passage_encoder::{PassageEncoder, PassageModel, TextRole};
 pub use preprocess::{INPUT_SIZE, preprocess_image};
 pub use store::{
-    ImageFiles, ModelStore, Phase, Progress, TextFiles, image_model_bytes, text_model_bytes,
+    ImageFiles, ModelStore, PassageModelFiles, Phase, Progress, TextFiles, image_model_bytes,
+    passage_model_bytes, text_model_bytes,
 };
 pub use tokens::HfTokenCounter;
 

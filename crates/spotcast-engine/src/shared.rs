@@ -13,6 +13,8 @@ use spotcast_core::{ChangeSink, Database, Queue};
 use spotcast_platform::ipc::Stream;
 
 use crate::apps::Catalog;
+use crate::passage_embed::PassageModelSource;
+use crate::passage_index::PassageIndex;
 use crate::pdf::LibrarySource;
 use crate::photo_index::PhotoIndex;
 use crate::photos::ImageModelSource;
@@ -127,6 +129,12 @@ pub(crate) struct Shared {
     pub db: Arc<Database>,
     pub names: Arc<NameIndex>,
     pub photo_index: Arc<PhotoIndex>,
+    /// Passage vectors of the current text model, for meaning search. Search reads it
+    /// once meaning search is merged into `search`.
+    #[allow(dead_code)]
+    pub passage_index: Arc<PassageIndex>,
+    /// Where the text model comes from, for `status`.
+    pub passage_models: Arc<dyn PassageModelSource>,
     /// Tells every in-memory copy about removed files.
     pub sink: Arc<dyn ChangeSink>,
     pub scanner: Arc<Scanner>,
