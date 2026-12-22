@@ -26,7 +26,7 @@ use spotcast_platform::private::{private_dir, private_file};
 use spotcast_proto::{Reply, ReplyBody, encode_line, error_code};
 
 use crate::apps::{AppSource, Catalog, system_apps};
-use crate::image_text::{ImageTextHandler, OcrSource, TextReaderSource};
+use crate::image_text::{ImageTextHandler, OcrSource, SharedReader, TextReaderSource};
 use crate::passage_embed::{EmbedHandler, PassageModelSource};
 use crate::passage_index::PassageIndex;
 use crate::passage_model::{MiniLmQuerySource, MiniLmSource};
@@ -232,11 +232,12 @@ impl Engine {
             passage_models.clone(),
             crate::passage_embed::UNLOAD_AFTER,
         );
-        let image_text_handler = ImageTextHandler::new(
-            db.clone(),
+        // One reader for pictures and scanned pages, so there is one copy in memory.
+        let ocr = Arc::new(SharedReader::new(
             text_reader.clone(),
             crate::image_text::UNLOAD_AFTER,
-        );
+        ));
+        let image_text_handler = ImageTextHandler::new(db.clone(), ocr.clone());
         let queue = Arc::new(Queue::new(
             db.clone(),
             vec![
