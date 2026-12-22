@@ -12,8 +12,9 @@ use sha2::{Digest, Sha256};
 
 use crate::db::Database;
 use crate::documents::{self, TextFormat};
+use crate::embed;
 use crate::error::Result;
-use crate::jobs::JobKind;
+use crate::jobs::{self, JobKind};
 use crate::office::{self, Limits, OfficeError};
 use crate::queue::{ClaimedJob, JobError, JobHandler, SaveFn};
 
@@ -263,6 +264,11 @@ pub fn store(
         return Ok(());
     }
     tx.execute("DELETE FROM sections WHERE file_id = ?1", [file_id])?;
+    // The passages were cut from the old sections, so the file must be embedded again.
+    embed::forget(tx, file_id)?;
+    if !sections.is_empty() {
+        jobs::enqueue(tx, file_id, JobKind::Embed, embed::JOB_PRIORITY)?;
+    }
     for (ord, section) in sections.iter().enumerate() {
         tx.execute(
             "INSERT INTO sections (file_id, ord, start_line, page, heading, text) \
@@ -287,6 +293,7 @@ pub fn store(
 /// Removes the sections and the content hash of a file that can no longer be read.
 pub fn clear(tx: &Transaction<'_>, file_id: i64) -> Result<()> {
     tx.execute("DELETE FROM sections WHERE file_id = ?1", [file_id])?;
+    embed::forget(tx, file_id)?;
     documents::clear_scanned_pages(tx, file_id)?;
     tx.execute(
         "UPDATE files SET content_hash = NULL WHERE id = ?1",

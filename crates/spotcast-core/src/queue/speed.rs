@@ -57,6 +57,17 @@ impl Speed {
         }
     }
 
+    /// Records time spent on work that finished no job, such as a run that stopped early.
+    /// The time counts towards the speed, the job count does not change.
+    pub fn record_time(&mut self, work: Duration) {
+        if work.is_zero() {
+            return;
+        }
+        self.samples.push_back(Sample { jobs: 0, work });
+        self.work += work;
+        self.trim();
+    }
+
     pub fn finished(&self) -> u64 {
         self.finished
     }
@@ -95,6 +106,11 @@ pub struct Meters {
 impl Meters {
     pub fn record(&mut self, kind: JobKind, jobs: u64, work: Duration) {
         self.by_kind.entry(kind).or_default().record(jobs, work);
+        self.last = Some(kind);
+    }
+
+    pub fn record_time(&mut self, kind: JobKind, work: Duration) {
+        self.by_kind.entry(kind).or_default().record_time(work);
         self.last = Some(kind);
     }
 

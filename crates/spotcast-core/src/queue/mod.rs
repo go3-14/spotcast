@@ -47,6 +47,9 @@ pub enum JobError {
     Temporary(String),
     /// Trying again would not help.
     Permanent(String),
+    /// The handler saved its progress and stopped early, to let other work run. The job
+    /// is queued again at once, its attempt is not counted, and it is not a failure.
+    Unfinished,
 }
 
 pub trait JobHandler: Send + Sync {
@@ -105,6 +108,9 @@ pub struct QueueStatus {
     pub failed: u64,
     /// Queued jobs of kinds that are not ready. They are not in `waiting` or `retrying`.
     pub blocked: u64,
+    /// Queued meaning (passage embedding) jobs, blocked ones included. They are not in the
+    /// counts above, so they never make the text files left wrong.
+    pub waiting_meaning: u64,
     /// Queued image jobs, blocked ones included.
     pub waiting_images: u64,
     pub paused: bool,
@@ -303,6 +309,11 @@ impl Queue {
         let started = Instant::now();
         let results = self.run_handler(&batch);
         self.note_run(batch[0].kind);
+        // Jobs that stopped early are not finished, so they do not count as done.
+        let finished = results
+            .iter()
+            .filter(|r| !matches!(r, Err(JobError::Unfinished)))
+            .count();
         for (job, result) in batch.iter().zip(results) {
             if let Err(e) = self.finish(job, result) {
                 self.needs_recovery.store(true, Ordering::Release);
@@ -310,11 +321,13 @@ impl Queue {
             }
         }
         let took = started.elapsed();
-        let jobs = u64::try_from(batch.len()).unwrap_or(u64::MAX);
-        self.speeds
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .record(batch[0].kind, jobs, took);
+        {
+            let mut speeds = self.speeds.lock().unwrap_or_else(PoisonError::into_inner);
+            match u64::try_from(finished) {
+                Ok(jobs) if jobs > 0 => speeds.record(batch[0].kind, jobs, took),
+                _ => speeds.record_time(batch[0].kind, took),
+            }
+        }
         Ok(Step::Ran {
             jobs: batch.len(),
             took,
@@ -387,6 +400,7 @@ impl Queue {
             Ok(save) => self.save(job, save),
             Err(JobError::Temporary(message)) => self.fail(job, false, &message),
             Err(JobError::Permanent(message)) => self.fail(job, true, &message),
+            Err(JobError::Unfinished) => self.db.write(|tx| store::unfinished(tx, job)),
         }
     }
 

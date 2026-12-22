@@ -350,7 +350,7 @@ fn passages_are_stored_read_and_replaced() {
 
     db.write(|tx| {
         tx.execute(
-            "INSERT INTO passage_vectors (passage_id, model, vector) VALUES (?1, 'm', x'00')",
+            "INSERT INTO passage_vectors (passage_id, model, scale, vector) VALUES (?1, 'm', 1.0, x'00')",
             [list[0].id],
         )?;
         replace(tx, section, &[0..5])
@@ -401,7 +401,7 @@ fn deleting_sections_or_files_removes_passages_and_vectors() {
         db.write(|tx| {
             replace(tx, section, &[0..4, 5..9])?;
             tx.execute(
-                "INSERT INTO passage_vectors SELECT id, 'm', x'00' FROM passages",
+                "INSERT INTO passage_vectors (passage_id, model, scale, vector) SELECT id, 'm', 1.0, x'00' FROM passages",
                 [],
             )?;
             Ok(())
@@ -434,7 +434,7 @@ fn fill_for(db: &Database, section: i64) {
     db.write(|tx| {
         replace(tx, section, &[0..4])?;
         tx.execute(
-            "INSERT INTO passage_vectors SELECT id, 'm', x'00' FROM passages",
+            "INSERT INTO passage_vectors (passage_id, model, scale, vector) SELECT id, 'm', 1.0, x'00' FROM passages",
             [],
         )?;
         Ok(())
