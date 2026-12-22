@@ -58,6 +58,18 @@ fn environment() -> std::result::Result<&'static Environment, String> {
 }
 
 pub(crate) fn load_session(path: &Path, threads: usize, memory_pattern: bool) -> Result<Session> {
+    load_session_with(path, threads, memory_pattern, true)
+}
+
+/// As `load_session`, and `arena` says whether ONNX Runtime keeps its memory arena. The arena
+/// keeps every block it allocated for a shape, so models fed pictures of many shapes grow without
+/// limit; the OCR models turn it off (see eval/reports/2026-12-22-ocr.md).
+pub(crate) fn load_session_with(
+    path: &Path,
+    threads: usize,
+    memory_pattern: bool,
+    arena: bool,
+) -> Result<Session> {
     fn fail<T>(path: &Path) -> impl Fn(ort::Error<T>) -> Error + '_ {
         |e| Error::ModelLoad {
             path: path.to_path_buf(),
@@ -74,6 +86,7 @@ pub(crate) fn load_session(path: &Path, threads: usize, memory_pattern: bool) ->
         path: path.to_path_buf(),
         message,
     })?;
+    let cpu = ort::ep::CPU::default().with_arena_allocator(arena).build();
     Session::builder(env)
         .map_err(fail(path))?
         .with_optimization_level(GraphOptimizationLevel::Level3)
@@ -83,6 +96,8 @@ pub(crate) fn load_session(path: &Path, threads: usize, memory_pattern: bool) ->
         .with_inter_threads(1)
         .map_err(fail(path))?
         .with_memory_pattern(memory_pattern)
+        .map_err(fail(path))?
+        .with_execution_providers([cpu])
         .map_err(fail(path))?
         .commit_from_file(path)
         .map_err(fail(path))
