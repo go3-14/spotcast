@@ -229,6 +229,11 @@ pub(super) fn counts(conn: &Connection, not_ready: &[JobKind]) -> Result<QueueSt
             }
             continue;
         }
+        if kind == Some(JobKind::ImageText) && state == "queued" {
+            // Text in pictures has its own count, so a missing reader is not work left.
+            status.waiting_image_text += count;
+            continue;
+        }
         let blocked = kind.is_some_and(|k| not_ready.contains(&k));
         match (state.as_str(), tried, blocked) {
             ("queued", _, true) => status.blocked += count,

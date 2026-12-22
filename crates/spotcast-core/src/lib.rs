@@ -8,6 +8,7 @@ pub mod error;
 pub mod files;
 pub mod filters;
 pub mod folders;
+pub mod image_text;
 pub mod jobs;
 pub mod keywords;
 pub mod names;

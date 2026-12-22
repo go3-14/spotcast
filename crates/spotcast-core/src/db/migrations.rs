@@ -9,6 +9,7 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0003_usage.sql"),
     include_str!("migrations/0004_scanned_pages.sql"),
     include_str!("migrations/0005_passage_embeddings.sql"),
+    include_str!("migrations/0006_image_text.sql"),
 ];
 
 /// Applies every migration after the one the database is at. Each runs in its own
@@ -154,6 +155,25 @@ mod tests {
         assert_eq!(count("SELECT seq FROM passage_vectors"), 1);
         conn.execute("DELETE FROM sections", []).unwrap();
         assert_eq!(count("SELECT count(*) FROM passage_vectors"), 0);
+    }
+
+    #[test]
+    fn version_five_database_gets_picture_text_off_by_default() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", true).unwrap();
+        migrate(&mut conn, &MIGRATIONS[..5]).unwrap();
+        conn.execute_batch(
+            "INSERT INTO folders (path, added_at) VALUES ('/f', 0); \
+             INSERT INTO files (folder_id, path, name, kind, size, mtime_ns) \
+               VALUES (1, '/f/a.png', 'a.png', 'image', 1, 1);",
+        )
+        .unwrap();
+        migrate(&mut conn, MIGRATIONS).unwrap();
+        let on: i64 = conn
+            .query_row("SELECT read_images FROM folders", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(on, 0);
+        assert!(table_exists(&conn, "image_text"));
     }
 
     #[test]

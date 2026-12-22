@@ -10,6 +10,7 @@ use crate::db::Database;
 use crate::documents::TextFormat;
 use crate::error::{Error, Result};
 use crate::files::{ChangeSink, FileChange, FileEntry, FileKind};
+use crate::image_text;
 use crate::jobs::{self, JobKind};
 use crate::photos;
 
@@ -162,6 +163,7 @@ fn apply_op(
             }
             if wanted.photo {
                 jobs::enqueue(tx, id, JobKind::Image, photos::JOB_PRIORITY)?;
+                queue_picture_text(tx, id)?;
             }
             tally.added = 1;
         }
@@ -194,13 +196,15 @@ fn apply_op(
             )?;
             // The job runs again even if the change is in the same processing; its
             // content hash decides whether there is any work.
+            // The name does not change here, so a photo stays a photo (and its name decides it).
             let wanted = Processing::of(&existing.found);
-            clear_unwanted(tx, existing.id, wanted, false)?;
+            clear_unwanted(tx, existing.id, wanted, false, wanted.photo)?;
             if let Some(format) = wanted.text {
                 jobs::enqueue(tx, existing.id, format.job(), 0)?;
             }
             if wanted.photo {
                 jobs::enqueue(tx, existing.id, JobKind::Image, photos::JOB_PRIORITY)?;
+                queue_picture_text(tx, existing.id)?;
             }
             changes.push(upserted(existing, folder_id, parent));
             tally.changed = 1;
@@ -330,7 +334,7 @@ fn stored_processing(tx: &Transaction<'_>, id: i64) -> Result<Processing> {
 /// it never had is queued, such as a file renamed out of a secret name.
 fn settle_moved(tx: &Transaction<'_>, id: i64, found: &Found, before: Processing) -> Result<()> {
     let after = Processing::of(found);
-    clear_unwanted(tx, id, after, before != after)?;
+    clear_unwanted(tx, id, after, before != after, before.photo)?;
     if let Some(format) = after.text
         && lacks_text_state(tx, id)?
     {
@@ -339,16 +343,52 @@ fn settle_moved(tx: &Transaction<'_>, id: i64, found: &Found, before: Processing
     if after.photo && lacks_photo_state(tx, id)? {
         jobs::enqueue(tx, id, JobKind::Image, photos::JOB_PRIORITY)?;
     }
+    if after.photo && lacks_picture_text_state(tx, id)? {
+        queue_picture_text(tx, id)?;
+    }
     Ok(())
+}
+
+/// Queues the text read from a picture, if its folder has that switched on.
+fn queue_picture_text(tx: &Transaction<'_>, id: i64) -> Result<()> {
+    if image_text::wanted_for_file(tx, id)? {
+        jobs::enqueue(tx, id, JobKind::ImageText, image_text::JOB_PRIORITY)?;
+    }
+    Ok(())
+}
+
+/// True if a picture has no text row and no picture text job, so it was never read.
+fn lacks_picture_text_state(tx: &Transaction<'_>, id: i64) -> Result<bool> {
+    let lacks: bool = tx.query_row(
+        "SELECT NOT EXISTS (SELECT 1 FROM image_text WHERE file_id = ?1) AND NOT EXISTS \
+           (SELECT 1 FROM jobs WHERE file_id = ?1 AND kind = 'image_text')",
+        [id],
+        |row| row.get(0),
+    )?;
+    Ok(lacks)
 }
 
 /// Removes the data of the kind the file no longer has. The content hash is shared by
 /// text and photos, so it is cleared when the processing changed or when nothing is
 /// wanted any more.
-fn clear_unwanted(tx: &Transaction<'_>, id: i64, wanted: Processing, changed: bool) -> Result<()> {
+///
+/// A picture that stays a picture keeps the text read from it. The image text job decides
+/// whether that text still fits, by the hash of the contents. Removing it here would leave
+/// a touched picture without its text, with nothing to bring it back.
+fn clear_unwanted(
+    tx: &Transaction<'_>,
+    id: i64,
+    wanted: Processing,
+    changed: bool,
+    was_photo: bool,
+) -> Result<()> {
+    let keeps_picture_text = was_photo && wanted.photo && !changed;
     // A file that changed its format loses the text and the job of the old one.
-    if wanted.text.is_none() || changed {
+    if (wanted.text.is_none() || changed) && !keeps_picture_text {
         clear_text(tx, id)?;
+    }
+    if was_photo && !wanted.photo {
+        image_text::clear_all(tx, id)?;
     }
     if !wanted.photo {
         clear_photo(tx, id)?;

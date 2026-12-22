@@ -6,8 +6,10 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, UNIX_EPOCH};
 
+use spotcast_core::image_text;
 use spotcast_core::photos::{self, PhotoData};
 use spotcast_core::scan::{ScanOptions, Scanner};
+use spotcast_core::text::document_sections;
 use spotcast_core::vectors::Quantized;
 use spotcast_core::{Database, Folder, folders};
 
@@ -144,6 +146,43 @@ impl Harness {
             "SELECT (SELECT count(*) FROM images WHERE file_id = {0}) \
              + (SELECT count(*) FROM image_vectors WHERE file_id = {0}) \
              + (SELECT count(*) FROM thumbnails WHERE file_id = {0})",
+            self.id(name)
+        ))
+    }
+
+    /// Switches text in this folder's pictures on or off, as the engine does.
+    fn read_images(&self, on: bool) {
+        let id = self.folder.id;
+        self.db
+            .write(|tx| image_text::set_folder(tx, id, on, "test-reader"))
+            .unwrap();
+    }
+
+    /// Stores text read from a picture, as the image text job does.
+    fn picture_text(&self, name: &str, text: &str) {
+        let id = self.id(name);
+        let sections = document_sections(None, None, text);
+        self.db
+            .write(|tx| image_text::store(tx, id, "test-reader", &[1], &sections))
+            .unwrap();
+    }
+
+    fn finish_picture_job(&self, name: &str) {
+        let id = self.id(name);
+        self.db
+            .write(|tx| {
+                tx.execute(
+                    "DELETE FROM jobs WHERE file_id = ?1 AND kind = 'image_text'",
+                    [id],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    fn image_text_row(&self, name: &str) -> i64 {
+        self.count(&format!(
+            "SELECT count(*) FROM image_text WHERE file_id = {}",
             self.id(name)
         ))
     }
@@ -319,4 +358,97 @@ fn image_renamed_to_another_picture_format_loses_its_image_job() {
     fs::rename(h.path("a.gif"), h.path("a.tif")).unwrap();
     h.scan();
     assert!(h.jobs("a.tif").is_empty());
+}
+
+#[test]
+fn a_touched_picture_keeps_its_text_until_the_job_decides() {
+    let h = Harness::new();
+    write(&h.path("pic.jpg"), b"pixels");
+    h.scan();
+    h.read_images(true);
+    h.picture_text("pic.jpg", "quarterly report");
+    // Same contents, new modified time: the picture text must survive the scan.
+    stamp(&h.path("pic.jpg"), FRACTION);
+    h.scan();
+    assert_eq!(h.section_rows("pic.jpg"), 1);
+    assert_eq!(h.image_text_row("pic.jpg"), 1);
+    assert!(h.has_job("pic.jpg", "image_text"));
+}
+
+#[test]
+fn an_edited_picture_keeps_its_text_until_the_job_replaces_it() {
+    let h = Harness::new();
+    write(&h.path("pic.jpg"), b"pixels");
+    h.scan();
+    h.read_images(true);
+    h.picture_text("pic.jpg", "quarterly report");
+    write(&h.path("pic.jpg"), b"other pixels");
+    stamp(&h.path("pic.jpg"), FRACTION + 1);
+    h.scan();
+    assert_eq!(h.section_rows("pic.jpg"), 1);
+    assert_eq!(h.image_text_row("pic.jpg"), 1);
+    assert!(h.has_job("pic.jpg", "image_text"));
+}
+
+#[test]
+fn a_new_picture_is_queued_only_where_text_in_pictures_is_on() {
+    let h = Harness::new();
+    write(&h.path("off.jpg"), b"pixels");
+    h.scan();
+    assert!(!h.has_job("off.jpg", "image_text"));
+    h.read_images(true);
+    write(&h.path("on.jpg"), b"pixels");
+    h.scan();
+    assert!(h.has_job("on.jpg", "image_text"));
+    let priority = h
+        .jobs("on.jpg")
+        .iter()
+        .find(|j| j.0 == "image_text")
+        .map(|j| j.1);
+    assert_eq!(priority, Some(-3));
+}
+
+#[test]
+fn picture_renamed_to_a_text_name_loses_its_picture_text() {
+    let h = Harness::new();
+    write(&h.path("pic.png"), b"pixels");
+    stamp(&h.path("pic.png"), FRACTION);
+    h.scan();
+    h.read_images(true);
+    h.picture_text("pic.png", "quarterly report");
+    fs::rename(h.path("pic.png"), h.path("pic.txt")).unwrap();
+    h.scan();
+    assert_eq!(h.section_rows("pic.txt"), 0);
+    assert_eq!(h.image_text_row("pic.txt"), 0);
+    assert!(!h.has_job("pic.txt", "image_text"));
+}
+
+#[test]
+fn picture_renamed_to_another_picture_keeps_its_text_and_is_not_read_again() {
+    let h = Harness::new();
+    write(&h.path("pic.jpg"), b"pixels");
+    stamp(&h.path("pic.jpg"), FRACTION);
+    h.scan();
+    h.read_images(true);
+    h.picture_text("pic.jpg", "quarterly report");
+    // The job queued when the folder was switched on has run, as the engine would do.
+    h.finish_picture_job("pic.jpg");
+    fs::rename(h.path("pic.jpg"), h.path("pic.webp")).unwrap();
+    h.scan();
+    assert_eq!(h.section_rows("pic.webp"), 1);
+    assert_eq!(h.image_text_row("pic.webp"), 1);
+    assert!(!h.has_job("pic.webp", "image_text"));
+}
+
+#[test]
+fn text_renamed_to_a_picture_gets_its_picture_job_only_when_on() {
+    let h = Harness::new();
+    write(&h.path("note.txt"), b"hello");
+    stamp(&h.path("note.txt"), FRACTION);
+    h.scan();
+    h.read_images(true);
+    fs::rename(h.path("note.txt"), h.path("note.png")).unwrap();
+    h.scan();
+    assert!(h.has_job("note.png", "image_text"));
+    assert_eq!(h.section_rows("note.png"), 0);
 }
