@@ -60,6 +60,14 @@ pub enum FoldersCommand {
     Add { path: PathBuf },
     /// Stop searching a folder, and forget its files.
     Remove { path: PathBuf },
+    /// Read the text in the pictures of a folder, so that it can be searched. Turning it
+    /// off removes the text read so far.
+    ReadImages {
+        path: PathBuf,
+        /// `on` or `off`.
+        #[arg(value_name = "on|off")]
+        state: String,
+    },
 }
 
 #[derive(Args)]
@@ -226,6 +234,29 @@ pub fn folders(command: FoldersCommand) -> Result<()> {
                 "Removed {}.",
                 render::folder_line_for(&path, home.as_deref())
             )])
+        }
+        FoldersCommand::ReadImages { path, state } => {
+            let on = match state.as_str() {
+                "on" => true,
+                "off" => false,
+                _ => bail!("read-images is on or off, not {state:?}"),
+            };
+            let path = absolute(&path)?;
+            let ReplyBody::Folder { folder } = client.call(Body::SetFolder {
+                path: path.clone(),
+                read_images: on,
+            })?
+            else {
+                bail!("the engine gave an unexpected answer");
+            };
+            let shown = render::folder_line_for(&folder.path, home.as_deref());
+            say([if on {
+                format!("Text in the pictures of {shown} will be read and can be searched.")
+            } else {
+                format!(
+                    "Text in the pictures of {shown} will not be read. The text already read has been removed."
+                )
+            }])
         }
     }
 }

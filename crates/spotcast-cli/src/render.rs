@@ -3,8 +3,8 @@
 use std::path::{MAIN_SEPARATOR, Path};
 
 use spotcast_proto::{
-    AppItem, FailureInfo, FolderInfo, KindProgress, MeaningStatus, Part, PdfStatus, PhotoStatus,
-    Reason, ResultItem, SettingsInfo, StatusInfo,
+    AppItem, FailureInfo, FolderInfo, ImageTextStatus, KindProgress, MeaningStatus, Part,
+    PdfStatus, PhotoStatus, Reason, ResultItem, SettingsInfo, StatusInfo,
 };
 
 use crate::photos::escape_control;
@@ -164,9 +164,17 @@ pub fn photo_lines(photos: &[ResultItem], home: Option<&Path>, bold: bool) -> Ve
 
 pub fn folder_line(folder: &FolderInfo, home: Option<&Path>) -> String {
     let path = escape_control(&shorten_home(&folder.path, home));
-    match folder.state.as_str() {
-        "ready" => path,
-        other => format!("{path}  ({})", escape_control(other)),
+    let mut notes = Vec::new();
+    if folder.state != "ready" {
+        notes.push(escape_control(&folder.state));
+    }
+    if folder.read_images {
+        notes.push("reads text in pictures".to_string());
+    }
+    if notes.is_empty() {
+        path
+    } else {
+        format!("{path}  ({})", notes.join(", "))
     }
 }
 
@@ -304,6 +312,28 @@ fn meaning_failed_line(meaning: &MeaningStatus) -> Option<String> {
     })
 }
 
+/// One line about text in pictures, while a folder has it switched on.
+fn image_text_line(image_text: &ImageTextStatus) -> Option<String> {
+    if image_text.folders == 0 {
+        None
+    } else if image_text.model != "ready" {
+        Some(format!(
+            "Text in pictures is switched on for {}, but its reader is not installed. Run `spotcast ocr setup`.",
+            count(image_text.folders, "folder", "folders")
+        ))
+    } else if image_text.waiting > 0 {
+        Some(format!(
+            "Text in pictures: {} waiting to be read in the background.",
+            count(image_text.waiting, "picture", "pictures")
+        ))
+    } else {
+        Some(format!(
+            "Text in pictures is read in {}.",
+            count(image_text.folders, "folder", "folders")
+        ))
+    }
+}
+
 /// What the engine is doing, in plain words.
 pub fn status_lines(status: &StatusInfo) -> Vec<String> {
     let left = status.waiting + status.retrying + status.running;
@@ -342,6 +372,9 @@ pub fn status_lines(status: &StatusInfo) -> Vec<String> {
         lines.push(line);
     }
     if let Some(line) = meaning_failed_line(&status.meaning) {
+        lines.push(line);
+    }
+    if let Some(line) = image_text_line(&status.image_text) {
         lines.push(line);
     }
     if status.on_battery && left > 0 && !status.paused {
@@ -521,6 +554,7 @@ mod tests {
             },
             pdf: PdfStatus::default(),
             meaning: MeaningStatus::default(),
+            image_text: ImageTextStatus::default(),
             problems: vec![],
             progress: ProgressInfo::default(),
         }
@@ -657,6 +691,7 @@ mod tests {
             path: "/x\x1b[0m".into(),
             state: "ready".into(),
             added_at: 0,
+            read_images: false,
         };
         assert!(!folder_line(&folder, None).contains('\x1b'));
     }
@@ -791,6 +826,49 @@ mod tests {
         );
     }
 
+    fn ready_copy() -> FolderInfo {
+        FolderInfo {
+            id: 1,
+            path: "/home/u/docs".into(),
+            state: "ready".into(),
+            added_at: 0,
+            read_images: false,
+        }
+    }
+
+    #[test]
+    fn picture_text_has_a_status_line_only_while_a_folder_has_it() {
+        let mut status = status();
+        assert!(!status_lines(&status).iter().any(|l| l.contains("pictures")));
+        status.image_text = ImageTextStatus {
+            waiting: 0,
+            folders: 1,
+            model: "missing".into(),
+        };
+        let lines = status_lines(&status);
+        assert!(lines.iter().any(|l| l.starts_with("Text in pictures is switched on for 1 folder, but its reader is not installed. Run `spotcast ocr setup`.")), "{lines:?}");
+        status.image_text = ImageTextStatus {
+            waiting: 4,
+            folders: 2,
+            model: "ready".into(),
+        };
+        let lines = status_lines(&status);
+        assert!(
+            lines.contains(
+                &"Text in pictures: 4 pictures waiting to be read in the background.".to_string()
+            ),
+            "{lines:?}"
+        );
+        status.image_text = ImageTextStatus {
+            waiting: 0,
+            folders: 2,
+            model: "ready".into(),
+        };
+        assert!(
+            status_lines(&status).contains(&"Text in pictures is read in 2 folders.".to_string())
+        );
+    }
+
     #[test]
     fn folders_and_failures_read_well() {
         let ready = FolderInfo {
@@ -798,6 +876,7 @@ mod tests {
             path: "/home/u/docs".into(),
             state: "ready".into(),
             added_at: 0,
+            read_images: false,
         };
         assert_eq!(
             folder_line(&ready, Some(Path::new("/home/u"))),
@@ -808,6 +887,22 @@ mod tests {
             ..ready
         };
         assert!(folder_line(&gone, None).ends_with("(unavailable)"));
+        let read = FolderInfo {
+            read_images: true,
+            ..ready_copy()
+        };
+        assert_eq!(
+            folder_line(&read, None),
+            "/home/u/docs  (reads text in pictures)"
+        );
+        let both = FolderInfo {
+            state: "emptied".into(),
+            ..read
+        };
+        assert_eq!(
+            folder_line(&both, None),
+            "/home/u/docs  (emptied, reads text in pictures)"
+        );
         let failure = FailureInfo {
             file_id: 1,
             path: "/x/a.txt".into(),
