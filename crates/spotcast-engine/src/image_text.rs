@@ -174,6 +174,7 @@ impl ImageTextHandler {
             Err(_) => {
                 // The reader is dropped, so the next picture loads a fresh one.
                 *slot = None;
+                spotcast_platform::memory::trim_heap();
                 drop(slot);
                 self.forget_text(id);
                 Err(permanent(READ_FAILED))
