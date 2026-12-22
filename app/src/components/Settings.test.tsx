@@ -14,13 +14,13 @@ function live(status: StatusInfo | null = makeStatus({ folders: 1 }), refresh = 
   return { status, settings: null, refresh };
 }
 
-async function open(engine: ReturnType<typeof fakeEngine>, status = makeStatus({ folders: 1 }), onClose = vi.fn()) {
+async function open(engine: ReturnType<typeof fakeEngine>, status = makeStatus({ folders: 1 }), onClose = vi.fn(), contents = true) {
   const api = new EngineApi(engine.backend);
   const refresh = vi.fn();
   await act(async () => {
     render(<Settings api={api} home={HOME} live={live(status, refresh)} onClose={onClose} />);
   });
-  await waitFor(() => expect(screen.getByRole("switch", { name: "Text inside files" }).getAttribute("aria-checked")).toBe("true"));
+  await waitFor(() => expect(screen.getByRole("switch", { name: "Text inside files" }).getAttribute("aria-checked")).toBe(String(contents)));
   return { onClose, refresh };
 }
 
@@ -291,6 +291,24 @@ describe("Settings", () => {
       await open(engine);
       const label = box(`${HOME}/Pictures`).closest("label");
       expect(label?.className).toBe("read-images");
+    });
+
+    it("shows the reader note with photos off when scans are waiting", async () => {
+      const engine = fakeEngine({ folders: [pictures(1, `${HOME}/Pictures`, true)], settings: { photos: false, contents: true } });
+      await open(engine, makeStatus({ folders: 1, image_text: { waiting: 3, folders: 1, model: "missing" } }));
+      expect(screen.getByText(/needs a reader, which is not installed/)).toBeTruthy();
+    });
+
+    it("hides the reader note with photos off when nothing is waiting", async () => {
+      const engine = fakeEngine({ folders: [pictures(1, `${HOME}/Pictures`, true)], settings: { photos: false, contents: true } });
+      await open(engine, makeStatus({ folders: 1, image_text: { waiting: 0, folders: 1, model: "missing" } }));
+      expect(screen.queryByText(/needs a reader, which is not installed/)).toBeNull();
+    });
+
+    it("hides the reader note with contents off, even when photos are on and pictures wait", async () => {
+      const engine = fakeEngine({ folders: [pictures(1, `${HOME}/Pictures`, true)], settings: { photos: true, contents: false } });
+      await open(engine, makeStatus({ folders: 1, image_text: { waiting: 2, folders: 1, model: "missing" } }), undefined, false);
+      expect(screen.queryByText(/needs a reader, which is not installed/)).toBeNull();
     });
 
     it("says what removing the text costs, in one quiet line", async () => {

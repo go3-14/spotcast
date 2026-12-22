@@ -347,9 +347,9 @@ fn pages_read(conn: &Connection) -> Vec<i64> {
         .collect()
 }
 
-#[test]
-#[ignore = "needs the PDF library and the OCR model; takes minutes"]
-fn a_mixed_pdf_is_read_page_by_page_and_found_on_the_right_page() {
+/// The data folder, the models folder and the PDF library, or None to skip. The OCR model is
+/// checked by each test that reads. `SPOTCAST_REQUIRE_PDFIUM=1` makes a missing library a failure.
+fn setup() -> Option<(PathBuf, PathBuf, PathBuf)> {
     let data = std::env::var_os("SPOTCAST_TEST_OCR")
         .map(PathBuf::from)
         .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../eval/data/ocr"));
@@ -357,17 +357,53 @@ fn a_mixed_pdf_is_read_page_by_page_and_found_on_the_right_page() {
         .map(PathBuf::from)
         .unwrap_or_else(|| data.join("models"));
     let store = ModelStore::at(&models);
-    let (Some(library), Some(ocr_files)) = (
-        store.installed_pdfium(),
-        store.installed_ocr(OcrModel::PpOcrV6Small),
-    ) else {
+    let Some(library) = store.installed_pdfium() else {
         assert!(
             std::env::var("SPOTCAST_REQUIRE_PDFIUM").as_deref() != Ok("1"),
-            "the PDF library or the OCR model is missing under {models:?}"
+            "the PDF library is missing under {models:?}"
         );
-        eprintln!("the PDF library or the OCR model is missing under {models:?}; nothing to do");
+        eprintln!("the PDF library is missing under {models:?}; nothing to do");
+        return None;
+    };
+    Some((data, models, library))
+}
+
+/// Writes the mixed PDF into `docs` and returns its path. The scans are decoded here and
+/// dropped before this returns.
+fn write_mixed_pdf(scan_files: &[(PathBuf, String, String)], docs: &Path) -> PathBuf {
+    let mut pages = Vec::new();
+    let mut scan_index = 0;
+    let mut text_index = 0;
+    for number in 1..=PAGES {
+        if SCAN_PAGES.contains(&number) {
+            pages.push(scan_page(&scan_files[scan_index].0, number == ROTATED_PAGE));
+            scan_index += 1;
+        } else {
+            pages.push(Page::Text(TEXT_PAGES[text_index].1));
+            text_index += 1;
+        }
+    }
+    fs::create_dir_all(docs).unwrap();
+    let path = docs.join("mixed.pdf");
+    fs::write(&path, pdf(&pages)).unwrap();
+    path
+}
+
+/// Renders the scan pages and reads them with the OCR reader alone, with no engine in the process.
+/// It prints seconds per page for each step, the child's peak memory, and saves the rotated page.
+#[test]
+#[ignore = "needs the PDF library and the OCR model; run alone"]
+fn direct_render_and_read_timings_of_a_mixed_pdf() {
+    let Some((data, models, library)) = setup() else {
         return;
     };
+    let store = ModelStore::at(&models);
+    let Some(ocr_files) = store.installed_ocr(OcrModel::PpOcrV6Small) else {
+        eprintln!("the OCR model is missing under {models:?}; nothing to do");
+        return;
+    };
+    // As spotcastd does.
+    spotcast_platform::memory::return_freed_memory_to_system();
     let exe = PathBuf::from(env!("CARGO_BIN_EXE_spotcastd"));
     let scan_files = scans(&data);
     assert_eq!(
@@ -375,29 +411,9 @@ fn a_mixed_pdf_is_read_page_by_page_and_found_on_the_right_page() {
         SCAN_PAGES.len(),
         "the manifest has too few scans"
     );
-
-    // The PDF: scans and text pages in page order.
-    let mut pages = Vec::new();
-    let mut scan_index = 0;
-    let mut text_index = 0;
-    for number in 1..=PAGES {
-        if SCAN_PAGES.contains(&number) {
-            let path = &scan_files[scan_index].0;
-            pages.push(scan_page(path, number == ROTATED_PAGE));
-            scan_index += 1;
-        } else {
-            pages.push(Page::Text(TEXT_PAGES[text_index].1));
-            text_index += 1;
-        }
-    }
     let home = Home::new();
-    let docs = home.docs();
-    fs::create_dir_all(&docs).unwrap();
-    let pdf_path = docs.join("mixed.pdf");
-    fs::write(&pdf_path, pdf(&pages)).unwrap();
-    drop(pages);
+    let pdf_path = write_mixed_pdf(&scan_files, &home.docs());
 
-    // Direct timings: the render and the reader, each alone, and the child's memory.
     let mut direct = Vec::new();
     let mut render_s = Vec::new();
     let mut child_mb = 0.0_f64;
@@ -418,21 +434,18 @@ fn a_mixed_pdf_is_read_page_by_page_and_found_on_the_right_page() {
     let mut reader = OcrReader::load(&ocr_files, 4).unwrap();
     let load_s = started.elapsed().as_secs_f64();
     let mut read_s = Vec::new();
+    let mut found = 0;
     for ((page, img), (_, _, word)) in direct.iter().zip(scan_files.iter()) {
         let started = Instant::now();
         let text = reader.read(img).unwrap();
         read_s.push(started.elapsed().as_secs_f64());
+        let hit = text.to_lowercase().contains(word.as_str());
+        found += usize::from(hit);
         println!(
             "direct OCR of page {page}: word {word:?} {}",
-            if text.to_lowercase().contains(word.as_str()) {
-                "found"
-            } else {
-                "NOT found"
-            }
+            if hit { "found" } else { "NOT found" }
         );
     }
-    drop(reader);
-    drop(direct);
     let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
     println!(
         "render {:.2} s per page, reader {:.2} s per page (load {:.2} s); child peak {:.0} MB",
@@ -441,8 +454,41 @@ fn a_mixed_pdf_is_read_page_by_page_and_found_on_the_right_page() {
         load_s,
         child_mb
     );
+    assert_eq!(
+        found,
+        SCAN_PAGES.len(),
+        "some scan pages were not read correctly"
+    );
+}
 
-    // The engine: memory is measured from here, on its own.
+/// The engine reads the mixed PDF: it stops mid-way and restarts, and the pages read before are
+/// not read again. Each scan is found on its page, the text pages are not read by OCR, and
+/// switching off removes the scans' text. The memory peak is printed, and after the reader is
+/// unloaded it must be under 150 MB on glibc.
+#[test]
+#[ignore = "needs the PDF library and the OCR model; run alone, takes minutes"]
+fn engine_reads_a_mixed_pdf_across_a_restart_and_finds_each_page() {
+    let Some((data, models, _library)) = setup() else {
+        return;
+    };
+    let store = ModelStore::at(&models);
+    if store.installed_ocr(OcrModel::PpOcrV6Small).is_none() {
+        eprintln!("the OCR model is missing under {models:?}; nothing to do");
+        return;
+    }
+    // As spotcastd does.
+    spotcast_platform::memory::return_freed_memory_to_system();
+    let scan_files = scans(&data);
+    assert_eq!(
+        scan_files.len(),
+        SCAN_PAGES.len(),
+        "the manifest has too few scans"
+    );
+    let home = Home::new();
+    let docs = home.docs();
+    write_mixed_pdf(&scan_files, &docs);
+
+    // Memory is measured from here, for the engine alone.
     fs::write("/proc/self/clear_refs", "5").ok();
     let rss_before = rss_mb();
     let started = Instant::now();
@@ -577,7 +623,14 @@ fn a_mixed_pdf_is_read_page_by_page_and_found_on_the_right_page() {
     );
     engine.stop();
 
-    // Memory once the reader has been unloaded after its minute without reads.
+    // The reader is unloaded a minute after its last read; memory is measured after that.
     std::thread::sleep(Duration::from_secs(70));
-    println!("engine memory after unloading: {:.0} MB", rss_mb());
+    let rss_unloaded = rss_mb();
+    println!("engine memory after the reader was unloaded: {rss_unloaded:.0} MB");
+    if cfg!(target_env = "gnu") {
+        assert!(
+            rss_unloaded < 150.0,
+            "{rss_unloaded:.0} MB left after unloading"
+        );
+    }
 }

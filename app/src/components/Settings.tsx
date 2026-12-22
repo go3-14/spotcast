@@ -222,12 +222,13 @@ export function Settings({ api, home, live, onClose }: Props) {
     }
   };
 
-  // The reader is needed only while text in pictures is on: photos and contents both on.
+  // The reader is needed while scans are read (contents on), and while pictures are too (photos
+  // on as well). With photos off, the engine counts only scans, so the note follows the count.
   const ocrMissing =
     (live.status?.image_text?.folders ?? 0) > 0 &&
     live.status?.image_text?.model === "missing" &&
-    !!s?.photos &&
-    !!s?.contents;
+    !!s?.contents &&
+    (!!s?.photos || (live.status?.image_text?.waiting ?? 0) > 0);
 
   const chosen = new Set((folders ?? []).map((f) => f.path));
   const notChosen = suggested.filter((c) => !chosen.has(c.path));

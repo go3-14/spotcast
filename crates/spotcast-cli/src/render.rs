@@ -324,7 +324,7 @@ fn image_text_line(image_text: &ImageTextStatus) -> Option<String> {
     } else if image_text.waiting > 0 {
         Some(format!(
             "Text in pictures and scans: {} waiting to be read in the background.",
-            count(image_text.waiting, "picture", "pictures")
+            count(image_text.waiting, "file", "files")
         ))
     } else {
         Some(format!(
@@ -855,7 +855,7 @@ mod tests {
         let lines = status_lines(&status);
         assert!(
             lines.contains(
-                &"Text in pictures and scans: 4 pictures waiting to be read in the background."
+                &"Text in pictures and scans: 4 files waiting to be read in the background."
                     .to_string()
             ),
             "{lines:?}"
