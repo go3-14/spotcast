@@ -1202,4 +1202,163 @@ mod position_tests {
         open_at_in(&file, page(1), &context).unwrap();
         assert_eq!(fs::read_to_string(&probe).unwrap(), "from-launcher");
     }
+
+    /// The `Exec` of a desktop entry decides what runs. Field codes are allowed; any other
+    /// argument would be dropped silently, so the file opens normally instead.
+    #[test]
+    fn an_exec_with_its_own_arguments_opens_normally_once() {
+        let _guard = crate::spawn_guard();
+        let (f, file) = fixture(
+            b"a.pdf",
+            PDF,
+            "org.gnome.Evince.desktop",
+            "evince --some-flag %U",
+        );
+        program(&f.bin, "evince", &f.open_log, 0);
+        program(&f.bin, "xdg-open", &f.open_log, 0);
+        open_at(&f, &file, page(1), None).unwrap();
+        assert_eq!(runs(&f.open_log), 1);
+        assert_eq!(texts(&logged(&f.open_log)), [file.to_str().unwrap()]);
+    }
+
+    #[test]
+    fn an_exec_that_starts_with_a_wrapper_opens_normally_once() {
+        let _guard = crate::spawn_guard();
+        let (f, file) = fixture(
+            b"a.pdf",
+            PDF,
+            "org.gnome.Evince.desktop",
+            "env X=1 evince %U",
+        );
+        program(&f.bin, "evince", &f.open_log, 0);
+        program(&f.bin, "env", &f.open_log, 0);
+        program(&f.bin, "xdg-open", &f.open_log, 0);
+        open_at(&f, &file, page(1), None).unwrap();
+        assert_eq!(runs(&f.open_log), 1);
+        assert_eq!(texts(&logged(&f.open_log)), [file.to_str().unwrap()]);
+    }
+
+    /// An absolute `Exec` path is the program that runs, even when another program of the same
+    /// name is first on PATH.
+    #[test]
+    fn an_absolute_exec_path_is_the_program_started() {
+        let _guard = crate::spawn_guard();
+        let (f, file) = fixture(b"a.pdf", PDF, "org.gnome.Evince.desktop", "evince %U");
+        let other_bin = f.data.join("other-bin");
+        fs::create_dir_all(&other_bin).unwrap();
+        let wrong_log = f.data.join("wrong.log");
+        program(&other_bin, "evince", &wrong_log, 0);
+        program(&f.bin, "evince", &f.open_log, 0);
+        fs::write(
+            f.apps_dir.join("org.gnome.Evince.desktop"),
+            format!(
+                "[Desktop Entry]\nType=Application\nName=Test\nExec={} %U\n",
+                f.bin.join("evince").display()
+            ),
+        )
+        .unwrap();
+        // The PATH the query uses lists the other program first; the entry's own program wins.
+        let apps_env = apps::Env {
+            dirs: vec![f.apps_dir.clone()],
+            ..Default::default()
+        };
+        let path = std::env::join_paths([&other_bin, &f.bin]).unwrap();
+        let context = Context {
+            path_var: Some(path.as_os_str()),
+            runtime_dir: None,
+            env: &[],
+            apps: &apps_env,
+            terminal: None,
+        };
+        open_at_in(&file, page(1), &context).unwrap();
+        assert_eq!(runs(&f.open_log), 1);
+        assert_eq!(runs(&wrong_log), 0);
+    }
+
+    /// The `xdg-mime` queries get the caller's environment changes, as the program does.
+    #[test]
+    fn the_queries_see_the_environment_changes() {
+        let _guard = crate::spawn_guard();
+        let (f, file) = fixture(b"a.pdf", PDF, "org.gnome.Evince.desktop", "evince %U");
+        write_script(
+            &f.bin.join("xdg-mime"),
+            &format!(
+                "echo q >> '{}'\n[ \"${{SPOTCAST_PROBE-}}\" = from-launcher ] || exit 1\ncase \"$2\" in\nfiletype) echo application/pdf ;;\ndefault) echo org.gnome.Evince.desktop ;;\nesac\n",
+                counter(&f.mime_log).display()
+            ),
+        );
+        program(&f.bin, "evince", &f.open_log, 0);
+        program(&f.bin, "xdg-open", &f.open_log, 0);
+        let apps_env = apps::Env {
+            dirs: vec![f.apps_dir.clone()],
+            ..Default::default()
+        };
+        let changes = [(
+            OsString::from("SPOTCAST_PROBE"),
+            Some(OsString::from("from-launcher")),
+        )];
+        let context = Context {
+            path_var: Some(f.bin.as_os_str()),
+            runtime_dir: None,
+            env: &changes,
+            apps: &apps_env,
+            terminal: None,
+        };
+        open_at_in(&file, page(1), &context).unwrap();
+        assert_eq!(
+            runs(&f.open_log),
+            1,
+            "evince ran at the page: the queries saw the change"
+        );
+        assert!(texts(&logged(&f.open_log)).contains(&"--page-index=1".to_string()));
+        // Without the change, the query fails and the file opens normally, once.
+        open_at(&f, &file, page(1), None).unwrap();
+        assert_eq!(runs(&f.open_log), 2);
+        assert_eq!(
+            texts(&logged(&f.open_log)).last().map(String::as_str),
+            file.to_str()
+        );
+    }
+
+    /// A query whose child keeps the output pipe open must not hold the file: the deadline covers
+    /// the read as well.
+    #[test]
+    fn a_child_that_keeps_the_query_pipe_open_cannot_hold_the_file() {
+        let _guard = crate::spawn_guard();
+        let (f, file) = fixture(b"a.pdf", PDF, "org.gnome.Evince.desktop", "evince %U");
+        write_script(
+            &f.bin.join("xdg-mime"),
+            "sleep 5 &\necho application/pdf\nexit 0\n",
+        );
+        program(&f.bin, "evince", &f.open_log, 0);
+        program(&f.bin, "xdg-open", &f.open_log, 0);
+        let started = Instant::now();
+        open_at(&f, &file, page(1), None).unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(4),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(runs(&f.open_log), 1);
+        assert_eq!(texts(&logged(&f.open_log)), [file.to_str().unwrap()]);
+    }
+
+    /// A program that cannot be executed (no valid format) is a failure to start: exactly one
+    /// normal open follows, and the broken program is not counted as opened.
+    #[test]
+    fn a_program_with_no_valid_format_opens_normally_once() {
+        let _guard = crate::spawn_guard();
+        let (f, file) = fixture(b"a.pdf", PDF, "org.gnome.Evince.desktop", "evince %U");
+        write_script(&f.bin.join("evince"), "");
+        fs::write(f.bin.join("evince"), b"\x7fELF broken\n").unwrap();
+        fs::set_permissions(f.bin.join("evince"), fs::Permissions::from_mode(0o755)).unwrap();
+        program(&f.bin, "xdg-open", &f.open_log, 0);
+        open_at(&f, &file, page(1), None).unwrap();
+        assert_eq!(
+            runs(&f.open_log),
+            1,
+            "only the normal opener counted as a run"
+        );
+        assert_eq!(texts(&logged(&f.open_log)), [file.to_str().unwrap()]);
+    }
 }
