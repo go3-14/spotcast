@@ -6,6 +6,7 @@ pub mod ipc;
 pub mod launch;
 pub mod memory;
 pub mod open;
+pub mod open_at;
 pub mod paths;
 pub mod power;
 pub mod private;
