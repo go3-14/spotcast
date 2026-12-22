@@ -42,7 +42,7 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --exclude spotcast-launcher --all-targets --locked -- -D warnings
 
-      - name: Download the PDF library
+      - name: Download the PDF library and the text model
         env:
           SPOTCAST_MODELS_DIR: ${{ runner.temp }}/models
         run: cargo run --locked -p spotcast-cli -- documents setup
@@ -70,7 +70,7 @@ jobs:
       - name: Build
         run: cargo build --workspace --exclude spotcast-launcher --locked
 
-      - name: Download the PDF library
+      - name: Download the PDF library and the text model
         env:
           SPOTCAST_MODELS_DIR: ${{ runner.temp }}/models
         run: cargo run --locked -p spotcast-cli -- documents setup

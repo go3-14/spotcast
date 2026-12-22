@@ -267,7 +267,7 @@ fn pdf_line(pdf: &PdfStatus) -> Option<String> {
         None
     } else {
         Some(format!(
-            "PDFs are waiting, because their reader is not downloaded: {} waiting. Run `spotcast documents setup` (about 4 MB).",
+            "PDFs are waiting, because their reader is not downloaded: {} waiting. Run `spotcast documents setup` (about 28 MB).",
             number(pdf.waiting)
         ))
     }
@@ -718,7 +718,7 @@ mod tests {
         };
         assert_eq!(
             status_lines(&s)[1],
-            "PDFs are waiting, because their reader is not downloaded: 1,204 waiting. Run `spotcast documents setup` (about 4 MB)."
+            "PDFs are waiting, because their reader is not downloaded: 1,204 waiting. Run `spotcast documents setup` (about 28 MB)."
         );
         // Not counted as work left: the status still says up to date.
         assert_eq!(status_lines(&s)[0], "Up to date: 98,112 files in 2 folders");
