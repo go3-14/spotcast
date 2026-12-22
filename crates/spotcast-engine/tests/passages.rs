@@ -18,9 +18,9 @@ use spotcast_core::watch::system_backend;
 use spotcast_engine::passage_embed::{PassageModel, PassageModelSource};
 use spotcast_engine::pdf::Child;
 use spotcast_engine::photos::{ImageModel, ImageModelSource};
-use spotcast_engine::query_model::{QueryModel, SiglipTextSource};
+use spotcast_engine::query_model::{QueryModel, SiglipTextSource, TextModel, TextModelSource};
 use spotcast_engine::{Config, Engine, ShutdownHandle, Sources};
-use spotcast_proto::Body;
+use spotcast_proto::{Body, Reason};
 
 /// Words are tokens.
 struct Words;
@@ -98,6 +98,35 @@ impl PassageModelSource for FakePassages {
     }
 }
 
+/// A query model that points where the fake passage vectors point. It can fail to load.
+struct FakeQuery {
+    fails: bool,
+    loads: Arc<AtomicUsize>,
+}
+
+struct FakeQueryModel;
+
+impl TextModel for FakeQueryModel {
+    fn embed(&mut self, _text: &str) -> Result<Vec<f32>, String> {
+        Ok(vec![0.0, 1.0, 0.0])
+    }
+}
+
+impl TextModelSource for FakeQuery {
+    fn installed(&self) -> bool {
+        true
+    }
+
+    fn load(&self) -> Result<Box<dyn TextModel>, String> {
+        self.loads.fetch_add(1, Ordering::SeqCst);
+        if self.fails {
+            Err("no query model in this test".to_string())
+        } else {
+            Ok(Box::new(FakeQueryModel))
+        }
+    }
+}
+
 /// No photo model, so that only text and passages are involved.
 struct NoPhotos;
 
@@ -112,6 +141,14 @@ impl ImageModelSource for NoPhotos {
 }
 
 fn start(home: &Home, passages: Arc<FakePassages>) -> Engine {
+    let query = FakeQuery {
+        fails: false,
+        loads: Arc::default(),
+    };
+    start_with_query(home, passages, query)
+}
+
+fn start_with_query(home: &Home, passages: Arc<FakePassages>, query: FakeQuery) -> Engine {
     let text = Arc::new(SiglipTextSource::new(Some(home.models())));
     let query_model = Arc::new(QueryModel::new(text, Duration::from_secs(600)));
     Engine::start_with(
@@ -131,10 +168,7 @@ fn start(home: &Home, passages: Arc<FakePassages>) -> Engine {
             text: Box::new(|db| Arc::new(TextHandler::new(db))),
             pdf_child: Child::current(),
             passage_models: passages,
-            meaning_model: Arc::new(QueryModel::new(
-                Arc::new(SiglipTextSource::new(Some(home.models()))),
-                Duration::from_secs(600),
-            )),
+            meaning_model: Arc::new(QueryModel::new(Arc::new(query), Duration::from_secs(600))),
         },
     )
     .unwrap()
@@ -207,5 +241,64 @@ fn without_the_model_passages_wait_and_check_models_starts_them() {
         count(&home, "SELECT count(*) FROM embedded_files WHERE done = 1") == 1
     });
     assert_eq!(client.status().meaning.waiting, 0);
+    engine.stop();
+}
+
+/// Indexes one file and waits for its vectors.
+fn embedded_notes(home: &Home, client: &mut Client) {
+    let docs = home.docs();
+    fs::write(docs.join("notes.txt"), "feed the levain every single day").unwrap();
+    client.add_folder(&docs);
+    wait_until("the passages to be embedded", WAIT, || {
+        count(home, "SELECT count(*) FROM embedded_files WHERE done = 1") == 1
+    });
+}
+
+fn fake_passages() -> Arc<FakePassages> {
+    Arc::new(FakePassages {
+        installed: Arc::new(AtomicBool::new(true)),
+        embeds: Arc::new(AtomicUsize::new(0)),
+    })
+}
+
+#[test]
+fn a_search_over_the_protocol_finds_by_meaning_after_warm_up() {
+    let home = Home::new();
+    let loads = Arc::new(AtomicUsize::new(0));
+    let query = FakeQuery {
+        fails: false,
+        loads: loads.clone(),
+    };
+    let engine = start_with_query(&home, fake_passages(), query);
+    let mut client = Client::connect(&home.socket());
+    embedded_notes(&home, &mut client);
+
+    client.ok(Body::WarmUp);
+    wait_until("warm_up to load the query model", WAIT, || {
+        loads.load(Ordering::SeqCst) == 1
+    });
+    let items = client.search("sourdough starter");
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].reason, Reason::Meaning);
+    assert_eq!(items[0].line, Some(1));
+    assert_eq!(loads.load(Ordering::SeqCst), 1);
+    engine.stop();
+}
+
+#[test]
+fn a_query_model_that_cannot_load_is_one_problem_in_status() {
+    let home = Home::new();
+    let query = FakeQuery {
+        fails: true,
+        loads: Arc::default(),
+    };
+    let engine = start_with_query(&home, fake_passages(), query);
+    let mut client = Client::connect(&home.socket());
+    embedded_notes(&home, &mut client);
+
+    assert_eq!(client.search("levain").len(), 1);
+    let problems = client.status().problems;
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].contains("Search by meaning"));
     engine.stop();
 }
