@@ -136,7 +136,7 @@ pub(crate) fn min_area_rect(points: &[Point]) -> Option<Rotated> {
             best = Some((area, rect));
         }
     }
-    best.map(|(_, rect)| rect).or(Some(Rotated {
+    best.map(|(_, rect)| normalise(rect)).or(Some(Rotated {
         cx: hull[0].x,
         cy: hull[0].y,
         ux: 1.0,
@@ -144,6 +144,26 @@ pub(crate) fn min_area_rect(points: &[Point]) -> Option<Rotated> {
         w: 0.0,
         h: 0.0,
     }))
+}
+
+/// Picks the rectangle's axis so that its width runs to the right (x > 0, and more along x
+/// than along y), with the height going down. The hull edge that gave the rectangle can be
+/// any of the four directions, so without this a line could be upside down, or standing text
+/// could be taken for a wide line. Corner 0 is then the top left.
+pub(crate) fn normalise(r: Rotated) -> Rotated {
+    let (vx, vy) = (-r.uy, r.ux);
+    let candidates = [
+        (r.ux, r.uy, r.w, r.h),
+        (-r.ux, -r.uy, r.w, r.h),
+        (vx, vy, r.h, r.w),
+        (-vx, -vy, r.h, r.w),
+    ];
+    for (ux, uy, w, h) in candidates {
+        if ux > 0.0 && ux.abs() >= uy.abs() {
+            return Rotated { ux, uy, w, h, ..r };
+        }
+    }
+    r
 }
 
 /// Distance between two points.
@@ -226,6 +246,48 @@ mod tests {
         // The width runs along the strip, so the axis is 30 degrees (or 120 degrees).
         let angle = r.uy.atan2(r.ux).to_degrees().rem_euclid(180.0);
         assert!((angle - 30.0).abs() < 1.0, "angle {angle}");
+    }
+
+    /// Pixels of a capsule (a line with round ends) of the given length and half width,
+    /// centred on (50, 50) and turned by `degrees`, rounded to whole pixels.
+    fn capsule(degrees: f32, length: f32, half_width: f32) -> Vec<Point> {
+        let (ux, uy) = (degrees.to_radians().cos(), degrees.to_radians().sin());
+        let mut out = Vec::new();
+        for y in 0..100 {
+            for x in 0..100 {
+                let (dx, dy) = (x as f32 - 50.0, y as f32 - 50.0);
+                let along = (dx * ux + dy * uy).clamp(-length / 2.0, length / 2.0);
+                let (px, py) = (dx - along * ux, dy - along * uy);
+                if px * px + py * py <= half_width * half_width {
+                    out.push(p(x as f32, y as f32));
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn corners_are_top_left_first_at_any_angle() {
+        for degrees in [
+            -40.0f32, -10.0, -1.0, 0.0, 1.0, 10.0, 40.0, 45.0, -45.0, 90.0, 170.0,
+        ] {
+            let pts = capsule(degrees, 40.0, 2.0);
+            let r = min_area_rect(&pts).unwrap();
+            let q = r.corners();
+            let (w, h) = (dist(q[0], q[1]), dist(q[0], q[3]));
+            // The width axis may be the short side (a standing strip has h > w), so only
+            // the two lengths are compared, not the axes.
+            assert!(w.max(h) > 30.0 && w.min(h) < 8.0, "{degrees}: w {w} h {h}");
+            assert!(
+                q[1].x > q[0].x - 1e-3,
+                "{degrees}: top edge runs left {q:?}"
+            );
+            assert!(q[3].y > q[0].y - 1e-3, "{degrees}: left edge runs up {q:?}");
+            // The far corner is opposite the first.
+            assert!(
+                close(q[2].x, q[1].x + q[3].x - q[0].x) && close(q[2].y, q[1].y + q[3].y - q[0].y)
+            );
+        }
     }
 
     #[test]

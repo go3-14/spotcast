@@ -70,8 +70,10 @@ pub(crate) fn boxes_from_map(
 ) -> Vec<Quad> {
     let sx = img_w as f32 / mw as f32;
     let sy = img_h as f32 / mh as f32;
-    let max_x = (img_w.max(1) - 1) as f32;
-    let max_y = (img_h.max(1) - 1) as f32;
+    // Corners are pixel-edge coordinates: pixel i covers [i, i + 1), so a component's index
+    // centres are shifted by half a pixel, and corners may reach the full width and height.
+    let max_x = img_w as f32;
+    let max_y = img_h as f32;
 
     let mut visited = vec![false; mw * mh];
     let mut stack: Vec<usize> = Vec::new();
@@ -120,8 +122,8 @@ pub(crate) fn boxes_from_map(
         rect.h += 1.0;
         let grown = rect.unclip(params.unclip_ratio).corners();
         let quad: Quad = grown.map(|p| Point {
-            x: (p.x * sx).clamp(0.0, max_x),
-            y: (p.y * sy).clamp(0.0, max_y),
+            x: ((p.x + 0.5) * sx).clamp(0.0, max_x),
+            y: ((p.y + 0.5) * sy).clamp(0.0, max_y),
         });
         let side = dist(quad[0], quad[1]).min(dist(quad[0], quad[3]));
         if side < MIN_BOX_SIDE {
