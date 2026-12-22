@@ -26,7 +26,7 @@ use spotcast_platform::private::{private_dir, private_file};
 use spotcast_proto::{Reply, ReplyBody, encode_line, error_code};
 
 use crate::apps::{AppSource, Catalog, system_apps};
-use crate::image_text::{ImageTextHandler, NoReader, TextReaderSource};
+use crate::image_text::{ImageTextHandler, OcrSource, TextReaderSource};
 use crate::passage_embed::{EmbedHandler, PassageModelSource};
 use crate::passage_index::PassageIndex;
 use crate::passage_model::{MiniLmQuerySource, MiniLmSource};
@@ -173,7 +173,7 @@ impl Engine {
                 Arc::new(MiniLmQuerySource::new(config.models_dir.clone())),
                 QUERY_MODEL_UNLOAD_AFTER,
             )),
-            text_reader: Arc::new(NoReader),
+            text_reader: Arc::new(OcrSource::new(config.models_dir.clone())),
         };
         Self::start_with(config, shutdown, backend, sources)
     }

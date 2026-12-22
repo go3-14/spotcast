@@ -13,7 +13,11 @@ use spotcast_core::photos::MIN_SIDE;
 use spotcast_core::queue::{ClaimedJob, JobError, JobHandler, SaveFn};
 use spotcast_core::text::document_sections;
 use spotcast_core::{Database, JobKind};
-use spotcast_models::{Error as ModelError, RgbImage, decode_photo_bytes, read_photo};
+use spotcast_models::{
+    Error as ModelError, ModelStore, OcrModel, OcrReader, RgbImage, decode_photo_bytes, read_photo,
+};
+
+use crate::photos::model_threads;
 
 /// The reader is freed this long after the last picture, as the photo model is.
 pub const UNLOAD_AFTER: Duration = Duration::from_secs(60);
@@ -35,20 +39,56 @@ pub trait TextReaderSource: Send + Sync {
     fn load(&self) -> Result<Box<dyn TextReader>, String>;
 }
 
-/// The reader used until a real one is installed. Its jobs wait, blocked.
-pub struct NoReader;
+/// The OCR model that reads text in pictures. Its files are installed by `spotcast ocr setup`.
+const OCR_MODEL: OcrModel = OcrModel::PpOcrV6Small;
 
-impl TextReaderSource for NoReader {
+/// Where the OCR reader comes from: the model store, in the default location unless the
+/// config names another folder. Never downloads anything.
+pub struct OcrSource {
+    store: Option<ModelStore>,
+}
+
+impl OcrSource {
+    /// `models_dir` is the folder to look in. None means the default location.
+    pub fn new(models_dir: Option<std::path::PathBuf>) -> Self {
+        let store = match models_dir {
+            Some(dir) => Some(ModelStore::at(dir)),
+            None => ModelStore::default_location().ok(),
+        };
+        Self { store }
+    }
+}
+
+impl TextReaderSource for OcrSource {
     fn key(&self) -> &str {
-        "none"
+        "ppocrv6-small/v1"
     }
 
     fn installed(&self) -> bool {
-        false
+        self.store
+            .as_ref()
+            .is_some_and(|s| s.installed_ocr(OCR_MODEL).is_some())
     }
 
     fn load(&self) -> Result<Box<dyn TextReader>, String> {
-        Err("the text reader is not installed".to_string())
+        let files = self
+            .store
+            .as_ref()
+            .and_then(|s| s.installed_ocr(OCR_MODEL))
+            .ok_or("the text reader is not installed")?;
+        let reader =
+            OcrReader::load(&files, model_threads()).map_err(|_| LOAD_FAILED.to_string())?;
+        Ok(Box::new(Ocr { reader }))
+    }
+}
+
+struct Ocr {
+    reader: OcrReader,
+}
+
+impl TextReader for Ocr {
+    fn read(&mut self, img: &RgbImage) -> Result<String, String> {
+        self.reader.read(img).map_err(|_| READ_FAILED.to_string())
     }
 }
 
