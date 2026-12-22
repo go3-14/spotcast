@@ -8,8 +8,8 @@ use spotcast_core::scan::{ScanOptions, ScanOutcome};
 use spotcast_core::usage::{self, Kind};
 use spotcast_core::{ChangeSink, Database, Error, FileChange};
 use spotcast_proto::{
-    Body, FailureInfo, FolderInfo, MAX_FAILURES_LIMIT, MAX_SEARCH_LIMIT, PROTOCOL, PdfStatus,
-    PhotoStatus, ReplyBody, StatusInfo, error_code,
+    Body, FailureInfo, FolderInfo, MAX_FAILURES_LIMIT, MAX_SEARCH_LIMIT, MeaningStatus, PROTOCOL,
+    PdfStatus, PhotoStatus, ReplyBody, StatusInfo, error_code,
 };
 
 use crate::photos::MODEL_KEY;
@@ -377,6 +377,20 @@ fn status(shared: &Shared) -> Reply {
         }
         .to_string(),
     };
+    let meaning = MeaningStatus {
+        // Meaning work switched off with the contents is not work that is left.
+        waiting: if crate::shared::lock(&shared.settings).contents {
+            queue.waiting_meaning
+        } else {
+            0
+        },
+        model: if shared.passage_models.installed() {
+            "ready"
+        } else {
+            "missing"
+        }
+        .to_string(),
+    };
     if queue.failed > 0 {
         problems.push(failed_problem(queue.failed));
     }
@@ -400,6 +414,7 @@ fn status(shared: &Shared) -> Reply {
         unwatched: watch.unwatched,
         photos,
         pdf,
+        meaning,
         problems,
         progress: progress::progress(shared)?,
     }))

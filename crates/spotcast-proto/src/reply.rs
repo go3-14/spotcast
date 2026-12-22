@@ -216,6 +216,9 @@ pub struct StatusInfo {
     /// PDF text jobs waiting, and whether the library that reads PDFs is installed.
     #[serde(default)]
     pub pdf: PdfStatus,
+    /// Passages waiting for their vectors, for meaning search, and whether its model is installed.
+    #[serde(default)]
+    pub meaning: MeaningStatus,
     /// Plain sentences about things the user may want to fix.
     pub problems: Vec<String>,
     /// How far text and photo work has got. Older engines do not send it.
@@ -272,6 +275,13 @@ pub struct PdfStatus {
     /// PDF jobs queued, including ones waiting for the library.
     pub waiting: u64,
     pub library: String,
+}
+
+/// Meaning search: documents waiting for passage vectors. `model` is "ready" or "missing".
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct MeaningStatus {
+    pub waiting: u64,
+    pub model: String,
 }
 
 #[cfg(test)]
@@ -410,6 +420,10 @@ mod tests {
                     waiting: 3,
                     library: "missing".into(),
                 },
+                meaning: MeaningStatus {
+                    waiting: 2,
+                    model: "missing".into(),
+                },
                 problems: vec!["The folder /mnt/usb cannot be read right now.".into()],
                 progress: ProgressInfo {
                     text: KindProgress {
@@ -420,7 +434,7 @@ mod tests {
                     photos: KindProgress::default(),
                 },
             }),
-            r#"{"id":4,"type":"status","version":"0.1.0","files":98112,"folders":2,"waiting":1204,"retrying":1,"running":0,"failed":3,"paused":false,"on_battery":false,"scanning":false,"watched":40,"unwatched":0,"photos":{"indexed":120,"waiting":492,"model":"ready"},"pdf":{"waiting":3,"library":"missing"},"problems":["The folder /mnt/usb cannot be read right now."],"progress":{"text":{"done":900,"left":1205,"seconds_left":240},"photos":{"done":0,"left":0}}}"#,
+            r#"{"id":4,"type":"status","version":"0.1.0","files":98112,"folders":2,"waiting":1204,"retrying":1,"running":0,"failed":3,"paused":false,"on_battery":false,"scanning":false,"watched":40,"unwatched":0,"photos":{"indexed":120,"waiting":492,"model":"ready"},"pdf":{"waiting":3,"library":"missing"},"meaning":{"waiting":2,"model":"missing"},"problems":["The folder /mnt/usb cannot be read right now."],"progress":{"text":{"done":900,"left":1205,"seconds_left":240},"photos":{"done":0,"left":0}}}"#,
         );
         check(
             6,
