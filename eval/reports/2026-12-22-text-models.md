@@ -40,7 +40,7 @@ in MiB) after a timing run that loads the model and embeds passages.
 - Timing: 4 threads, 64 SciFact passages, median of 3 runs per batch size. Query latency over the first 200
   SciFact queries.
 - Load: each timing run started when the 1-minute load average was under 3 (the 5- and 15-minute averages were
-  3.3 to 4.1 during the runs, because other agents were compiling). The timings are therefore noisy. Quality
+  3.3 to 4.1 during the runs, because other builds were running). The timings are therefore noisy. Quality
   numbers are not affected by load.
 
 ## Quality
@@ -96,7 +96,7 @@ So int8 vectors depend on batch composition. The effect is small but not zero, w
 
 The rule is applied as written and it is not clearly wrong. The cost is that MiniLM is English only: on the Hindi and
 Chinese sets it scores 0.05 and 0.25, against 0.95 and 0.94 for e5. Spotcast's product choice depends on whether other
-languages matter. The main session decides.
+languages matter. Spotcast accepts this for now: documents in other languages are still found by their words.
 
 ## In the engine
 
@@ -125,8 +125,8 @@ The peak is the high-water mark of the test process, not of the `spotcastd` daem
 - The e5 tokenizer was not checked against an independent tokenizer, because none is installed and installing one was
   not allowed. Its scores are high in all five languages (chance is about 0.004), which argues against a broken
   tokenizer, but this is not proof.
-- The `unigram` feature of the tokenizers crate was approved by the coordinator. It adds the crate `dary_heap`. If e5 is
-  not chosen, the feature can be removed again.
+- The `unigram` feature of the tokenizers crate is on only so that this benchmark can run e5. It adds the crate
+  `dary_heap`, and can be removed if e5 is dropped from the comparison.
 
 ## How to reproduce
 
