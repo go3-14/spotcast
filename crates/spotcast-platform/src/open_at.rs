@@ -109,35 +109,27 @@ mod unix {
 
     /// The apps we start directly, each with the option it has for a page or a line.
     ///
-    /// Sources, as read for this table:
-    /// - Evince: `shell/main.c` (saved as `evince.c`): `--page-index` is `ev_link_dest_new_page
-    ///   (MAX (0, ev_page_index - 1))`, so the number counts from 1.
-    /// - Papers: GNOME/papers `shell/src/application.rs` (saved as `papers_app.rs`):
-    ///   `new_page(max(0, page_index - 1))`, so it counts from 1.
-    /// - Atril (`mate-desktop/atril shell/main.c`, saved as `atril.c`) and Xreader
-    ///   (`linuxmint/xreader shell/main.c`, saved as `xreader.c`): the same
-    ///   `ev_link_dest_new_page (MAX (0, ev_page_index - 1))`, so they count from 1.
-    /// - Okular (`okular(1)`, `KDE/okular shell/main.cpp`): `--page N`, "Open a page with a given
-    ///   number in the document". The saved sources do not show the counting, so it is NOT
-    ///   proven to start from 1.
-    /// - Zathura: zathura(1): "-P/--page ... Pages are numbered starting with 1".
-    /// - VS Code: `code --help` (`-g --goto <file:line[:character]>`) and the VS Code command-line
-    ///   documentation.
-    /// - VSCodium: a build of VS Code with the same command line, so the same `--goto`. This is by
-    ///   descent, not read from its own source.
-    /// - Zed: `zed-industries/zed crates/cli/src/main.rs` (saved as `zed.rs`): the trailing
-    ///   argument is parsed as a path with `:line`.
-    /// - Sublime Text: sublimetext.com command-line docs: "Filenames may be given a :line or
+    /// Sources:
+    /// - Evince (GNOME/evince `shell/main.c`), Atril (mate-desktop/atril `shell/main.c`) and
+    ///   Xreader (linuxmint/xreader `shell/main.c`): `--page-index` goes through
+    ///   `ev_link_dest_new_page (MAX (0, ev_page_index - 1))`, so it is the physical page and
+    ///   counts from 1. Not `--page-label`, which is the printed page number.
+    /// - Papers (GNOME/papers `shell/src/application.rs`): the same, `page_index - 1`.
+    /// - Okular (okular(1)): `--page`, "Open a page with a given number in the document". That
+    ///   it counts from 1 is assumed, not read in its source.
+    /// - Zathura (zathura(1)): "Pages are numbered starting with 1".
+    /// - VS Code (its command-line documentation and `code --help`): `--goto file:line`.
+    /// - VSCodium: a build of VS Code, so the same `--goto`. Not read in its own source.
+    /// - Zed (zed-industries/zed `crates/cli/src/main.rs`): `path:line`.
+    /// - Sublime Text (its command-line documentation): "Filenames may be given a :line or
     ///   :line:column suffix".
-    /// - Helix: `helix` `args.rs` (saved as `helix.rs`): `--` ends the options, and the remaining
-    ///   arguments are files, read with `path:row` (row counted from 1).
-    /// - Micro: micro(1): `micro +LINE FILE`.
-    /// - Neovim and Vim: `:help +` and `--` in `starting.txt` (vimhelp.org): `+{num}` starts on
-    ///   line num, and after `--` every argument is a file name.
+    /// - Helix (helix-editor/helix `helix-term/src/args.rs`): `path:line`, and `--` ends the
+    ///   options.
+    /// - Micro (micro(1)): `+LINE`.
+    /// - Neovim and Vim (`starting.txt`): `+{num}`, and `--` before the file names.
     ///
-    /// Not listed: GNOME Text Editor. Its `gte.c` reads `FILE +LINE`, but the saved source does not
-    /// show whether the line counts from 1. Kate, gedit, Emacs, Sioyek and the browsers are not
-    /// verified.
+    /// Apps whose option could not be checked are left out: GNOME Text Editor, Kate, gedit,
+    /// Emacs, Sioyek and the browsers.
     const EDITORS: &[Editor] = &[
         Editor {
             desktop_ids: &["org.gnome.Evince.desktop", "evince.desktop"],
