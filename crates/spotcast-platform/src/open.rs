@@ -10,6 +10,8 @@ use std::ffi::OsString;
 use std::fmt;
 use std::path::Path;
 
+pub use crate::open_at::Location;
+
 /// Why a file could not be opened. Each message is a sentence for the user.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpenError {
@@ -62,6 +64,35 @@ pub fn open_with_env(path: &Path, env: &[(OsString, Option<OsString>)]) -> Resul
     #[cfg(not(unix))]
     {
         let _ = (path, env);
+        Err(OpenError::Unsupported)
+    }
+}
+
+/// Opens a file at a page (a PDF) or a line (text, Markdown and code), in its default app
+/// when that app is one we know how to position. Every other case opens the file exactly as
+/// `open_with_env` does, and the file is never opened twice. Numbers outside the valid range
+/// are dropped first. Only Linux and the BSDs position the file; other systems just open it.
+pub fn open_at_with_env(
+    path: &Path,
+    location: Location,
+    env: &[(OsString, Option<OsString>)],
+) -> Result<(), OpenError> {
+    let location = location.checked();
+    #[cfg(unix)]
+    {
+        let path_var = std::env::var_os("PATH");
+        let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR");
+        unix::open_at_with(
+            path,
+            location,
+            path_var.as_deref(),
+            runtime_dir.as_deref(),
+            env,
+        )
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (path, location, env);
         Err(OpenError::Unsupported)
     }
 }
@@ -139,8 +170,9 @@ mod unix {
     use std::process::{Child, ExitStatus};
     use std::time::{Duration, Instant};
 
-    use super::{OpenError, check, file_uri};
-    use crate::launch;
+    use super::{Location, OpenError, check, file_uri};
+    use crate::open_at;
+    use crate::{apps, launch};
 
     /// The `FileManager1` call. Its timeout is in seconds.
     const GDBUS_TIMEOUT: &str = "3";
@@ -175,6 +207,71 @@ mod unix {
         // has no parent is the root, which is opened itself.
         let target = path.parent().unwrap_or(path);
         open_with(target, path_var, runtime_dir, env)
+    }
+
+    /// `open_at` for the real system: the desktop entries and `TERMINAL` are the user's own.
+    /// Systems other than Linux and the BSDs open the file as before.
+    pub(super) fn open_at_with(
+        path: &Path,
+        location: Location,
+        path_var: Option<&OsStr>,
+        runtime_dir: Option<&OsStr>,
+        env: &[(OsString, Option<OsString>)],
+    ) -> Result<(), OpenError> {
+        if !desktop_system() || location.is_none() {
+            return open_with(path, path_var, runtime_dir, env);
+        }
+        let apps = apps::Env::system();
+        let terminal = std::env::var("TERMINAL").ok();
+        let context = open_at::Context {
+            path_var,
+            runtime_dir,
+            env,
+            apps: &apps,
+            terminal: terminal.as_deref(),
+        };
+        open_at_in(path, location, &context)
+    }
+
+    /// The position flow. The file is checked first, as `open` does. If a program that opens
+    /// it at the position is started, it counts as opened when it is still running or exits
+    /// with 0 within the wait. Any other outcome opens the file normally, once.
+    pub(super) fn open_at_in(
+        path: &Path,
+        location: Location,
+        context: &open_at::Context,
+    ) -> Result<(), OpenError> {
+        check(path, true)?;
+        if !location.is_none()
+            && let Some(mut child) = open_at::start_app(path, location, context)
+        {
+            match wait_briefly(&mut child, OPEN_WAIT) {
+                None => {
+                    launch::reap(child);
+                    return Ok(());
+                }
+                Some(status) if status.success() => return Ok(()),
+                // It failed, so it did not open the file. The normal open below does.
+                Some(_) => {}
+            }
+        }
+        open_item(
+            path.as_os_str(),
+            context.path_var,
+            context.runtime_dir,
+            context.env,
+        )
+    }
+
+    /// Whether this system is one where the desktop entries and `xdg-mime` are the norm.
+    fn desktop_system() -> bool {
+        cfg!(any(
+            target_os = "linux",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd",
+            target_os = "dragonfly"
+        ))
     }
 
     /// Starts `xdg-open` on one item. Exit 0 within 1.5 seconds is success, another exit
@@ -644,5 +741,624 @@ mod env_tests {
         fs::remove_file(&log).ok();
         unix::open_with(&file, Some(&path_var), None, &removed).unwrap();
         assert_eq!(fs::read_to_string(&log).unwrap(), "unset");
+    }
+}
+
+/// Opening at a page or line. Fake programs sit in a temporary PATH, and fake desktop entries
+/// in a temporary folder, so no real app runs. Each fallback test checks that the file is
+/// opened exactly once, by the normal opener.
+#[cfg(all(test, unix))]
+mod position_tests {
+    use std::ffi::{OsStr, OsString};
+    use std::fs;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+    use std::time::{Duration, Instant};
+
+    use super::Location;
+    use super::unix::open_at_in;
+    use crate::apps;
+    use crate::open_at::Context;
+
+    struct Fixture {
+        _dir: tempfile::TempDir,
+        bin: PathBuf,
+        apps_dir: PathBuf,
+        data: PathBuf,
+        /// Invocations of the fake `xdg-open`, the normal opener.
+        open_log: PathBuf,
+        /// Invocations of the fake `xdg-mime`.
+        mime_log: PathBuf,
+    }
+
+    fn write_script(path: &Path, body: &str) {
+        fs::write(path, format!("#!/bin/sh\n{body}")).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// The file that counts the runs of a fake whose arguments go to `log`: one line per run.
+    fn counter(log: &Path) -> PathBuf {
+        PathBuf::from(format!("{}.runs", log.display()))
+    }
+
+    /// A fake program that counts its run, logs its arguments NUL-separated, and exits with
+    /// `status`.
+    fn program(bin: &Path, name: &str, log: &Path, status: u8) {
+        write_script(
+            &bin.join(name),
+            &format!(
+                "echo r >> '{}'\nfor a in \"$@\"; do printf '%s\\0' \"$a\" >> '{}'; done\nexit {status}\n",
+                counter(log).display(),
+                log.display()
+            ),
+        );
+    }
+
+    /// The arguments a fake logged, one entry each. Empty if it never ran.
+    fn logged(log: &Path) -> Vec<Vec<u8>> {
+        let bytes = fs::read(log).unwrap_or_default();
+        let mut parts: Vec<Vec<u8>> = bytes.split(|b| *b == 0).map(<[u8]>::to_vec).collect();
+        parts.pop();
+        parts
+    }
+
+    /// How many times a fake ran.
+    fn runs(log: &Path) -> usize {
+        fs::read(counter(log))
+            .map(|b| b.iter().filter(|c| **c == b'\n').count())
+            .unwrap_or(0)
+    }
+
+    /// A fixture for a file of type `mime` whose default app is `desktop_id`, with the desktop
+    /// entry's `Exec` line `exec`. `xdg_mime_body` is the body of the fake `xdg-mime`.
+    fn fixture(name: &[u8], mime: &str, desktop_id: &str, exec: &str) -> (Fixture, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("bin");
+        let apps_dir = dir.path().join("apps");
+        let data = dir.path().join("data");
+        for folder in [&bin, &apps_dir, &data] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        let open_log = dir.path().join("open.log");
+        let mime_log = dir.path().join("mime.log");
+        write_script(
+            &bin.join("xdg-mime"),
+            &format!(
+                "echo q >> '{}'\ncase \"$2\" in\nfiletype) echo '{mime}' ;;\ndefault) echo '{desktop_id}' ;;\nesac\n",
+                counter(&mime_log).display()
+            ),
+        );
+        program(&bin, "xdg-open", &open_log, 0);
+        fs::write(
+            apps_dir.join(desktop_id),
+            format!("[Desktop Entry]\nType=Application\nName=Test\nExec={exec}\n"),
+        )
+        .unwrap();
+        let file = data.join(OsStr::from_bytes(name));
+        fs::write(&file, b"x").unwrap();
+        let fixture = Fixture {
+            _dir: dir,
+            bin,
+            apps_dir,
+            data,
+            open_log,
+            mime_log,
+        };
+        (fixture, file)
+    }
+
+    /// Opens `file` at `location` with the fixture's folders. `terminal` is `TERMINAL`.
+    fn open_at(
+        f: &Fixture,
+        file: &Path,
+        location: Location,
+        terminal: Option<&str>,
+    ) -> Result<(), super::OpenError> {
+        let apps_env = apps::Env {
+            dirs: vec![f.apps_dir.clone()],
+            ..Default::default()
+        };
+        let context = Context {
+            path_var: Some(f.bin.as_os_str()),
+            runtime_dir: None,
+            env: &[],
+            apps: &apps_env,
+            terminal,
+        };
+        open_at_in(file, location, &context)
+    }
+
+    fn page(n: u32) -> Location {
+        Location {
+            page: Some(n),
+            line: None,
+        }
+    }
+
+    fn line(n: u32) -> Location {
+        Location {
+            page: None,
+            line: Some(n),
+        }
+    }
+
+    fn texts(list: &[Vec<u8>]) -> Vec<String> {
+        list.iter()
+            .map(|a| String::from_utf8_lossy(a).into_owned())
+            .collect()
+    }
+
+    const PDF: &str = "application/pdf";
+    const PPTX: &str = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+
+    #[test]
+    fn evince_is_started_with_its_page_index() {
+        let _guard = crate::spawn_guard();
+        let (f, file) = fixture(b"paper.pdf", PDF, "org.gnome.Evince.desktop", "evince %U");
+        program(&f.bin, "evince", &f.open_log, 0);
+        open_at(&f, &file, page(3), None).unwrap();
+        assert_eq!(
+            texts(&logged(&f.open_log)),
+            ["--page-index=3", "--", file.to_str().unwrap()]
+        );
+    }
+
+    #[test]
+    fn zathura_is_started_with_its_page_flag() {
+        let _guard = crate::spawn_guard();
+        let (f, file) = fixture(b"paper.pdf", PDF, "org.pwmt.zathura.desktop", "zathura %U");
+        program(&f.bin, "zathura", &f.open_log, 0);
+        open_at(&f, &file, page(7), None).unwrap();
+        assert_eq!(
+            texts(&logged(&f.open_log)),
+            ["-P", "7", file.to_str().unwrap()]
+        );
+    }
+
+    #[test]
+    fn vs_code_is_started_with_goto_and_the_line() {
+        let _guard = crate::spawn_guard();
+        let name = b"it's \"a\" 100%#x y\xffz.rs";
+        let (f, file) = fixture(
+            name,
+            "text/x-rustsrc",
+            "com.microsoft.VSCode.desktop",
+            "code %F",
+        );
+        program(&f.bin, "code", &f.open_log, 0);
+        open_at(&f, &file, line(42), None).unwrap();
+        let mut target = file.as_os_str().as_bytes().to_vec();
+        target.extend_from_slice(b":42");
+        assert_eq!(logged(&f.open_log), vec![b"--goto".to_vec(), target]);
+    }
+
+    #[test]
+    fn a_name_with_a_colon_is_not_given_to_code() {
+        let _guard = crate::spawn_guard();
+        let (f, file) = fixture(b"a:12", "text/plain", "code.desktop", "code %F");
+        program(&f.bin, "code", &f.open_log, 0);
+        program(&f.bin, "xdg-open", &f.open_log, 0);
+        open_at(&f, &file, line(3), None).unwrap();
+        assert_eq!(runs(&f.open_log), 1, "only the normal opener ran");
+        assert_eq!(texts(&logged(&f.open_log)), [file.to_str().unwrap()]);
+    }
+
+    #[test]
+    fn neovim_runs_in_the_terminal_with_plus_line() {
+        let _guard = crate::spawn_guard();
+        let (f, file) = fixture(b"notes.md", "text/markdown", "nvim.desktop", "nvim %F");
+        let term_log = f.open_log.with_file_name("term.log");
+        program(&f.bin, "nvim", &f.open_log, 0);
+        program(&f.bin, "xterm", &term_log, 0);
+        open_at(&f, &file, line(7), None).unwrap();
+        assert_eq!(
+            texts(&logged(&term_log)),
+            ["-e", "nvim", "+7", "--", file.to_str().unwrap()]
+        );
+        assert_eq!(
+            runs(&f.open_log),
+            0,
+            "nvim is not started outside the terminal"
+        );
+    }
+
+    #[test]
+    fn vim_runs_in_the_terminal_with_plus_line() {
+        let _guard = crate::spawn_guard();
+        let (f, file) = fixture(b"main.c", "text/x-csrc", "vim.desktop", "vim %F");
+        let term_log = f.open_log.with_file_name("term.log");
+        program(&f.bin, "vim", &f.open_log, 0);
+        program(&f.bin, "xterm", &term_log, 0);
+        open_at(&f, &file, line(2), Some("xterm")).unwrap();
+        assert_eq!(
+            texts(&logged(&term_log)),
+            ["-e", "vim", "+2", "--", file.to_str().unwrap()]
+        );
+    }
+
+    #[test]
+    fn a_pptx_ignores_the_page_and_opens_normally() {
+        let _guard = crate::spawn_guard();
+        let (f, file) = fixture(b"deck.pptx", PPTX, "org.gnome.Evince.desktop", "evince %U");
+        program(&f.bin, "evince", &f.open_log, 0);
+        program(&f.bin, "xdg-open", &f.open_log, 0);
+        open_at(&f, &file, page(4), None).unwrap();
+        assert_eq!(runs(&f.open_log), 1);
+        assert_eq!(texts(&logged(&f.open_log)), [file.to_str().unwrap()]);
+    }
+
+    #[test]
+    fn a_page_is_ignored_for_text_and_a_line_for_a_pdf() {
+        let _guard = crate::spawn_guard();
+        let (f, file) = fixture(b"a.txt", "text/plain", "nvim.desktop", "nvim %F");
+        program(&f.bin, "xdg-open", &f.open_log, 0);
+        open_at(&f, &file, page(2), None).unwrap();
+        assert_eq!(texts(&logged(&f.open_log)), [file.to_str().unwrap()]);
+        let (g, pdf) = fixture(b"a.pdf", PDF, "evince.desktop", "evince %U");
+        program(&g.bin, "xdg-open", &g.open_log, 0);
+        open_at(&g, &pdf, line(2), None).unwrap();
+        assert_eq!(runs(&g.open_log), 1);
+    }
+
+    /// The fallbacks: each one opens the file with the normal opener, once, and starts no
+    /// editor.
+    #[test]
+    fn an_unknown_app_opens_the_file_normally_once() {
+        let _guard = crate::spawn_guard();
+        let (f, file) = fixture(b"a.pdf", PDF, "other.desktop", "other %U");
+        program(&f.bin, "xdg-open", &f.open_log, 0);
+        open_at(&f, &file, page(1), None).unwrap();
+        assert_eq!(runs(&f.open_log), 1);
+    }
+
+    #[test]
+    fn a_missing_program_opens_the_file_normally_once() {
+        let _guard = crate::spawn_guard();
+        let (f, file) = fixture(b"a.pdf", PDF, "org.gnome.Evince.desktop", "evince %U");
+        program(&f.bin, "xdg-open", &f.open_log, 0);
+        open_at(&f, &file, page(1), None).unwrap();
+        assert_eq!(runs(&f.open_log), 1);
+    }
+
+    #[test]
+    fn a_desktop_entry_that_runs_something_else_opens_normally_once() {
+        let _guard = crate::spawn_guard();
+        let (f, file) = fixture(
+            b"a.pdf",
+            PDF,
+            "org.gnome.Evince.desktop",
+            "flatpak run org.gnome.Evince %U",
+        );
+        program(&f.bin, "evince", &f.open_log, 0);
+        program(&f.bin, "flatpak", &f.open_log, 0);
+        program(&f.bin, "xdg-open", &f.open_log, 0);
+        open_at(&f, &file, page(1), None).unwrap();
+        assert_eq!(runs(&f.open_log), 1);
+        assert_eq!(texts(&logged(&f.open_log)), [file.to_str().unwrap()]);
+    }
+
+    #[test]
+    fn no_terminal_for_a_terminal_editor_opens_normally_once() {
+        let _guard = crate::spawn_guard();
+        let (f, file) = fixture(b"a.md", "text/markdown", "nvim.desktop", "nvim %F");
+        program(&f.bin, "nvim", &f.open_log, 0);
+        program(&f.bin, "xdg-open", &f.open_log, 0);
+        open_at(&f, &file, line(1), None).unwrap();
+        assert_eq!(runs(&f.open_log), 1);
+        assert_eq!(texts(&logged(&f.open_log)), [file.to_str().unwrap()]);
+    }
+
+    #[test]
+    fn an_editor_that_exits_with_an_error_opens_normally_once() {
+        let _guard = crate::spawn_guard();
+        let (f, file) = fixture(b"a.pdf", PDF, "org.gnome.Evince.desktop", "evince %U");
+        program(&f.bin, "evince", &f.open_log, 3);
+        program(&f.bin, "xdg-open", &f.open_log, 0);
+        open_at(&f, &file, page(1), None).unwrap();
+        // One run of evince (it failed) and one of the normal opener. Never two of evince.
+        let lines = texts(&logged(&f.open_log));
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|a| a.starts_with("--page-index"))
+                .count(),
+            1
+        );
+        assert_eq!(lines.last().map(String::as_str), file.to_str());
+        assert_eq!(runs(&f.open_log), 2);
+    }
+
+    #[test]
+    fn an_editor_that_exits_with_0_counts_as_opened_and_is_not_repeated() {
+        let _guard = crate::spawn_guard();
+        let (f, file) = fixture(b"a.pdf", PDF, "org.gnome.Evince.desktop", "evince %U");
+        program(&f.bin, "evince", &f.open_log, 0);
+        program(&f.bin, "xdg-open", &f.open_log, 0);
+        open_at(&f, &file, page(1), None).unwrap();
+        assert_eq!(runs(&f.open_log), 1, "only evince ran");
+        assert_eq!(
+            texts(&logged(&f.open_log)),
+            ["--page-index=1", "--", file.to_str().unwrap()]
+        );
+    }
+
+    #[test]
+    fn an_editor_still_running_counts_as_opened_and_is_not_repeated() {
+        let _guard = crate::spawn_guard();
+        let (f, file) = fixture(b"a.pdf", PDF, "org.gnome.Evince.desktop", "evince %U");
+        let pid_file = f.data.join("pid");
+        write_script(
+            &f.bin.join("evince"),
+            &format!("echo $$ > '{}'\nexec sleep 30\n", pid_file.display()),
+        );
+        program(&f.bin, "xdg-open", &f.open_log, 0);
+        let started = Instant::now();
+        open_at(&f, &file, page(1), None).unwrap();
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(runs(&f.open_log), 0, "the normal opener must not run");
+        let pid = {
+            let until = Instant::now();
+            loop {
+                if let Ok(text) = fs::read_to_string(&pid_file) {
+                    break text.trim().to_string();
+                }
+                assert!(
+                    until.elapsed() < Duration::from_secs(20),
+                    "evince never started"
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        std::process::Command::new("kill")
+            .arg(&pid)
+            .status()
+            .unwrap();
+    }
+
+    #[test]
+    fn a_slow_xdg_mime_is_killed_and_the_file_opens_normally_once() {
+        let _guard = crate::spawn_guard();
+        let (f, file) = fixture(b"a.pdf", PDF, "org.gnome.Evince.desktop", "evince %U");
+        write_script(&f.bin.join("xdg-mime"), "exec sleep 30\n");
+        program(&f.bin, "evince", &f.open_log, 0);
+        program(&f.bin, "xdg-open", &f.open_log, 0);
+        let started = Instant::now();
+        open_at(&f, &file, page(1), None).unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(4),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(runs(&f.open_log), 1);
+        assert_eq!(runs(&f.mime_log), 0, "the fake xdg-mime never ran");
+    }
+
+    #[test]
+    fn a_hanging_default_query_is_killed_and_the_file_opens_normally_once() {
+        let _guard = crate::spawn_guard();
+        let (f, file) = fixture(b"a.pdf", PDF, "org.gnome.Evince.desktop", "evince %U");
+        write_script(
+            &f.bin.join("xdg-mime"),
+            "case \"$2\" in\nfiletype) echo application/pdf ;;\ndefault) exec sleep 30 ;;\nesac\n",
+        );
+        program(&f.bin, "evince", &f.open_log, 0);
+        program(&f.bin, "xdg-open", &f.open_log, 0);
+        let started = Instant::now();
+        open_at(&f, &file, page(1), None).unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(4),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(runs(&f.open_log), 1);
+    }
+
+    #[test]
+    fn zero_or_a_huge_position_opens_normally_without_asking_anything() {
+        let _guard = crate::spawn_guard();
+        let (f, file) = fixture(b"a.pdf", PDF, "org.gnome.Evince.desktop", "evince %U");
+        program(&f.bin, "evince", &f.open_log, 0);
+        program(&f.bin, "xdg-open", &f.open_log, 0);
+        for bad in [0, crate::open_at::MAX_POSITION + 1] {
+            let checked = Location {
+                page: Some(bad),
+                line: None,
+            }
+            .checked();
+            open_at(&f, &file, checked, None).unwrap();
+        }
+        assert_eq!(runs(&f.open_log), 2);
+        assert_eq!(runs(&f.mime_log), 0, "no position, so no query");
+    }
+
+    #[test]
+    fn the_environment_changes_reach_the_editor() {
+        let _guard = crate::spawn_guard();
+        let (f, file) = fixture(b"a.pdf", PDF, "org.gnome.Evince.desktop", "evince %U");
+        let probe = f.data.join("probe");
+        write_script(
+            &f.bin.join("evince"),
+            &format!(
+                "printf '%s' \"${{SPOTCAST_PROBE-unset}}\" > '{}'\n",
+                probe.display()
+            ),
+        );
+        let apps_env = apps::Env {
+            dirs: vec![f.apps_dir.clone()],
+            ..Default::default()
+        };
+        let changes = [(
+            OsString::from("SPOTCAST_PROBE"),
+            Some(OsString::from("from-launcher")),
+        )];
+        let context = Context {
+            path_var: Some(f.bin.as_os_str()),
+            runtime_dir: None,
+            env: &changes,
+            apps: &apps_env,
+            terminal: None,
+        };
+        open_at_in(&file, page(1), &context).unwrap();
+        assert_eq!(fs::read_to_string(&probe).unwrap(), "from-launcher");
+    }
+
+    /// The `Exec` of a desktop entry decides what runs. Field codes are allowed; any other
+    /// argument would be dropped silently, so the file opens normally instead.
+    #[test]
+    fn an_exec_with_its_own_arguments_opens_normally_once() {
+        let _guard = crate::spawn_guard();
+        let (f, file) = fixture(
+            b"a.pdf",
+            PDF,
+            "org.gnome.Evince.desktop",
+            "evince --some-flag %U",
+        );
+        program(&f.bin, "evince", &f.open_log, 0);
+        program(&f.bin, "xdg-open", &f.open_log, 0);
+        open_at(&f, &file, page(1), None).unwrap();
+        assert_eq!(runs(&f.open_log), 1);
+        assert_eq!(texts(&logged(&f.open_log)), [file.to_str().unwrap()]);
+    }
+
+    #[test]
+    fn an_exec_that_starts_with_a_wrapper_opens_normally_once() {
+        let _guard = crate::spawn_guard();
+        let (f, file) = fixture(
+            b"a.pdf",
+            PDF,
+            "org.gnome.Evince.desktop",
+            "env X=1 evince %U",
+        );
+        program(&f.bin, "evince", &f.open_log, 0);
+        program(&f.bin, "env", &f.open_log, 0);
+        program(&f.bin, "xdg-open", &f.open_log, 0);
+        open_at(&f, &file, page(1), None).unwrap();
+        assert_eq!(runs(&f.open_log), 1);
+        assert_eq!(texts(&logged(&f.open_log)), [file.to_str().unwrap()]);
+    }
+
+    /// An absolute `Exec` path is the program that runs, even when another program of the same
+    /// name is first on PATH.
+    #[test]
+    fn an_absolute_exec_path_is_the_program_started() {
+        let _guard = crate::spawn_guard();
+        let (f, file) = fixture(b"a.pdf", PDF, "org.gnome.Evince.desktop", "evince %U");
+        let other_bin = f.data.join("other-bin");
+        fs::create_dir_all(&other_bin).unwrap();
+        let wrong_log = f.data.join("wrong.log");
+        program(&other_bin, "evince", &wrong_log, 0);
+        program(&f.bin, "evince", &f.open_log, 0);
+        fs::write(
+            f.apps_dir.join("org.gnome.Evince.desktop"),
+            format!(
+                "[Desktop Entry]\nType=Application\nName=Test\nExec={} %U\n",
+                f.bin.join("evince").display()
+            ),
+        )
+        .unwrap();
+        // The PATH the query uses lists the other program first; the entry's own program wins.
+        let apps_env = apps::Env {
+            dirs: vec![f.apps_dir.clone()],
+            ..Default::default()
+        };
+        let path = std::env::join_paths([&other_bin, &f.bin]).unwrap();
+        let context = Context {
+            path_var: Some(path.as_os_str()),
+            runtime_dir: None,
+            env: &[],
+            apps: &apps_env,
+            terminal: None,
+        };
+        open_at_in(&file, page(1), &context).unwrap();
+        assert_eq!(runs(&f.open_log), 1);
+        assert_eq!(runs(&wrong_log), 0);
+    }
+
+    /// The `xdg-mime` queries get the caller's environment changes, as the program does.
+    #[test]
+    fn the_queries_see_the_environment_changes() {
+        let _guard = crate::spawn_guard();
+        let (f, file) = fixture(b"a.pdf", PDF, "org.gnome.Evince.desktop", "evince %U");
+        write_script(
+            &f.bin.join("xdg-mime"),
+            &format!(
+                "echo q >> '{}'\n[ \"${{SPOTCAST_PROBE-}}\" = from-launcher ] || exit 1\ncase \"$2\" in\nfiletype) echo application/pdf ;;\ndefault) echo org.gnome.Evince.desktop ;;\nesac\n",
+                counter(&f.mime_log).display()
+            ),
+        );
+        program(&f.bin, "evince", &f.open_log, 0);
+        program(&f.bin, "xdg-open", &f.open_log, 0);
+        let apps_env = apps::Env {
+            dirs: vec![f.apps_dir.clone()],
+            ..Default::default()
+        };
+        let changes = [(
+            OsString::from("SPOTCAST_PROBE"),
+            Some(OsString::from("from-launcher")),
+        )];
+        let context = Context {
+            path_var: Some(f.bin.as_os_str()),
+            runtime_dir: None,
+            env: &changes,
+            apps: &apps_env,
+            terminal: None,
+        };
+        open_at_in(&file, page(1), &context).unwrap();
+        assert_eq!(
+            runs(&f.open_log),
+            1,
+            "evince ran at the page: the queries saw the change"
+        );
+        assert!(texts(&logged(&f.open_log)).contains(&"--page-index=1".to_string()));
+        // Without the change, the query fails and the file opens normally, once.
+        open_at(&f, &file, page(1), None).unwrap();
+        assert_eq!(runs(&f.open_log), 2);
+        assert_eq!(
+            texts(&logged(&f.open_log)).last().map(String::as_str),
+            file.to_str()
+        );
+    }
+
+    /// A query whose child keeps the output pipe open must not hold the file: the deadline covers
+    /// the read as well.
+    #[test]
+    fn a_child_that_keeps_the_query_pipe_open_cannot_hold_the_file() {
+        let _guard = crate::spawn_guard();
+        let (f, file) = fixture(b"a.pdf", PDF, "org.gnome.Evince.desktop", "evince %U");
+        write_script(
+            &f.bin.join("xdg-mime"),
+            "sleep 5 &\necho application/pdf\nexit 0\n",
+        );
+        program(&f.bin, "evince", &f.open_log, 0);
+        program(&f.bin, "xdg-open", &f.open_log, 0);
+        let started = Instant::now();
+        open_at(&f, &file, page(1), None).unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(4),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(runs(&f.open_log), 1);
+        assert_eq!(texts(&logged(&f.open_log)), [file.to_str().unwrap()]);
+    }
+
+    /// A program that cannot be executed (no valid format) is a failure to start: exactly one
+    /// normal open follows, and the broken program is not counted as opened.
+    #[test]
+    fn a_program_with_no_valid_format_opens_normally_once() {
+        let _guard = crate::spawn_guard();
+        let (f, file) = fixture(b"a.pdf", PDF, "org.gnome.Evince.desktop", "evince %U");
+        write_script(&f.bin.join("evince"), "");
+        fs::write(f.bin.join("evince"), b"\x7fELF broken\n").unwrap();
+        fs::set_permissions(f.bin.join("evince"), fs::Permissions::from_mode(0o755)).unwrap();
+        program(&f.bin, "xdg-open", &f.open_log, 0);
+        open_at(&f, &file, page(1), None).unwrap();
+        assert_eq!(
+            runs(&f.open_log),
+            1,
+            "only the normal opener counted as a run"
+        );
+        assert_eq!(texts(&logged(&f.open_log)), [file.to_str().unwrap()]);
     }
 }
