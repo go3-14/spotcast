@@ -103,7 +103,7 @@ fn parse_item(rest: &str) -> Result<String> {
     if rest
         .chars()
         .next()
-        .is_some_and(|first| "[]{},&*!|>%@`#?:-".contains(first) || first.is_whitespace())
+        .is_some_and(|first| "[]{},&*!|>%@`#?:-".contains(first) || first == ' ' || first == '\t')
     {
         return Err(bad(
             "character list",
@@ -114,7 +114,8 @@ fn parse_item(rest: &str) -> Result<String> {
         Some(at) => &rest[..at],
         None => rest,
     };
-    finish(value.trim_end().to_string())
+    // Only ASCII spaces and tabs are YAML whitespace: an ideographic space is a character.
+    finish(value.trim_end_matches([' ', '\t']).to_string())
 }
 
 /// Rejects empty items, which a list of characters should never have.
@@ -232,6 +233,8 @@ mod tests {
     fn unicode_and_multi_codepoint_items_stay_whole() {
         let items = dict("  - ¢\n  - '🛄'\n  - ￥\n").unwrap();
         assert_eq!(items, vec!["¢", "🛄", "￥"]);
+        // An unquoted ideographic space is a plain item in the real files and must survive.
+        assert_eq!(dict("  - \u{3000}\n").unwrap(), vec!["\u{3000}"]);
     }
 
     #[test]
