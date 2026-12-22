@@ -229,10 +229,14 @@ pub(super) fn counts(conn: &Connection, not_ready: &[JobKind]) -> Result<QueueSt
             }
             continue;
         }
-        if matches!(kind, Some(JobKind::ImageText | JobKind::ScannedPdf)) && state == "queued" {
-            // Text in pictures and in scanned pages has its own count, so a missing reader
-            // is not work left.
+        if kind == Some(JobKind::ImageText) && state == "queued" {
+            // Text in pictures has its own count, so a missing reader is not work left.
             status.waiting_image_text += count;
+            continue;
+        }
+        if kind == Some(JobKind::ScannedPdf) && state == "queued" {
+            // Scanned pages have their own count too, for the same reason.
+            status.waiting_scanned_pdf += count;
             continue;
         }
         let blocked = kind.is_some_and(|k| not_ready.contains(&k));

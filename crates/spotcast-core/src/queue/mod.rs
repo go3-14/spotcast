@@ -118,6 +118,9 @@ pub struct QueueStatus {
     /// Queued jobs that read text from pictures, blocked ones included. Like meaning, they
     /// are not in the counts above.
     pub waiting_image_text: u64,
+    /// Queued jobs that read scanned PDF pages by OCR, blocked ones included. They are not in
+    /// the counts above, and they depend on the contents setting, not on photos.
+    pub waiting_scanned_pdf: u64,
     pub paused: bool,
     pub on_battery: bool,
 }

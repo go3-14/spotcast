@@ -13,6 +13,7 @@ use crate::files::{ChangeSink, FileChange, FileEntry, FileKind};
 use crate::image_text;
 use crate::jobs::{self, JobKind};
 use crate::photos;
+use crate::scanned;
 
 /// One step of the write. The steps run in phase order, and each phase runs in batches.
 enum Op<'a> {
@@ -346,6 +347,11 @@ fn settle_moved(tx: &Transaction<'_>, id: i64, found: &Found, before: Processing
     if after.photo && lacks_picture_text_state(tx, id)? {
         queue_picture_text(tx, id)?;
     }
+    // A moved PDF keeps its data, but its scanned pages may never have been read, such as
+    // when it was moved into a folder that has the switch on.
+    if after.text == Some(TextFormat::Pdf) {
+        scanned::requeue_unread(tx, id)?;
+    }
     Ok(())
 }
 
@@ -451,4 +457,59 @@ fn clear_photo(tx: &Transaction<'_>, id: i64) -> Result<()> {
 
 fn sql_size(size: u64) -> i64 {
     i64::try_from(size).unwrap_or(i64::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::test_support::temp_db;
+    use crate::documents;
+
+    /// A PDF moved into a folder with reading on, with two scanned pages never read and no job.
+    #[test]
+    fn a_pdf_moved_into_a_folder_with_reading_on_queues_its_unread_pages() {
+        let (_dir, db) = temp_db();
+        let id = db
+            .write(|tx| {
+                tx.execute(
+                    "INSERT INTO folders (path, added_at, read_images) VALUES ('/f', 0, 1)",
+                    [],
+                )?;
+                let folder = tx.last_insert_rowid();
+                tx.execute(
+                    "INSERT INTO files (folder_id, path, name, kind, size, mtime_ns, content_hash) \
+                     VALUES (?1, '/f/scan.pdf', 'scan.pdf', 'pdf', 9, 1, x'01')",
+                    [folder],
+                )?;
+                let id = tx.last_insert_rowid();
+                documents::store_scanned_pages(tx, id, &[1, 2])?;
+                Ok(id)
+            })
+            .unwrap();
+        let found = Found {
+            path: "/f/scan.pdf".to_string(),
+            parent: Some("/f".to_string()),
+            name: "scan.pdf".to_string(),
+            kind: FileKind::Pdf,
+            size: 9,
+            mtime_ns: 1,
+            depth: 1,
+        };
+        let before = Processing {
+            text: Some(TextFormat::Pdf),
+            photo: false,
+        };
+        db.write(|tx| settle_moved(tx, id, &found, before)).unwrap();
+        db.write(|tx| settle_moved(tx, id, &found, before)).unwrap();
+        let queued: i64 = db
+            .reader()
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM jobs WHERE file_id = ?1 AND kind = 'scanned_pdf'",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(queued, 1, "queued once, not again by the second move");
+    }
 }

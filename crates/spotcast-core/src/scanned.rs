@@ -89,12 +89,25 @@ pub fn queue_after_read(tx: &Transaction<'_>, file_id: i64) -> Result<()> {
         "DELETE FROM jobs WHERE file_id = ?1 AND kind = ?2",
         (file_id, JobKind::ScannedPdf.as_str()),
     )?;
-    let has_pages: bool = tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM scanned_pages WHERE file_id = ?1)",
+    requeue_unread(tx, file_id)
+}
+
+/// Queues a PDF's scanned pages that were never read, when its folder has the switch on and
+/// no scanned page job exists in any state. Used when a PDF is read, when it is moved, and when
+/// its contents are unchanged, so that a job which stopped for a change in the time does not
+/// leave its pages unread. Pages already read are never read again.
+pub fn requeue_unread(tx: &Transaction<'_>, file_id: i64) -> Result<()> {
+    let unread: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM scanned_pages WHERE file_id = ?1 AND engine IS NULL)",
         [file_id],
         |row| row.get(0),
     )?;
-    if has_pages && image_text::wanted_for_file(tx, file_id)? {
+    let has_job: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM jobs WHERE file_id = ?1 AND kind = ?2)",
+        (file_id, JobKind::ScannedPdf.as_str()),
+        |row| row.get(0),
+    )?;
+    if unread && !has_job && image_text::wanted_for_file(tx, file_id)? {
         jobs::enqueue(tx, file_id, JobKind::ScannedPdf, JOB_PRIORITY)?;
     }
     Ok(())
@@ -140,7 +153,7 @@ fn retry_failed_for_new_engine(tx: &Transaction<'_>, key: &str) -> Result<()> {
 /// the caller's transaction. The pages are listed again when the switch goes back on. The
 /// PDF's own text stays, and is embedded again if there is any.
 pub fn clear_file(tx: &Transaction<'_>, file_id: i64) -> Result<()> {
-    tx.execute(
+    let removed = tx.execute(
         "DELETE FROM sections WHERE file_id = ?1 AND ocr = 1",
         [file_id],
     )?;
@@ -152,14 +165,17 @@ pub fn clear_file(tx: &Transaction<'_>, file_id: i64) -> Result<()> {
         "DELETE FROM jobs WHERE file_id = ?1 AND kind = ?2",
         (file_id, JobKind::ScannedPdf.as_str()),
     )?;
-    embed::forget(tx, file_id)?;
-    let has_text: bool = tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM sections WHERE file_id = ?1)",
-        [file_id],
-        |row| row.get(0),
-    )?;
-    if has_text {
-        jobs::enqueue(tx, file_id, JobKind::Embed, embed::JOB_PRIORITY)?;
+    // Only a file that had OCR text changes what it is embedded from. Others are left alone.
+    if removed > 0 {
+        embed::forget(tx, file_id)?;
+        let has_text: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sections WHERE file_id = ?1)",
+            [file_id],
+            |row| row.get(0),
+        )?;
+        if has_text {
+            jobs::enqueue(tx, file_id, JobKind::Embed, embed::JOB_PRIORITY)?;
+        }
     }
     Ok(())
 }
@@ -377,6 +393,65 @@ mod tests {
         assert_eq!(
             db.write(|tx| enqueue_missing(tx, "other/v2", None))
                 .unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn switching_off_a_pdf_with_nothing_read_does_not_embed_it_again() {
+        let (_dir, db) = temp_db();
+        setup(&db);
+        db.write(|tx| clear_folder(tx, 1)).unwrap();
+        assert_eq!(
+            count(&db, "SELECT count(*) FROM jobs WHERE kind = 'embed'"),
+            0
+        );
+        assert_eq!(
+            count(
+                &db,
+                "SELECT count(*) FROM scanned_pages WHERE engine IS NULL"
+            ),
+            2
+        );
+    }
+
+    #[test]
+    fn requeue_unread_queues_only_unread_pages_once_and_only_with_the_switch_on() {
+        let (_dir, db) = temp_db();
+        let id = setup(&db);
+        // The job was removed, as when the scanner saw a touched file; nothing has been read.
+        db.write(|tx| {
+            tx.execute("DELETE FROM jobs WHERE kind = 'scanned_pdf'", [])?;
+            Ok(())
+        })
+        .unwrap();
+        db.write(|tx| requeue_unread(tx, id)).unwrap();
+        db.write(|tx| requeue_unread(tx, id)).unwrap();
+        assert_eq!(
+            count(&db, "SELECT count(*) FROM jobs WHERE kind = 'scanned_pdf'"),
+            1
+        );
+        // A page read already is not what makes the job; a job in any state stops a second one.
+        db.write(|tx| {
+            tx.execute("DELETE FROM jobs WHERE kind = 'scanned_pdf'", [])?;
+            tx.execute("UPDATE scanned_pages SET engine = ?1", [KEY])?;
+            Ok(())
+        })
+        .unwrap();
+        db.write(|tx| requeue_unread(tx, id)).unwrap();
+        assert_eq!(
+            count(&db, "SELECT count(*) FROM jobs WHERE kind = 'scanned_pdf'"),
+            0
+        );
+        db.write(|tx| {
+            tx.execute("UPDATE scanned_pages SET engine = NULL WHERE page = 2", [])?;
+            tx.execute("UPDATE folders SET read_images = 0", [])?;
+            Ok(())
+        })
+        .unwrap();
+        db.write(|tx| requeue_unread(tx, id)).unwrap();
+        assert_eq!(
+            count(&db, "SELECT count(*) FROM jobs WHERE kind = 'scanned_pdf'"),
             0
         );
     }

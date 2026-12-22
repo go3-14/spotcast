@@ -1,5 +1,6 @@
 -- Scanned pages of a PDF are read with OCR, one page per job. `engine` is the key of the
--- reader that read the page; NULL means not read yet. Old rows are not read again.
+-- reader that read the page; NULL means not read yet. Rows that exist before this migration
+-- are NULL too, so they are read once the folder has the switch on.
 ALTER TABLE scanned_pages ADD COLUMN engine TEXT;
 
 -- Text read from a scanned page by OCR. Such a section has ocr = 1, so it can be removed
