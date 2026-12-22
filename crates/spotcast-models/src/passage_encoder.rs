@@ -265,10 +265,15 @@ impl PassageEncoder {
         let mut ids = vec![i64::from(pad_id); batch * seq];
         let mut mask = vec![0i64; batch * seq];
         for (b, e) in encodings.iter().enumerate() {
-            let real = e.attention_mask().ok_or_else(|| Error::Tokenizer {
-                path: self.path.clone(),
-                message: "the tokenizer gave no attention mask".to_string(),
-            })?;
+            // The tokenizer reports no mask when nothing was padded, so every token is real.
+            let real_owned;
+            let real: &[u8] = match e.attention_mask() {
+                Some(m) => m,
+                None => {
+                    real_owned = vec![1u8; e.ids().len()];
+                    &real_owned
+                }
+            };
             if real.len() != e.ids().len() {
                 return Err(Error::Tokenizer {
                     path: self.path.clone(),
