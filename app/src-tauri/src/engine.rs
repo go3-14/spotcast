@@ -614,6 +614,7 @@ mod tests {
             heading: None,
             reason: Reason::Name,
             score: None,
+            also: Vec::new(),
         }
     }
 

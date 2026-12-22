@@ -4,9 +4,9 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
-use spotcast_core::FileEntry;
 use spotcast_core::keywords::KeywordHit;
 use spotcast_core::names::{NameHit, NameTier};
+use spotcast_core::{FileEntry, FileKind};
 use spotcast_proto::{Part, Reason, ResultItem};
 
 const NANOS_PER_SECOND: i64 = 1_000_000_000;
@@ -24,6 +24,14 @@ pub struct MeaningHit {
     pub heading: Option<String>,
 }
 
+/// A picture that looks like the query. The list of them is best first, so the place of a
+/// picture in it is its visual rank: 1 is the best photo. Taken before anything is removed.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Visual {
+    pub id: i64,
+    pub score: f32,
+}
+
 /// One file in the merged list, with what found it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Merged {
@@ -32,38 +40,71 @@ pub struct Merged {
     /// Only for a file that nothing else found: it is what such a row shows.
     pub meaning: Option<MeaningHit>,
     pub reason: Reason,
+    /// For a picture that also looks like the query: how well. None otherwise.
+    pub visual: Option<f32>,
+    /// For a picture that also looks like the query: every other way it was found, the
+    /// look last. Empty otherwise.
+    pub also: Vec<Reason>,
 }
 
 /// A file that is not a good name match, with its place in each list that found it.
 struct Fused {
+    id: i64,
+    kind: FileKind,
     merged: Merged,
     keyword_rank: Option<usize>,
     name_rank: Option<usize>,
     meaning_rank: Option<usize>,
+    visual_rank: Option<usize>,
 }
 
 impl Fused {
-    fn new(reason: Reason) -> Self {
+    fn new(id: i64, kind: FileKind, reason: Reason) -> Self {
         Self {
+            id,
+            kind,
             merged: Merged {
                 name: None,
                 keyword: None,
                 meaning: None,
                 reason,
+                visual: None,
+                also: Vec::new(),
             },
             keyword_rank: None,
             name_rank: None,
             meaning_rank: None,
+            visual_rank: None,
         }
     }
 
     /// Reciprocal rank fusion: the sum of 1 / (60 + rank) over the lists.
     fn score(&self) -> f64 {
-        [self.keyword_rank, self.name_rank, self.meaning_rank]
-            .into_iter()
-            .flatten()
-            .map(|rank| 1.0 / (RRF_K + rank as f64))
-            .sum()
+        [
+            self.keyword_rank,
+            self.name_rank,
+            self.meaning_rank,
+            self.visual_rank,
+        ]
+        .into_iter()
+        .flatten()
+        .map(|rank| 1.0 / (RRF_K + rank as f64))
+        .sum()
+    }
+
+    /// The ways this file was found besides the look: its name, its contents, its meaning.
+    fn ways(&self) -> Vec<Reason> {
+        let mut out = Vec::new();
+        if let Some(name) = &self.merged.name {
+            out.push(name_reason(name.tier));
+        }
+        if self.keyword_rank.is_some() {
+            out.push(Reason::Contents);
+        }
+        if self.meaning_rank.is_some() {
+            out.push(Reason::Meaning);
+        }
+        out
     }
 
     fn path(&self) -> &str {
@@ -106,6 +147,28 @@ pub fn merge(
     meaning: Vec<MeaningHit>,
     limit: usize,
 ) -> Vec<Merged> {
+    merge_with_visual(names, keywords, meaning, &[], limit)
+}
+
+/// `merge`, with the pictures that look like the query as a fourth list. A picture that
+/// the text lists found too gets its visual score and `also`, and its visual rank adds to
+/// its fused score, so a picture found both ways ranks above the same picture found one
+/// way. A picture that only looks like the query is not added: the caller shows it as a
+/// photo. Good name matches keep their places; they only get the look. Only pictures (kind
+/// image) take part. With an empty visual list, the result is exactly that of `merge`.
+pub fn merge_with_visual(
+    names: Vec<NameHit>,
+    keywords: Vec<KeywordHit>,
+    meaning: Vec<MeaningHit>,
+    visual: &[Visual],
+    limit: usize,
+) -> Vec<Merged> {
+    // Id to (visual rank from 1, score).
+    let looks: HashMap<i64, (usize, f32)> = visual
+        .iter()
+        .enumerate()
+        .map(|(i, v)| (v.id, (i + 1, v.score)))
+        .collect();
     let mut keyword_slots: HashMap<i64, usize> = keywords
         .iter()
         .enumerate()
@@ -123,11 +186,22 @@ pub fn merge(
             .remove(&hit.id)
             .and_then(|slot| keywords[slot].take());
         placed.insert(hit.id);
+        let reason = name_reason(hit.tier);
+        let mut found = Vec::new();
+        if keyword.is_some() {
+            found.push(Reason::Contents);
+        }
+        let (visual, also) = match blend(&looks, hit.id, hit.kind, reason, &found) {
+            Some((score, also)) => (Some(score), also),
+            None => (None, Vec::new()),
+        };
         out.push(Merged {
-            reason: name_reason(hit.tier),
+            reason,
             name: Some(hit),
             keyword,
             meaning: None,
+            visual,
+            also,
         });
     }
 
@@ -137,14 +211,14 @@ pub fn merge(
         keyword_count = i + 1;
         let entry = rest
             .entry(hit.file.id)
-            .or_insert_with(|| Fused::new(Reason::Contents));
+            .or_insert_with(|| Fused::new(hit.file.id, hit.file.kind, Reason::Contents));
         entry.keyword_rank = Some(i + 1);
         entry.merged.keyword = Some(hit);
     }
     for (i, hit) in weak.into_iter().enumerate() {
         let entry = rest
             .entry(hit.id)
-            .or_insert_with(|| Fused::new(name_reason(hit.tier)));
+            .or_insert_with(|| Fused::new(hit.id, hit.kind, name_reason(hit.tier)));
         entry.name_rank = Some(keyword_count + i + 1);
         entry.merged.name = Some(hit);
     }
@@ -152,16 +226,52 @@ pub fn merge(
     for (i, hit) in meaning.enumerate() {
         let entry = rest
             .entry(hit.file.id)
-            .or_insert_with(|| Fused::new(Reason::Meaning));
+            .or_insert_with(|| Fused::new(hit.file.id, hit.file.kind, Reason::Meaning));
         entry.meaning_rank = Some(i + 1);
         if entry.merged.reason == Reason::Meaning {
             entry.merged.meaning = Some(hit);
         }
     }
     let mut rest: Vec<Fused> = rest.into_values().collect();
+    for entry in &mut rest {
+        let Some(&(rank, score)) = looks.get(&entry.id) else {
+            continue;
+        };
+        if entry.kind != FileKind::Image {
+            continue;
+        }
+        entry.visual_rank = Some(rank);
+        entry.merged.visual = Some(score);
+        entry.merged.also = also_list(entry.merged.reason, &entry.ways());
+    }
     rest.sort_by(Fused::order);
     out.extend(rest.into_iter().map(|f| f.merged));
     out.truncate(limit);
+    out
+}
+
+/// The visual score of a picture that looks like the query, and its other reasons, if it is
+/// a picture (kind image) and in the visual list. `found` are the text ways it was found by.
+fn blend(
+    looks: &HashMap<i64, (usize, f32)>,
+    id: i64,
+    kind: FileKind,
+    reason: Reason,
+    found: &[Reason],
+) -> Option<(f32, Vec<Reason>)> {
+    let &(_, score) = looks.get(&id).filter(|_| kind == FileKind::Image)?;
+    Some((score, also_list(reason, found)))
+}
+
+/// The ways besides `reason`, each once, then the look: a picture that looks like the
+/// query always has the look in its list.
+fn also_list(reason: Reason, found: &[Reason]) -> Vec<Reason> {
+    let mut out = Vec::new();
+    for way in found.iter().copied().chain([Reason::LooksLike]) {
+        if way != reason && !out.contains(&way) {
+            out.push(way);
+        }
+    }
     out
 }
 
@@ -244,7 +354,8 @@ pub fn to_item(merged: &Merged) -> Option<ResultItem> {
         page,
         heading,
         reason: merged.reason,
-        score: None,
+        score: merged.visual,
+        also: merged.also.clone(),
     })
 }
 
@@ -441,6 +552,125 @@ mod tests {
         let item = to_item(&only_keywords[0]).unwrap();
         assert_eq!(item.name_parts, [Part::plain("n9.txt")]);
         assert_eq!(item.modified, 1_700_000_000);
+    }
+
+    fn picture_keyword(id: i64) -> KeywordHit {
+        let mut hit = keyword(id);
+        hit.file.kind = FileKind::Image;
+        hit
+    }
+
+    fn visual(ids: &[i64]) -> Vec<Visual> {
+        ids.iter()
+            .enumerate()
+            .map(|(i, &id)| Visual {
+                id,
+                score: 0.9 - i as f32 * 0.1,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_picture_found_both_ways_ranks_above_the_same_one_way() {
+        // Keyword rank 1 is a text file, rank 2 a picture. The picture is also the best look:
+        // it moves above the text file, which is found one way only.
+        let merged = merge_with_visual(
+            vec![],
+            vec![keyword(20), picture_keyword(21)],
+            vec![],
+            &visual(&[21]),
+            50,
+        );
+        assert_eq!(ids(&merged), [21, 20]);
+        assert_eq!(merged[0].reason, Reason::Contents);
+        assert_eq!(merged[0].visual, Some(0.9));
+        assert_eq!(merged[0].also, [Reason::LooksLike]);
+        assert_eq!(merged[1].visual, None);
+        assert!(merged[1].also.is_empty());
+        let item = to_item(&merged[0]).unwrap();
+        assert_eq!(item.score, Some(0.9));
+        assert_eq!(item.also, [Reason::LooksLike]);
+    }
+
+    #[test]
+    fn a_picture_only_in_the_visual_list_is_not_a_result() {
+        let merged = merge_with_visual(vec![], vec![keyword(20)], vec![], &visual(&[77]), 50);
+        assert_eq!(ids(&merged), [20]);
+    }
+
+    #[test]
+    fn good_names_keep_their_place_and_only_get_the_look() {
+        let mut picture = name(1, NameTier::Exact);
+        picture.kind = FileKind::Image;
+        let merged = merge_with_visual(
+            vec![picture],
+            vec![picture_keyword(3), picture_keyword(1)],
+            vec![],
+            // Picture 3 is the best look, but name matches stay first.
+            &visual(&[3, 1]),
+            50,
+        );
+        assert_eq!(ids(&merged), [1, 3]);
+        assert_eq!(merged[0].reason, Reason::Name);
+        assert_eq!(merged[0].also, [Reason::Contents, Reason::LooksLike]);
+        assert!((merged[0].visual.unwrap() - 0.8).abs() < 1e-6);
+        assert!((merged[1].visual.unwrap() - 0.9).abs() < 1e-6);
+    }
+
+    #[test]
+    fn with_no_picture_found_both_ways_the_result_is_exactly_the_same() {
+        let names = vec![name(1, NameTier::Exact), name(5, NameTier::Path)];
+        let keywords = || vec![keyword(20), keyword(21), keyword(22)];
+        let meanings = || vec![meaning(2), meaning(30), meaning(21)];
+        // Visual matches that are not in any text list, and text files that look alike: none
+        // of them is a picture found both ways.
+        let looks = visual(&[99, 30, 21, 5]);
+        let plain = merge(names.clone(), keywords(), meanings(), 50);
+        let blended = merge_with_visual(names, keywords(), meanings(), &looks, 50);
+        assert_eq!(plain, blended);
+    }
+
+    #[test]
+    fn a_scanned_pdf_is_not_a_picture_and_gets_no_look() {
+        let mut pdf = keyword(20);
+        pdf.file.kind = FileKind::Pdf;
+        let merged = merge_with_visual(vec![], vec![pdf], vec![], &visual(&[20]), 50);
+        assert_eq!(ids(&merged), [20]);
+        assert_eq!(merged[0].visual, None);
+        assert!(merged[0].also.is_empty());
+    }
+
+    #[test]
+    fn the_look_comes_last_in_also_and_is_not_repeated() {
+        // Found by name (path), keyword and meaning, and by the look.
+        let mut picture = name(5, NameTier::Path);
+        picture.kind = FileKind::Image;
+        let mut hit = meaning(5);
+        hit.file.kind = FileKind::Image;
+        let merged = merge_with_visual(
+            vec![picture],
+            vec![picture_keyword(5)],
+            vec![hit],
+            &visual(&[5]),
+            50,
+        );
+        assert_eq!(merged[0].reason, Reason::Contents);
+        assert_eq!(
+            merged[0].also,
+            [Reason::Path, Reason::Meaning, Reason::LooksLike]
+        );
+    }
+
+    #[test]
+    fn the_limit_cuts_after_the_blend() {
+        let merged = merge_with_visual(
+            vec![],
+            vec![keyword(20), keyword(21), picture_keyword(22)],
+            vec![],
+            &visual(&[22]),
+            1,
+        );
+        assert_eq!(ids(&merged), [22]);
     }
 
     #[test]
