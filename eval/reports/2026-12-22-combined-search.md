@@ -23,6 +23,24 @@ Recall@10 (MRR@10):
 
 **Acceptance** (fused Recall@10 at least 0.85 and above today's, every exact file name first): met.
 
+## The ranking rule was changed after the first run
+
+At first, keyword, meaning and weak name lists all started at rank 1. A review found this wrong for ordinary one-word searches, which the 50 queries do not contain: with no meaning hits, weak name matches took turns with keyword hits, so a folder with a name like the word put unrelated files at every second place. Now the ranks of the weak names continue after the keyword hits. The test queries, the cut-off and the acceptance rule were not changed.
+
+The 50 queries were run again. **Both runs gave the same Recall@10 and MRR@10 in every class** (fused total 0.940 and 0.865); the table above holds for both.
+
+## One-word searches
+
+A check made after the change, not part of acceptance: 30 words picked by seed from those in 5 to 50 documents (`eval/make_search_set.py`). A result has the word if its text has it or a longer word that starts with it, as keyword search counts. All with the text model loaded, so meaning hits are included.
+
+| | Share of the first 10 with the word | Files with the word in the first 10 (mean) |
+|---|---|---|
+| Before meaning search | 0.902 | 8.83 |
+| First rule (all ranks from 1) | 0.647 | 6.30 |
+| New rule | 0.847 | 8.30 |
+
+With the new rule, meaning still costs something: over the 30 words, 24 of the first-10 places went to files that the old search did not list at all, and 16 fewer files with the word were in the first 10 (0.5 per search). Nothing was tuned on this.
+
 ## Reading the numbers
 
 - **The comparison with today is easy to win.** Today's keyword search needs every word in one section, so it finds almost nothing for a whole question or claim. "Today" was measured with the code before this change.
@@ -37,8 +55,20 @@ Recall@10 (MRR@10):
 | | p50 | p95 |
 |---|---|---|
 | Before (names and keywords) | 0.9 ms | 1.3 ms |
-| After, text model loaded | 2.8 ms | 4.2 ms |
+| After, text model loaded | 2.8 to 3.1 ms | 4.2 to 4.4 ms |
 
-First search with the model not loaded: names and contents after 5 to 8 ms, the fused list after 84 to 119 ms (model and vectors loaded, file cache warm, three runs).
+First search with the model not loaded: names and contents after 5 to 8 ms, the fused list after 84 to 127 ms (model and vectors loaded, file cache warm, three runs).
 
 Over the 50 queries, three passes, each query embedded anew. Laptop with a Ryzen 7 7435HS (16 threads). The times before were measured with the same runner on the code before the change. The load average was about 1 to 4 during the runs after it.
+
+## Memory
+
+The release build of `spotcastd`, its own empty data folder, the 2,240 files indexed, only the text model installed, then started again. Resident memory (`VmRSS`), one run:
+
+| State | Memory |
+|---|---|
+| Idle, nothing loaded | 20 MB |
+| After `warm_up` (query model loaded) | 71 MB |
+| After two searches (passage vectors in memory too) | 76 MB |
+
+Memory after the 10-minute unload was not measured.

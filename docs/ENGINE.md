@@ -183,13 +183,13 @@ Photos can be found by a description. The photo model turns a picture into a vec
 **One list** (`crates/spotcast-engine/src/merge.rs`)
 
 1. Name matches of the tiers exact, start, word start and contains, in the order of the names search. So an exact name is always on top.
-2. Everything else, by reciprocal rank fusion: the score of a file is the sum of 1/(60 + rank) over three lists, keyword hits, meaning hits and weak name matches (path, fuzzy, spelling). Ranks start at 1 in each list, and the files of part 1 are not in them. Equal scores are ordered by keyword rank, then name rank, then meaning rank, then path.
+2. Everything else, by reciprocal rank fusion: the score of a file is the sum of 1/(60 + rank) over three lists, keyword hits, meaning hits and weak name matches (path, fuzzy, spelling). The files of part 1 are not in these lists. Keyword and meaning ranks start at 1. The ranks of the weak names continue after the keyword hits: with K keyword hits, weak name i has rank K + i. Equal scores are ordered by keyword rank, then name rank, then meaning rank, then path.
 
 A file appears once. Its `reason` says why: the name reasons as before, `contents` for a file found by keyword (also if meaning found it too, because its snippet shows the matched words), and `meaning` for a file found only by meaning. A weak name match that meaning also found keeps its name reason. The CLI and the launcher show `meaning` as "Similar meaning". A client that gets a reason it does not know still shows the result.
 
 The snippet of a `meaning` hit is one line of its best passage, with no highlights: the first line with at least four words, or else the first that is not blank. It is cut at a word at about 160 characters, with "…" where it was cut, also where the passage starts or ends inside the line. `line` is the line of that text, and `page` and `heading` are those of the passage.
 
-Without meaning hits (no model, quotes, a file name), the list differs from the one before meaning search in one way: keyword hits and weak name matches are no longer one after the other but take turns (keyword first, then name), and a file in both lists moves up.
+So with no keyword hits a mistyped name stays on top, and weak names never push in among the files that have the words typed. Without meaning hits (no model, quotes, a file name), the list differs from the one before meaning search in one way only: a file that is both a keyword hit and a weak name match moves up.
 
 **Order of replies.** Names come at once. If the text model is loaded, meaning takes a few milliseconds and is in the next list that is sent, so the list does not reorder in front of the user. If it has to load, names with contents are sent first and the fused list later. The launcher keeps the rows it shows where they are and adds new ones at the end, so after such a cold start the files found by meaning stand last, and the selected row stays on the same file.
 
