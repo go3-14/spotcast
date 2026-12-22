@@ -129,9 +129,7 @@ pub(crate) struct Shared {
     pub db: Arc<Database>,
     pub names: Arc<NameIndex>,
     pub photo_index: Arc<PhotoIndex>,
-    /// Passage vectors of the current text model, for meaning search. Search reads it
-    /// once meaning search is merged into `search`.
-    #[allow(dead_code)]
+    /// Passage vectors of the current text model, for meaning search.
     pub passage_index: Arc<PassageIndex>,
     /// Where the text model comes from, for `status`.
     pub passage_models: Arc<dyn PassageModelSource>,
@@ -143,6 +141,10 @@ pub(crate) struct Shared {
     /// Where the PDF library is looked for, for `status`.
     pub pdf_library: Arc<dyn LibrarySource>,
     pub query_model: Arc<QueryModel>,
+    /// The text model for queries in meaning search.
+    pub meaning_model: Arc<QueryModel>,
+    /// Set when the last meaning search could not use its model.
+    pub meaning_search_failed: AtomicBool,
     /// Set when the last photo search could not use the text model.
     pub photo_search_failed: AtomicBool,
     pub watcher: Mutex<Option<FolderWatcher>>,

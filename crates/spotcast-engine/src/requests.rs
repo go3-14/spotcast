@@ -125,6 +125,7 @@ pub(crate) fn handle(shared: &Shared, body: Body) -> Reply {
         }
         Body::WarmUp => {
             shared.query_model.warm_up();
+            shared.meaning_model.warm_up();
             shared.apps.reload_in_background();
             Ok(done())
         }
@@ -401,6 +402,9 @@ fn status(shared: &Shared) -> Reply {
     } else if photos.indexed > 0 && !shared.query_model.installed() {
         problems.push(NO_TEXT_MODEL_PROBLEM.to_string());
     }
+    if shared.meaning_search_failed.load(Ordering::Relaxed) {
+        problems.push(MEANING_SEARCH_PROBLEM.to_string());
+    }
     Ok(ReplyBody::Status(StatusInfo {
         version: env!("CARGO_PKG_VERSION").to_string(),
         files: u64::try_from(files).unwrap_or(0),
@@ -424,6 +428,10 @@ fn status(shared: &Shared) -> Reply {
 
 const PHOTO_SEARCH_PROBLEM: &str = "Photo search is not working: its text model could not be \
      loaded or run. Names and contents are still searched. Run `spotcast photos setup` to \
+     download the model again.";
+
+const MEANING_SEARCH_PROBLEM: &str = "Search by meaning is not working: its text model could not \
+     be loaded or run. Names and contents are still searched. Run `spotcast documents setup` to \
      download the model again.";
 
 const NO_TEXT_MODEL_PROBLEM: &str = "Photo search is off, because its text model is not \

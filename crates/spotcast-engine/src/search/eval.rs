@@ -145,6 +145,7 @@ fn combined_search_on_the_test_queries() {
                 limit,
                 None,
                 None,
+                None,
                 &Ranking::none(),
                 &|| false,
                 &mut |_, _| {},

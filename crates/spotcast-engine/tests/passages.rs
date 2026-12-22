@@ -131,6 +131,10 @@ fn start(home: &Home, passages: Arc<FakePassages>) -> Engine {
             text: Box::new(|db| Arc::new(TextHandler::new(db))),
             pdf_child: Child::current(),
             passage_models: passages,
+            meaning_model: Arc::new(QueryModel::new(
+                Arc::new(SiglipTextSource::new(Some(home.models()))),
+                Duration::from_secs(600),
+            )),
         },
     )
     .unwrap()

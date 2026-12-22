@@ -19,7 +19,7 @@ use spotcast_proto::{
 
 use crate::apps;
 use crate::requests::{self, ApiError};
-use crate::search::{self, Outcome, PhotoSearch, Ranking, now_seconds};
+use crate::search::{self, MeaningSearch, Outcome, PhotoSearch, Ranking, now_seconds};
 use crate::shared::{Admission, Shared, lock};
 
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -290,6 +290,11 @@ impl Conn {
             model: &self.shared.query_model,
             failed: &self.shared.photo_search_failed,
         };
+        let meaning_search = MeaningSearch {
+            index: &self.shared.passage_index,
+            model: &self.shared.meaning_model,
+            failed: &self.shared.meaning_search_failed,
+        };
         let outcome = catch_unwind(AssertUnwindSafe(|| {
             search::run(
                 &self.shared.names,
@@ -297,6 +302,7 @@ impl Conn {
                 &job.query,
                 job.limit,
                 self.shared.home_dir.as_deref(),
+                Some(&meaning_search),
                 job.photos.then_some(&photo_search),
                 &ranking,
                 &cancelled,

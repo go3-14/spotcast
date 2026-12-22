@@ -27,7 +27,7 @@ use spotcast_proto::{Reply, ReplyBody, encode_line, error_code};
 use crate::apps::{AppSource, Catalog, system_apps};
 use crate::passage_embed::{EmbedHandler, PassageModelSource};
 use crate::passage_index::PassageIndex;
-use crate::passage_model::MiniLmSource;
+use crate::passage_model::{MiniLmQuerySource, MiniLmSource};
 use crate::pdf::{Child, LibrarySource, PdfHandler, StoreLibrary};
 use crate::photo_index::{PhotoIndex, Sinks};
 use crate::photos::{self, ImageModelSource, PhotoHandler, SiglipSource};
@@ -52,6 +52,8 @@ pub struct Sources {
     /// The program that reads PDFs.
     pub pdf_child: Child,
     pub passage_models: Arc<dyn PassageModelSource>,
+    /// The text model that embeds a search query, for meaning search.
+    pub meaning_model: Arc<QueryModel>,
 }
 
 /// A running engine. Dropping it stops it.
@@ -163,6 +165,10 @@ impl Engine {
             text: Box::new(text),
             pdf_child,
             passage_models: Arc::new(MiniLmSource::new(config.models_dir.clone())),
+            meaning_model: Arc::new(QueryModel::new(
+                Arc::new(MiniLmQuerySource::new(config.models_dir.clone())),
+                QUERY_MODEL_UNLOAD_AFTER,
+            )),
         };
         Self::start_with(config, shutdown, backend, sources)
     }
@@ -181,6 +187,7 @@ impl Engine {
             text,
             pdf_child,
             passage_models,
+            meaning_model,
         } = sources;
         private_dir(&config.data_dir)?;
         let lock_file = instance::take_lock(&config.data_dir.join("engine.lock"))?;
@@ -239,6 +246,8 @@ impl Engine {
             photo_index,
             passage_index,
             passage_models,
+            meaning_model,
+            meaning_search_failed: false.into(),
             sink,
             scanner,
             queue,
@@ -327,6 +336,7 @@ impl Engine {
         self.shared.registry.close_all();
         self.shared.registry.wait_idle(STOP_WAIT);
         self.shared.query_model.stop();
+        self.shared.meaning_model.stop();
         // The watcher cancels a running scan when it is dropped.
         drop(lock(&self.shared.watcher).take());
         if let Some(worker) = self.worker.take() {
