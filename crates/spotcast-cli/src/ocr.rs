@@ -61,8 +61,9 @@ fn setup() -> Result<()> {
 
     // Pictures are read only where the setting is on. Say how to turn it on, unless a
     // folder has it on already.
-    if !matches!(told, Ok(true)) {
-        println!("{}", switch_on_hint());
+    let line = switch_on_line(&told);
+    if !line.is_empty() {
+        println!("{line}");
     }
     Ok(())
 }
@@ -78,9 +79,19 @@ fn tell_engine() -> Result<bool> {
     Ok(folders.iter().any(|f| f.read_images))
 }
 
-/// The line that says how to read the text in a folder's pictures.
-pub fn switch_on_hint() -> &'static str {
-    "No folder reads the text in its pictures yet. Turn it on for a folder with `spotcast folders read-images <PATH> on`."
+/// The line that ends setup: what is known about the folders, and how to switch one on. It says
+/// that no folder has it on only when the engine said so; if the engine could not be asked, it
+/// does not claim to know.
+pub fn switch_on_line(told: &Result<bool>) -> &'static str {
+    match told {
+        Ok(true) => "",
+        Ok(false) => {
+            "No folder reads the text in its pictures yet. Turn it on for a folder with `spotcast folders read-images <PATH> on`."
+        }
+        Err(_) => {
+            "Pictures are read only in folders where this is on. Turn it on with `spotcast folders read-images <PATH> on`."
+        }
+    }
 }
 
 fn megabytes(bytes: u64) -> u64 {
@@ -92,8 +103,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_hint_names_the_command_to_switch_a_folder_on() {
-        assert!(switch_on_hint().contains("spotcast folders read-images <PATH> on"));
+    fn a_folder_on_needs_no_line() {
+        assert_eq!(switch_on_line(&Ok(true)), "");
+    }
+
+    #[test]
+    fn no_folder_on_says_so_and_how_to_switch_one_on() {
+        let line = switch_on_line(&Ok(false));
+        assert!(
+            line.starts_with("No folder reads the text in its pictures yet."),
+            "{line}"
+        );
+        assert!(
+            line.contains("spotcast folders read-images <PATH> on"),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn when_the_engine_could_not_be_asked_it_claims_nothing_about_folders() {
+        let line = switch_on_line(&Err(anyhow::anyhow!("no engine")));
+        assert!(!line.contains("No folder"), "{line}");
+        assert!(!line.contains("yet"), "{line}");
+        assert!(
+            line.contains("spotcast folders read-images <PATH> on"),
+            "{line}"
+        );
     }
 
     #[test]
