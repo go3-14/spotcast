@@ -200,7 +200,7 @@ pub fn vectors_after(
 }
 
 /// The vectors that the database has now for one file and model, as (passage id, seq), and
-/// the highest `seq` in the table at that moment. Read in one transaction. Passages of the
+/// the highest `seq` ever given out at that moment. Read in one transaction. Passages of the
 /// file that are not in the list were deleted or rewritten.
 pub fn file_vectors(
     conn: &Connection,
@@ -220,12 +220,15 @@ pub fn file_vectors(
         })?;
         rows.collect::<std::result::Result<Vec<(i64, i64)>, _>>()?
     };
-    // The largest seq is the last row of the table's rowid index, so this is quick.
-    let newest: i64 = tx.query_row(
-        "SELECT coalesce(max(seq), 0) FROM passage_vectors",
-        [],
-        |r| r.get(0),
-    )?;
+    // SQLite's own counter, not max(seq): that one falls when the newest rows are deleted.
+    let newest: i64 = tx
+        .query_row(
+            "SELECT seq FROM sqlite_sequence WHERE name = 'passage_vectors'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(0);
     tx.finish()?;
     Ok((rows, newest))
 }

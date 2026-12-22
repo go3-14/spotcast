@@ -280,3 +280,18 @@ fn one_search_finds_a_rewritten_file_whose_old_passages_are_all_gone() {
     // Memory holds the new passages and the other file only.
     assert_eq!(index.len(), 4);
 }
+
+/// The emptied file had the newest rows, so the largest `seq` left in the table is older
+/// than every one of its passages in memory.
+#[test]
+fn one_search_clears_the_newest_file_once_it_is_emptied() {
+    let f = fixture();
+    let index = PassageIndex::new(MODEL);
+    f.add("other.txt", &[[0.6, 0.8]]);
+    let big = f.add("big.txt", &vec![[1.0, 0.0]; 500]);
+    assert_eq!(search(&index, &f, &[1.0, 0.0], 2).len(), 2);
+
+    f.replace_vectors(big, "big.txt", &[], 0xCC);
+    assert_eq!(names(&search(&index, &f, &[1.0, 0.0], 2)), ["other.txt"]);
+    assert_eq!(index.len(), 1);
+}
