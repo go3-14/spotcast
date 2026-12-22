@@ -188,6 +188,9 @@ pub struct FolderInfo {
     pub state: String,
     /// Unix seconds.
     pub added_at: i64,
+    /// Whether text in the pictures of the folder is read. Off unless switched on.
+    #[serde(default)]
+    pub read_images: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -224,6 +227,9 @@ pub struct StatusInfo {
     /// Passages waiting for their vectors, for meaning search, and whether its model is installed.
     #[serde(default)]
     pub meaning: MeaningStatus,
+    /// Text read from pictures. Older engines do not send it.
+    #[serde(default)]
+    pub image_text: ImageTextStatus,
     /// Plain sentences about things the user may want to fix.
     pub problems: Vec<String>,
     /// How far text and photo work has got. Older engines do not send it.
@@ -292,6 +298,16 @@ pub struct MeaningStatus {
     pub failed: u64,
 }
 
+/// Text read from pictures. `waiting` counts queued pictures, blocked ones included.
+/// `folders` is how many folders have it switched on. `model` is "ready" or "missing", for
+/// the reader that is not installed yet.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ImageTextStatus {
+    pub waiting: u64,
+    pub folders: u64,
+    pub model: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -313,6 +329,7 @@ mod tests {
             path: "/data/docs".into(),
             state: "ready".into(),
             added_at: 1700000000,
+            read_images: false,
         }
     }
 
@@ -443,6 +460,11 @@ mod tests {
                     model: "missing".into(),
                     failed: 1,
                 },
+                image_text: ImageTextStatus {
+                    waiting: 4,
+                    folders: 1,
+                    model: "missing".into(),
+                },
                 problems: vec!["The folder /mnt/usb cannot be read right now.".into()],
                 progress: ProgressInfo {
                     text: KindProgress {
@@ -453,7 +475,7 @@ mod tests {
                     photos: KindProgress::default(),
                 },
             }),
-            r#"{"id":4,"type":"status","version":"0.1.0","files":98112,"folders":2,"waiting":1204,"retrying":1,"running":0,"failed":3,"paused":false,"on_battery":false,"scanning":false,"watched":40,"unwatched":0,"photos":{"indexed":120,"waiting":492,"model":"ready"},"pdf":{"waiting":3,"library":"missing"},"meaning":{"waiting":2,"model":"missing","failed":1},"problems":["The folder /mnt/usb cannot be read right now."],"progress":{"text":{"done":900,"left":1205,"seconds_left":240},"photos":{"done":0,"left":0}}}"#,
+            r#"{"id":4,"type":"status","version":"0.1.0","files":98112,"folders":2,"waiting":1204,"retrying":1,"running":0,"failed":3,"paused":false,"on_battery":false,"scanning":false,"watched":40,"unwatched":0,"photos":{"indexed":120,"waiting":492,"model":"ready"},"pdf":{"waiting":3,"library":"missing"},"meaning":{"waiting":2,"model":"missing","failed":1},"image_text":{"waiting":4,"folders":1,"model":"missing"},"problems":["The folder /mnt/usb cannot be read right now."],"progress":{"text":{"done":900,"left":1205,"seconds_left":240},"photos":{"done":0,"left":0}}}"#,
         );
         check(
             6,
@@ -472,12 +494,12 @@ mod tests {
             ReplyBody::Folders {
                 folders: vec![folder()],
             },
-            r#"{"id":5,"type":"folders","folders":[{"id":2,"path":"/data/docs","state":"ready","added_at":1700000000}]}"#,
+            r#"{"id":5,"type":"folders","folders":[{"id":2,"path":"/data/docs","state":"ready","added_at":1700000000,"read_images":false}]}"#,
         );
         check(
             6,
             ReplyBody::Folder { folder: folder() },
-            r#"{"id":6,"type":"folder","folder":{"id":2,"path":"/data/docs","state":"ready","added_at":1700000000}}"#,
+            r#"{"id":6,"type":"folder","folder":{"id":2,"path":"/data/docs","state":"ready","added_at":1700000000,"read_images":false}}"#,
         );
         check(
             7,
@@ -522,6 +544,15 @@ mod tests {
         assert_eq!(status.files, 3);
         assert_eq!(status.progress, ProgressInfo::default());
         assert_eq!(status.progress.text.seconds_left, None);
+    }
+
+    #[test]
+    fn a_folder_from_an_older_engine_has_no_picture_text() {
+        let old = br#"{"id":5,"type":"folders","folders":[{"id":2,"path":"/data/docs","state":"ready","added_at":1700000000}]}"#;
+        let ReplyBody::Folders { folders } = parse_reply(old).unwrap().body else {
+            panic!("not a folders reply");
+        };
+        assert!(!folders[0].read_images);
     }
 
     #[test]

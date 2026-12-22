@@ -73,6 +73,12 @@ pub enum Body {
     RemoveFolder {
         path: String,
     },
+    /// Switches reading of the text in the pictures of the chosen folder `path` on or off.
+    /// Replies `folder`, or `invalid`, `not_found`.
+    SetFolder {
+        path: String,
+        read_images: bool,
+    },
     /// Scans every folder again. A folder named in `accept_empty` may also be
     /// cleared if it now reads as empty.
     Rescan {
@@ -253,6 +259,13 @@ mod tests {
             r#"{"id":7,"type":"remove_folder","path":"/data/docs"}"#,
             Body::RemoveFolder {
                 path: "/data/docs".into(),
+            },
+        );
+        roundtrip(
+            r#"{"id":7,"type":"set_folder","path":"/data/docs","read_images":true}"#,
+            Body::SetFolder {
+                path: "/data/docs".into(),
+                read_images: true,
             },
         );
         roundtrip(
