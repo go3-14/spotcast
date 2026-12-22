@@ -20,6 +20,7 @@ pub mod query_model;
 mod ranking;
 mod requests;
 mod resolve;
+mod scanned_pdf;
 mod search;
 mod settings_api;
 mod shared;

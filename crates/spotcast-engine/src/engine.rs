@@ -35,6 +35,7 @@ use crate::photo_index::{PhotoIndex, Sinks};
 use crate::photos::{self, ImageModelSource, PhotoHandler, SiglipSource};
 use crate::query_model::{QueryModel, SiglipTextSource};
 use crate::ranking::Usages;
+use crate::scanned_pdf::ScannedPdfHandler;
 use crate::settings_api;
 use crate::shared::{Admission, Registry, Shared, ShutdownHandle, lock};
 use crate::{Config, StartError, conn};
@@ -208,6 +209,7 @@ impl Engine {
             core_photos::enqueue_missing(tx, photos::MODEL_KEY)?;
             core_embed::enqueue_missing(tx, &passage_key)?;
             core_image_text::enqueue_missing(tx, text_reader.key(), None)?;
+            spotcast_core::scanned::enqueue_missing(tx, text_reader.key(), None)?;
             Ok(())
         })?;
         // The name index is loaded before the first scan, so that the scan misses nothing.
@@ -226,7 +228,7 @@ impl Engine {
         let photo_handler = PhotoHandler::new(db.clone(), models.clone(), photos::UNLOAD_AFTER);
         let pdf_library: Arc<dyn LibrarySource> =
             Arc::new(StoreLibrary::new(config.models_dir.clone()));
-        let pdf_handler = PdfHandler::new(db.clone(), pdf_library.clone(), pdf_child);
+        let pdf_handler = PdfHandler::new(db.clone(), pdf_library.clone(), pdf_child.clone());
         let embed_handler = EmbedHandler::new(
             db.clone(),
             passage_models.clone(),
@@ -238,6 +240,8 @@ impl Engine {
             crate::image_text::UNLOAD_AFTER,
         ));
         let image_text_handler = ImageTextHandler::new(db.clone(), ocr.clone());
+        let scanned_handler =
+            ScannedPdfHandler::new(db.clone(), pdf_library.clone(), ocr.clone(), pdf_child);
         let queue = Arc::new(Queue::new(
             db.clone(),
             vec![
@@ -246,6 +250,7 @@ impl Engine {
                 Arc::new(pdf_handler),
                 Arc::new(embed_handler),
                 Arc::new(image_text_handler),
+                Arc::new(scanned_handler),
             ],
             Arc::new(SystemPower),
             Arc::new(SystemClock),

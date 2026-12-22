@@ -82,20 +82,22 @@ pub fn finish(tx: &Transaction<'_>, file_id: i64) -> Result<()> {
 
 /// Queues the scanned pages of a PDF that was just read, when its folder has text in its
 /// pictures switched on. A job that was running for the old contents is removed, so that it
-/// finds no job and drops its result. Call it after the pages were stored.
-pub fn queue_after_read(tx: &Transaction<'_>, file_id: i64, key: &str) -> Result<()> {
+/// finds no job and drops its result. Call it after the pages were stored, which marks every
+/// page as not read.
+pub fn queue_after_read(tx: &Transaction<'_>, file_id: i64) -> Result<()> {
     tx.execute(
         "DELETE FROM jobs WHERE file_id = ?1 AND kind = ?2",
         (file_id, JobKind::ScannedPdf.as_str()),
     )?;
-    if has_unread(tx, file_id, key)? && image_text::wanted_for_file(tx, file_id)? {
+    let has_pages: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM scanned_pages WHERE file_id = ?1)",
+        [file_id],
+        |row| row.get(0),
+    )?;
+    if has_pages && image_text::wanted_for_file(tx, file_id)? {
         jobs::enqueue(tx, file_id, JobKind::ScannedPdf, JOB_PRIORITY)?;
     }
     Ok(())
-}
-
-fn has_unread(conn: &Connection, file_id: i64, key: &str) -> Result<bool> {
-    Ok(next_page(conn, file_id, key)?.is_some())
 }
 
 /// Queues the PDFs that have pages not read with this key. A file with a job in any state
@@ -208,7 +210,7 @@ mod tests {
                 [id],
             )?;
             documents::store_scanned_pages(tx, id, &[2, 4])?;
-            queue_after_read(tx, id, KEY)?;
+            queue_after_read(tx, id)?;
             Ok(id)
         })
         .unwrap()

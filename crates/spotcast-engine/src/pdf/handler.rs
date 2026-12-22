@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use sha2::{Digest, Sha256};
 use spotcast_core::documents::{self, MAX_DOCUMENT_BYTES};
 use spotcast_core::queue::{ClaimedJob, JobError, JobHandler, SaveFn};
+use spotcast_core::scanned;
 use spotcast_core::text::{self, Section};
 use spotcast_core::{Database, JobKind};
 use spotcast_models::ModelStore;
@@ -182,7 +183,8 @@ fn save(id: i64, hash: Vec<u8>, pages: Vec<PageText>) -> SaveFn {
     }
     Box::new(move |tx| {
         text::store(tx, id, Some(&hash), &sections)?;
-        documents::store_scanned_pages(tx, id, &scanned)
+        documents::store_scanned_pages(tx, id, &scanned)?;
+        scanned::queue_after_read(tx, id)
     })
 }
 

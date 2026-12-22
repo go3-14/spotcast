@@ -34,9 +34,10 @@ pub(crate) fn disabled_kinds(settings: &UserSettings) -> Vec<JobKind> {
     if !settings.photos {
         kinds.push(JobKind::Image);
     }
-    // Text in pictures needs both: it is a picture's text, and it is OCR work.
+    // Text in pictures and in scanned pages needs both: it is OCR work, and a picture's text
+    // or a PDF's text.
     if !settings.photos || !settings.contents {
-        kinds.push(JobKind::ImageText);
+        kinds.extend([JobKind::ImageText, JobKind::ScannedPdf]);
     }
     kinds
 }

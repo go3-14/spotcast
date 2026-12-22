@@ -217,7 +217,9 @@ fn render_page(library: &OsStr, path: &str, page: u32) -> Result<Rendered, &'sta
         return Err(ERR_PAGE);
     }
     let rgb = rgba
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .flat_map(|px| [px[0], px[1], px[2]])
         .collect();
     Ok(Rendered { width, height, rgb })
