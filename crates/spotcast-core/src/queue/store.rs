@@ -222,8 +222,10 @@ pub(super) fn counts(conn: &Connection, not_ready: &[JobKind]) -> Result<QueueSt
         let kind = kind.parse::<JobKind>().ok();
         if kind == Some(JobKind::Embed) {
             // Meaning jobs have their own count, and a failed one is not a failed file.
-            if state == "queued" {
-                status.waiting_meaning += count;
+            match state.as_str() {
+                "queued" => status.waiting_meaning += count,
+                "failed" => status.failed_meaning += count,
+                _ => {}
             }
             continue;
         }

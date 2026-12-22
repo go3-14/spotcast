@@ -111,6 +111,8 @@ pub struct QueueStatus {
     /// Queued meaning (passage embedding) jobs, blocked ones included. They are not in the
     /// counts above, so they never make the text files left wrong.
     pub waiting_meaning: u64,
+    /// Meaning jobs that failed. Not counted in `failed`, which is about files that cannot be read.
+    pub failed_meaning: u64,
     /// Queued image jobs, blocked ones included.
     pub waiting_images: u64,
     pub paused: bool,

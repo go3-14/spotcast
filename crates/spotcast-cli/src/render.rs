@@ -290,6 +290,16 @@ fn meaning_line(meaning: &MeaningStatus) -> Option<String> {
     }
 }
 
+/// One line about documents whose meaning could not be read. Shown even when nothing waits.
+fn meaning_failed_line(meaning: &MeaningStatus) -> Option<String> {
+    (meaning.failed > 0).then(|| {
+        format!(
+            "Meaning search could not read {}. They are still found by name and by their words.",
+            count(meaning.failed, "file", "files")
+        )
+    })
+}
+
 /// What the engine is doing, in plain words.
 pub fn status_lines(status: &StatusInfo) -> Vec<String> {
     let left = status.waiting + status.retrying + status.running;
@@ -325,6 +335,9 @@ pub fn status_lines(status: &StatusInfo) -> Vec<String> {
         lines.push(line);
     }
     if let Some(line) = meaning_line(&status.meaning) {
+        lines.push(line);
+    }
+    if let Some(line) = meaning_failed_line(&status.meaning) {
         lines.push(line);
     }
     if status.on_battery && left > 0 && !status.paused {
@@ -721,6 +734,7 @@ mod tests {
         s.meaning = MeaningStatus {
             waiting: 3,
             model: "missing".into(),
+            failed: 0,
         };
         assert_eq!(
             status_lines(&s)[1],
@@ -735,6 +749,13 @@ mod tests {
         );
         s.meaning.waiting = 0;
         assert_eq!(status_lines(&s).len(), 1);
+
+        // Failures are said even when nothing waits.
+        s.meaning.failed = 2;
+        assert_eq!(
+            status_lines(&s)[1],
+            "Meaning search could not read 2 files. They are still found by name and by their words."
+        );
     }
 
     #[test]

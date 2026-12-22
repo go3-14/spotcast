@@ -377,13 +377,15 @@ fn status(shared: &Shared) -> Reply {
         }
         .to_string(),
     };
+    let contents_on = crate::shared::lock(&shared.settings).contents;
     let meaning = MeaningStatus {
         // Meaning work switched off with the contents is not work that is left.
-        waiting: if crate::shared::lock(&shared.settings).contents {
+        waiting: if contents_on {
             queue.waiting_meaning
         } else {
             0
         },
+        failed: if contents_on { queue.failed_meaning } else { 0 },
         model: if shared.passage_models.installed() {
             "ready"
         } else {

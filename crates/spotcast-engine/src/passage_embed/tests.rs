@@ -603,3 +603,64 @@ fn changing_the_model_key_never_mixes_vectors() {
         2
     );
 }
+
+#[test]
+fn a_bad_passage_in_one_file_does_not_stop_the_others() {
+    let h = Harness::new();
+    let source = Source::new("fake/v1", 3);
+    let a = h.file("a.txt");
+    let b = h.file("b.txt");
+    let c = h.file("c.txt");
+    h.store(a, &["fine", "BAD"], 1);
+    h.store(b, &["bee one", "bee two"], 2);
+    h.store(c, &["sea one"], 3);
+    let queue = h.queue(vec![h.handler(&source, SLICE_BUDGET)]);
+    while let Step::Ran { .. } = queue.run_once().unwrap() {}
+    assert_eq!(h.embed_job(a).unwrap().0, "failed");
+    for file in [b, c] {
+        assert_eq!(
+            h.count(&format!(
+                "SELECT done FROM embedded_files WHERE file_id = {file}"
+            )),
+            1
+        );
+        assert!(h.embed_job(file).is_none());
+    }
+    // Each file has the vectors of its own passages, and only those.
+    assert_eq!(
+        h.count(&format!(
+            "SELECT count(*) FROM passage_vectors v JOIN passages p ON p.id = v.passage_id \
+             JOIN sections s ON s.id = p.section_id WHERE s.file_id = {b}"
+        )),
+        2
+    );
+    assert_eq!(h.count("SELECT count(*) FROM passage_vectors"), 4);
+}
+
+#[test]
+fn a_bad_passage_does_not_lose_the_rest_of_its_file_even_with_zero_budget() {
+    let h = Harness::new();
+    let source = Source::new("fake/v1", 3);
+    let file = h.file("a.txt");
+    let texts: Vec<String> = (0..40)
+        .map(|i| {
+            if i == 0 {
+                "BAD start".to_string()
+            } else {
+                format!("part {i}")
+            }
+        })
+        .collect();
+    let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
+    h.store(file, &refs, 1);
+    let queue = h.queue(vec![h.handler(&source, Duration::ZERO)]);
+    let mut runs = 0;
+    while let Step::Ran { .. } = queue.run_once().unwrap() {
+        runs += 1;
+        assert!(runs < 50, "the file never ends");
+    }
+    // Every good passage has its vector; the bad one is left, and the job failed for good.
+    assert_eq!(h.count("SELECT count(*) FROM passage_vectors"), 39);
+    assert_eq!(h.embed_job(file).unwrap().0, "failed");
+    assert_eq!(h.count("SELECT done FROM embedded_files"), 0);
+}

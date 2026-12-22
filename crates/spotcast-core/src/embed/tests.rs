@@ -2,6 +2,7 @@ use super::*;
 use crate::db::Database;
 use crate::db::test_support::temp_db;
 use crate::text::{self, Section};
+use rusqlite::params;
 
 const MODEL: &str = "test/one";
 
@@ -152,7 +153,7 @@ fn passages_and_vectors_follow_the_sections_and_the_model() {
 
     let pending = db
         .reader()
-        .map(|c| pending_ids(&c, MODEL, 16).unwrap())
+        .map(|c| pending_ids(&c, MODEL, file, 0, 16).unwrap())
         .unwrap();
     assert_eq!(pending.len(), 2);
     assert!(pending.windows(2).all(|w| w[0] < w[1]), "in id order");
@@ -160,7 +161,7 @@ fn passages_and_vectors_follow_the_sections_and_the_model() {
         .unwrap();
     assert_eq!(
         db.reader()
-            .map(|c| pending_ids(&c, MODEL, 16).unwrap())
+            .map(|c| pending_ids(&c, MODEL, file, 0, 16).unwrap())
             .unwrap(),
         vec![pending[1]]
     );
@@ -198,7 +199,7 @@ fn current_hits_drop_passages_whose_section_was_rewritten() {
     cut_all(&db, file, MODEL);
     let passage = db
         .reader()
-        .map(|c| pending_ids(&c, MODEL, 1).unwrap()[0])
+        .map(|c| pending_ids(&c, MODEL, file, 0, 1).unwrap()[0])
         .unwrap();
     db.write(|tx| save_vectors(tx, MODEL, &[(passage, quantized(0.5))]))
         .unwrap();
@@ -248,7 +249,7 @@ fn an_emptied_or_cleared_file_has_no_passages_rows_or_jobs() {
         cut_all(&db, file, MODEL);
         let passage = db
             .reader()
-            .map(|c| pending_ids(&c, MODEL, 1).unwrap())
+            .map(|c| pending_ids(&c, MODEL, file, 0, 1).unwrap())
             .unwrap();
         db.write(|tx| save_vectors(tx, MODEL, &[(passage[0], quantized(0.5))]))
             .unwrap();
@@ -271,7 +272,7 @@ fn deleting_a_file_deletes_everything_about_it() {
     cut_all(&db, file, MODEL);
     let passage = db
         .reader()
-        .map(|c| pending_ids(&c, MODEL, 1).unwrap()[0])
+        .map(|c| pending_ids(&c, MODEL, file, 0, 1).unwrap()[0])
         .unwrap();
     db.write(|tx| save_vectors(tx, MODEL, &[(passage, quantized(0.5))]))
         .unwrap();
@@ -293,4 +294,28 @@ fn deleting_a_file_deletes_everything_about_it() {
             "{table}"
         );
     }
+}
+
+#[test]
+fn pending_ids_uses_indexes_and_scans_no_table() {
+    let (dir, db) = temp_db();
+    let file = files(&db, dir.path(), &["a.txt"])[0];
+    store_text(&db, file, &["one", "two"], 1);
+    let conn = db.reader().unwrap();
+    let mut stmt = conn
+        .prepare(&format!("EXPLAIN QUERY PLAN {PENDING_SQL}"))
+        .unwrap();
+    let details: Vec<String> = stmt
+        .query_map(params![MODEL, file, 0, 16], |r| r.get::<_, String>(3))
+        .unwrap()
+        .map(|d| d.unwrap())
+        .collect();
+    assert!(!details.is_empty());
+    for d in &details {
+        assert!(!d.starts_with("SCAN "), "a table is scanned: {d}");
+    }
+    let text = details.join("\n");
+    assert!(text.contains("sections"), "{text}");
+    assert!(text.contains("passages"), "{text}");
+    assert!(text.contains("passage_vectors"), "{text}");
 }

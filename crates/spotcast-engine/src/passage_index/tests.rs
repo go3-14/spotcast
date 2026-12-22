@@ -66,7 +66,8 @@ impl Fixture {
         self.db
             .write(|tx| embed::save_passages(tx, file, MODEL, &expected, &cuts))
             .unwrap();
-        let ids = embed::pending_ids(&self.db.reader().unwrap(), MODEL, 100).unwrap();
+        let ids =
+            embed::pending_ids(&self.db.reader().unwrap(), MODEL, file, 0, 1_000_000).unwrap();
         let saved: Vec<(i64, Quantized)> = ids
             .iter()
             .zip(vectors)
@@ -201,4 +202,18 @@ fn vectors_of_another_model_key_are_never_used() {
     let other = PassageIndex::new("other/v1");
     assert!(search(&other, &f, &[1.0, 0.0], 5).is_empty());
     assert!(other.is_empty());
+}
+
+#[test]
+fn a_file_with_thousands_of_passages_does_not_hide_a_small_one() {
+    let f = fixture();
+    let index = PassageIndex::new(MODEL);
+    let big: Vec<[f32; 2]> = vec![[1.0, 0.0]; 5000];
+    f.add("big.txt", &big);
+    f.add("small.txt", &[[0.9, 0.436]]);
+    assert_eq!(
+        names(&search(&index, &f, &[1.0, 0.0], 2)),
+        ["big.txt", "small.txt"]
+    );
+    assert_eq!(names(&search(&index, &f, &[1.0, 0.0], 1)), ["big.txt"]);
 }

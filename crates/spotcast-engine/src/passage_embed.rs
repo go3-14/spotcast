@@ -129,27 +129,33 @@ impl EmbedHandler {
                 }
             }
         }
-        // Embed in slices. The first slice of a run is always written, so a run moves forward.
-        let mut wrote = false;
+        // Embed in slices, in id order, each passage once per run. A passage that fails is
+        // skipped for the rest of this run and tried again by a later one. The run stops early
+        // only after it has saved a new vector, so every run makes progress.
+        let mut after = 0;
+        let mut saved_new = false;
+        let mut failed_any = false;
         loop {
-            let ids = embed::pending_ids(&conn, &key, SLICE).map_err(core_error)?;
-            if ids.is_empty() {
+            let ids = embed::pending_ids(&conn, &key, file_id, after, SLICE).map_err(core_error)?;
+            let Some(&last) = ids.last() else {
+                if failed_any {
+                    return Err(permanent(CANNOT_READ));
+                }
                 let done_key = key.clone();
                 return Ok(Box::new(move |tx| embed::mark_done(tx, file_id, &done_key)));
-            }
-            if wrote && started.elapsed() >= self.slice_budget {
+            };
+            if saved_new && started.elapsed() >= self.slice_budget {
                 return Err(JobError::Unfinished);
             }
+            after = last;
             let model = ensure_loaded(&self.source, &mut slot)?;
             let items = read_passages(&conn, model.as_ref(), &ids)?;
             let (vectors, failed) = embed_slice(model.as_mut(), &items);
             self.db
                 .write(|tx| embed::save_vectors(tx, &key, &vectors))
                 .map_err(|_| temporary("the vectors could not be saved"))?;
-            wrote = true;
-            if failed {
-                return Err(permanent(CANNOT_READ));
-            }
+            saved_new |= !vectors.is_empty();
+            failed_any |= failed;
         }
     }
 

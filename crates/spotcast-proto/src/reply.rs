@@ -282,6 +282,9 @@ pub struct PdfStatus {
 pub struct MeaningStatus {
     pub waiting: u64,
     pub model: String,
+    /// Documents whose meaning could not be read. They are still found by name and by words.
+    #[serde(default)]
+    pub failed: u64,
 }
 
 #[cfg(test)]
@@ -423,6 +426,7 @@ mod tests {
                 meaning: MeaningStatus {
                     waiting: 2,
                     model: "missing".into(),
+                    failed: 1,
                 },
                 problems: vec!["The folder /mnt/usb cannot be read right now.".into()],
                 progress: ProgressInfo {
@@ -434,7 +438,7 @@ mod tests {
                     photos: KindProgress::default(),
                 },
             }),
-            r#"{"id":4,"type":"status","version":"0.1.0","files":98112,"folders":2,"waiting":1204,"retrying":1,"running":0,"failed":3,"paused":false,"on_battery":false,"scanning":false,"watched":40,"unwatched":0,"photos":{"indexed":120,"waiting":492,"model":"ready"},"pdf":{"waiting":3,"library":"missing"},"meaning":{"waiting":2,"model":"missing"},"problems":["The folder /mnt/usb cannot be read right now."],"progress":{"text":{"done":900,"left":1205,"seconds_left":240},"photos":{"done":0,"left":0}}}"#,
+            r#"{"id":4,"type":"status","version":"0.1.0","files":98112,"folders":2,"waiting":1204,"retrying":1,"running":0,"failed":3,"paused":false,"on_battery":false,"scanning":false,"watched":40,"unwatched":0,"photos":{"indexed":120,"waiting":492,"model":"ready"},"pdf":{"waiting":3,"library":"missing"},"meaning":{"waiting":2,"model":"missing","failed":1},"problems":["The folder /mnt/usb cannot be read right now."],"progress":{"text":{"done":900,"left":1205,"seconds_left":240},"photos":{"done":0,"left":0}}}"#,
         );
         check(
             6,

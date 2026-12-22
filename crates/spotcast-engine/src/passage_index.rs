@@ -152,12 +152,12 @@ impl PassageIndex {
         }
     }
 
-    /// The best file for a query vector, best first, at most `limit` files. Each file
-    /// appears once, with its best passage. Only the files in `only` are considered, if
-    /// it is given. Passages are asked for in growing numbers until enough files are found
-    /// or none are left, so many passages of one file cannot push others out. Hits are
-    /// checked against the database, and a gone one is dropped from memory. Returns what
-    /// it has if `cancelled` becomes true.
+    /// The best files for a query vector, best first, at most `limit` of them. Each file
+    /// appears once, with its best passage. The hits are grouped by file in memory first, and
+    /// only the best passage of each file is checked against the database. If one is gone, it
+    /// is forgotten and the search is repeated, so the next passage of that file can count.
+    /// Passages are asked for in growing numbers until enough files are found or none are
+    /// left. Returns what it has if `cancelled` becomes true.
     pub fn search(
         &self,
         conn: &Connection,
@@ -174,19 +174,40 @@ impl PassageIndex {
         let mut out: Vec<PassageHit> = Vec::new();
         for _ in 0..MAX_ROUNDS {
             let allowed = self.allowed_passages(only);
-            let hits = match &self.read().vectors {
-                Some(vectors) => vectors.search(query, want, min_score, None, allowed.as_ref()),
-                None => return Ok(out),
+            // The best passage of each file, in score order: (passage id, seq, score).
+            let (hits_found, best) = {
+                let state = self.read();
+                let Some(vectors) = &state.vectors else {
+                    return Ok(out);
+                };
+                let hits = vectors.search(query, want, min_score, None, allowed.as_ref());
+                let mut seen = HashSet::new();
+                let mut best = Vec::new();
+                for hit in &hits {
+                    match state.file_of.get(&hit.file_id) {
+                        Some(&file_id) => {
+                            if only.is_some_and(|set| !set.contains(&file_id)) {
+                                continue;
+                            }
+                            if seen.insert(file_id) {
+                                best.push((hit.file_id, hit.seq, hit.score));
+                            }
+                        }
+                        // Not mapped: checked against the database, which says the file.
+                        None => best.push((hit.file_id, hit.seq, hit.score)),
+                    }
+                }
+                (hits.len(), best)
             };
             if cancelled() {
                 return Ok(out);
             }
-            let pairs: Vec<(i64, i64)> = hits.iter().map(|h| (h.file_id, h.seq)).collect();
+            let pairs: Vec<(i64, i64)> = best.iter().map(|&(p, seq, _)| (p, seq)).collect();
             let files = embed::current_hits(conn, &self.model, &pairs)?;
             let mut gone = Vec::new();
             out.clear();
             let mut seen = HashSet::new();
-            for (hit, file) in hits.iter().zip(files) {
+            for ((passage_id, _, score), file) in best.iter().zip(files) {
                 match file {
                     Some(file) => {
                         if only.is_some_and(|set| !set.contains(&file.id)) || !seen.insert(file.id)
@@ -194,21 +215,23 @@ impl PassageIndex {
                             continue;
                         }
                         out.push(PassageHit {
-                            passage_id: hit.file_id,
-                            score: hit.score,
+                            passage_id: *passage_id,
+                            score: *score,
                             file,
                         });
                         if out.len() == limit {
                             break;
                         }
                     }
-                    None => gone.push(hit.file_id),
+                    None => gone.push(*passage_id),
                 }
             }
             if !gone.is_empty() {
                 self.forget(&gone);
+                // The same size again: the files of the gone passages may have others left.
+                continue;
             }
-            if out.len() == limit || (gone.is_empty() && hits.len() < want) {
+            if out.len() == limit || hits_found < want {
                 return Ok(out);
             }
             // Not enough files yet: ask for more passages and look again.

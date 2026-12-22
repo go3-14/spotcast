@@ -126,17 +126,27 @@ pub fn save_passages(
     Ok(true)
 }
 
-/// Passage ids that have no vector for this model, in id order, at most `limit`. Only
-/// files cut for this model are looked at.
-pub fn pending_ids(conn: &Connection, model: &str, limit: usize) -> Result<Vec<i64>> {
-    let mut stmt = conn.prepare_cached(
-        "SELECT p.id FROM passages p \
-         JOIN sections s ON s.id = p.section_id \
-         JOIN embedded_files e ON e.file_id = s.file_id AND e.model = ?1 \
-         WHERE NOT EXISTS (SELECT 1 FROM passage_vectors v WHERE v.passage_id = p.id AND v.model = ?1) \
-         ORDER BY p.id LIMIT ?2",
-    )?;
-    let rows = stmt.query_map(params![model, limit as i64], |row| row.get(0))?;
+/// The query behind `pending_ids`. It walks `sections(file_id, ord)`, then
+/// `passages(section_id, ord)`, and asks `passage_vectors(passage_id, model)`, so no table is scanned.
+pub(crate) const PENDING_SQL: &str = "SELECT p.id FROM sections s \
+     JOIN passages p ON p.section_id = s.id \
+     WHERE s.file_id = ?2 AND p.id > ?3 \
+       AND NOT EXISTS (SELECT 1 FROM passage_vectors v WHERE v.passage_id = p.id AND v.model = ?1) \
+     ORDER BY p.id LIMIT ?4";
+
+/// Passage ids of one file that have no vector for this model, in id order, after `after`,
+/// at most `limit`. Only this file is looked at, so a job never embeds another file's text.
+pub fn pending_ids(
+    conn: &Connection,
+    model: &str,
+    file_id: i64,
+    after: i64,
+    limit: usize,
+) -> Result<Vec<i64>> {
+    let mut stmt = conn.prepare_cached(PENDING_SQL)?;
+    let rows = stmt.query_map(params![model, file_id, after, limit as i64], |row| {
+        row.get(0)
+    })?;
     Ok(rows.collect::<std::result::Result<_, _>>()?)
 }
 
