@@ -48,7 +48,7 @@ fn fixture(files: &[(&str, &str, Option<f32>)]) -> Fixture {
                 let ids: Vec<i64> = sections.iter().map(|s| s.id).collect();
                 let cuts: Vec<_> = sections
                     .iter()
-                    .map(|s| (s.id, vec![0..s.text.len()]))
+                    .map(|s| (s.id, std::iter::once(0..s.text.len()).collect::<Vec<_>>()))
                     .collect();
                 assert!(embed::save_passages(tx, id, PASSAGE_MODEL, &ids, &cuts)?);
                 let vector = Quantized::from_unit(&[angle.cos(), angle.sin()]).unwrap();
