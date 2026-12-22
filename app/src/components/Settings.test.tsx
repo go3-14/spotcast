@@ -223,4 +223,77 @@ describe("Settings", () => {
     await user.click(screen.getByRole("button", { name: "Back to search" }));
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  describe("text in pictures, per folder", () => {
+    const pictures = (id: number, path: string, on: boolean | undefined): Folder =>
+      ({ id, path, state: "ready", added_at: 0, read_images: on }) as Folder;
+    const box = (path: string) => screen.getByRole("checkbox", { name: `Read text in pictures in ${path}` });
+
+    it("turns it on, and the folder then says so", async () => {
+      const engine = fakeEngine({ folders: [pictures(1, `${HOME}/Pictures`, false)] });
+      const user = userEvent.setup();
+      const { refresh } = await open(engine);
+      expect((box(`${HOME}/Pictures`) as HTMLInputElement).checked).toBe(false);
+      await user.click(box(`${HOME}/Pictures`));
+      await waitFor(() => expect(engine.state.folders[0]?.read_images).toBe(true));
+      await waitFor(() => expect((box(`${HOME}/Pictures`) as HTMLInputElement).checked).toBe(true));
+      expect(refresh).toHaveBeenCalled();
+    });
+
+    it("turns it off", async () => {
+      const engine = fakeEngine({ folders: [pictures(1, `${HOME}/Pictures`, true)] });
+      const user = userEvent.setup();
+      await open(engine);
+      await user.click(box(`${HOME}/Pictures`));
+      await waitFor(() => expect(engine.state.folders[0]?.read_images).toBe(false));
+      await waitFor(() => expect((box(`${HOME}/Pictures`) as HTMLInputElement).checked).toBe(false));
+    });
+
+    it("keeps the old state and shows the engine's sentence when it refuses", async () => {
+      const engine = fakeEngine({ folders: [pictures(1, `${HOME}/Pictures`, false)] });
+      const user = userEvent.setup();
+      await open(engine);
+      engine.refuseNext("set_folder", "The reader could not be switched on.");
+      await user.click(box(`${HOME}/Pictures`));
+      expect(await screen.findByRole("alert")).toBeTruthy();
+      expect(screen.getByText("The reader could not be switched on.")).toBeTruthy();
+      expect((box(`${HOME}/Pictures`) as HTMLInputElement).checked).toBe(false);
+      expect(engine.state.folders[0]?.read_images).toBe(false);
+    });
+
+    it("is disabled while the request runs", async () => {
+      const engine = fakeEngine({ folders: [pictures(1, `${HOME}/Pictures`, false)] });
+      const user = userEvent.setup();
+      await open(engine);
+      const release = engine.holdNext("set_folder");
+      await user.click(box(`${HOME}/Pictures`));
+      await waitFor(() => expect((box(`${HOME}/Pictures`) as HTMLInputElement).disabled).toBe(true));
+      await act(async () => release());
+      await waitFor(() => expect((box(`${HOME}/Pictures`) as HTMLInputElement).disabled).toBe(false));
+    });
+
+    it("treats a folder with no read_images field from an older engine as off", async () => {
+      const engine = fakeEngine({ folders: [pictures(1, `${HOME}/Pictures`, undefined)] });
+      await open(engine);
+      expect((box(`${HOME}/Pictures`) as HTMLInputElement).checked).toBe(false);
+    });
+
+    it("says what removing the text costs, in one quiet line", async () => {
+      const engine = fakeEngine({ folders: [pictures(1, `${HOME}/Pictures`, true)] });
+      await open(engine);
+      expect(screen.getByText(/Switching it off removes the text already read/)).toBeTruthy();
+    });
+
+    it("says to run spotcast ocr setup when the reader is missing and the kinds are on", async () => {
+      const engine = fakeEngine({ folders: [pictures(1, `${HOME}/Pictures`, true)] });
+      await open(engine, makeStatus({ folders: 1, image_text: { waiting: 2, folders: 1, model: "missing" } }));
+      expect(screen.getByText(/spotcast ocr setup/)).toBeTruthy();
+    });
+
+    it("does not say so while photos or contents are off", async () => {
+      const engine = fakeEngine({ folders: [pictures(1, `${HOME}/Pictures`, true)], settings: { photos: false } });
+      await open(engine, makeStatus({ folders: 1, image_text: { waiting: 0, folders: 1, model: "missing" } }));
+      expect(screen.queryByText(/spotcast ocr setup/)).toBeNull();
+    });
+  });
 });

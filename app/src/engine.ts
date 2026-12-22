@@ -25,6 +25,8 @@ export interface StatusInfo {
   watched: number;
   unwatched: number;
   photos: { indexed: number; waiting: number; model: "ready" | "missing" | string };
+  /** Text read from pictures. Absent from older engines. */
+  image_text?: { waiting: number; folders: number; model: "ready" | "missing" | string };
   problems: string[];
   progress: { text: KindProgress; photos: KindProgress };
 }
@@ -43,6 +45,8 @@ export interface Folder {
   /** new, ready, unavailable or emptied. */
   state: string;
   added_at: number;
+  /** Whether text in the pictures of the folder is read. Absent from older engines: off. */
+  read_images?: boolean;
 }
 
 export interface Failure {
@@ -113,6 +117,13 @@ export class EngineApi {
 
   addFolder(path: string): Promise<Folder> {
     return this.mutate(async () => (await this.send({ type: "add_folder", path })).folder as Folder);
+  }
+
+  /** Switches text in the pictures of a folder on or off. Replies with the folder as it is now. */
+  setReadImages(path: string, on: boolean): Promise<Folder> {
+    return this.mutate(
+      async () => (await this.send({ type: "set_folder", path, read_images: on })).folder as Folder,
+    );
   }
 
   removeFolder(path: string): Promise<void> {
