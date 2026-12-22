@@ -278,6 +278,21 @@ describe("Settings", () => {
       expect((box(`${HOME}/Pictures`) as HTMLInputElement).checked).toBe(false);
     });
 
+    it("gives every folder path its full text as a title, for a path that is cut short", async () => {
+      const long = `${HOME}/projects/client-archive-2026/quarterly-reports/finance/long-folder-name`;
+      const engine = fakeEngine({ folders: [pictures(1, long, false)] });
+      await open(engine);
+      const shown = screen.getByText(long);
+      expect(shown.getAttribute("title")).toBe(long);
+    });
+
+    it("keeps the checkbox label as one row of its own, in the launcher's stylesheet", async () => {
+      const engine = fakeEngine({ folders: [pictures(1, `${HOME}/Pictures`, false)] });
+      await open(engine);
+      const label = box(`${HOME}/Pictures`).closest("label");
+      expect(label?.className).toBe("read-images");
+    });
+
     it("says what removing the text costs, in one quiet line", async () => {
       const engine = fakeEngine({ folders: [pictures(1, `${HOME}/Pictures`, true)] });
       await open(engine);

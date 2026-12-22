@@ -311,7 +311,7 @@ export function Settings({ api, home, live, onClose }: Props) {
         <ul className="plain-list">
           {(folders ?? []).map((folder) => (
             <li key={folder.id} className="folder-row">
-              <span className="folder-path">{folder.path}</span>
+              <span className="folder-path" title={folder.path}>{folder.path}</span>
               <span className="folder-state">{folderStateWords(folder.state)}</span>
               <label className="read-images">
                 <input
@@ -428,7 +428,7 @@ export function Settings({ api, home, live, onClose }: Props) {
         <ul className="plain-list">
           {(s?.excluded ?? []).map((path) => (
             <li key={path} className="folder-row">
-              <span className="folder-path">{path}</span>
+              <span className="folder-path" title={path}>{path}</span>
               <button
                 type="button"
                 aria-label={`Stop excluding ${path}`}
@@ -523,7 +523,7 @@ export function Settings({ api, home, live, onClose }: Props) {
                 {failures.length === 0 && <li className="quiet-text">None now.</li>}
                 {failures.map((f) => (
                   <li key={f.file_id} title={f.error}>
-                    <span className="folder-path">{f.path}</span>
+                    <span className="folder-path" title={f.path}>{f.path}</span>
                     <span className="folder-state">{f.error}</span>
                   </li>
                 ))}

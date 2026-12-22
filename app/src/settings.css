@@ -158,6 +158,15 @@
   min-height: 30px;
 }
 
+.read-images {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  white-space: nowrap;
+  font-size: 13px;
+}
+
 .folder-path {
   flex: 1 1 200px;
   min-width: 0;
