@@ -252,11 +252,11 @@ pub fn folders(command: FoldersCommand) -> Result<()> {
             let shown = render::folder_line_for(&folder.path, home.as_deref());
             say([if on {
                 format!(
-                    "Text in the pictures and scanned pages of {shown} will be read and can be searched."
+                    "Text in the pictures and scans of {shown} will be read and can be searched."
                 )
             } else {
                 format!(
-                    "Text in the pictures and scanned pages of {shown} will not be read. The text already read has been removed."
+                    "Text in the pictures and scans of {shown} will not be read. The text already read has been removed."
                 )
             }])
         }

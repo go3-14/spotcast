@@ -538,3 +538,86 @@ fn a_child_that_cannot_start_leaves_the_job_to_retry() {
     });
     engine.stop();
 }
+
+/// Copies a folder and everything in it. Used for the library's folder alone in a test.
+fn copy_dir(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+/// Scanned pages wait for the OCR reader while the folder has the switch on. They depend on the
+/// contents setting only: photos off keeps them waiting and the reader problem shown, contents
+/// off takes them away.
+#[test]
+fn scanned_pages_wait_for_the_reader_and_follow_contents_not_photos() {
+    let Some(models) =
+        require_library("scanned_pages_wait_for_the_reader_and_follow_contents_not_photos")
+    else {
+        return;
+    };
+    let home = Home::new();
+    let folder = home.dir.path().join("docs");
+    write(
+        &folder,
+        "scan.pdf",
+        &pdf(&[Page::Text(&["Readable first page."]), Page::Picture]),
+    );
+    // A models folder with the library only, so the OCR reader is missing.
+    let library_only = home.dir.path().join("models");
+    copy_dir(&models.join("pdfium"), &library_only.join("pdfium"));
+    let engine = start(&home, &library_only, Limits::default());
+    let mut client = Client::connect(&home.socket());
+    client.add_folder(&folder);
+    wait_for_pages(&mut client, "readable", "scan.pdf");
+    client.ok(Body::SetFolder {
+        path: folder.display().to_string(),
+        read_images: true,
+    });
+    let hint = |problems: &[String]| problems.iter().any(|p| p.contains("spotcast ocr setup"));
+    wait_until("the scanned page to wait for the reader", WAIT, || {
+        client.status().image_text.waiting == 1
+    });
+    let status = client.status();
+    assert_eq!(status.image_text.model, "missing");
+    assert!(hint(&status.problems), "{:?}", status.problems);
+    assert!(
+        status
+            .problems
+            .iter()
+            .any(|p| p.contains("pictures and scans")),
+        "{:?}",
+        status.problems
+    );
+
+    // Photos off: the scanned page still waits, and the reader is still needed.
+    client.ok(Body::ChangeSettings {
+        contents: None,
+        photos: Some(false),
+        battery: None,
+        excluded: None,
+    });
+    let status = client.status();
+    assert_eq!(status.image_text.waiting, 1, "scans need only the contents");
+    assert!(hint(&status.problems), "{:?}", status.problems);
+
+    // Contents off: the scanned page is switched off, so nothing is waiting or a problem.
+    client.ok(Body::ChangeSettings {
+        contents: Some(false),
+        photos: None,
+        battery: None,
+        excluded: None,
+    });
+    wait_until("the scanned page to be switched off", WAIT, || {
+        let s = client.status();
+        s.image_text.waiting == 0 && !hint(&s.problems)
+    });
+    engine.stop();
+}

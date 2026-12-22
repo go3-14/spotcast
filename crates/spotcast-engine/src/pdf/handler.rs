@@ -122,7 +122,10 @@ impl PdfHandler {
             Err(e) => return Err(io_error(&e)),
         };
         if self.stored_hash(id)?.as_deref() == Some(hash.as_slice()) {
-            return Ok(Box::new(|_| Ok(())));
+            // The contents did not change, so there is no text to read. A job for the
+            // scanned pages may have stopped because the file was touched; queue it again if
+            // pages are still unread.
+            return Ok(Box::new(move |tx| scanned::requeue_unread(tx, id)));
         }
         match read_document(&exe, &library, path, &self.child.limits) {
             Ok(pages) => Ok(save(id, hash, pages)),

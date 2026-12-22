@@ -29,15 +29,20 @@ pub(crate) fn info(settings: &UserSettings) -> SettingsInfo {
 pub(crate) fn disabled_kinds(settings: &UserSettings) -> Vec<JobKind> {
     let mut kinds = Vec::new();
     if !settings.contents {
-        kinds.extend([JobKind::Text, JobKind::Pdf, JobKind::Embed]);
+        // Scanned pages are the text of a document, so only the contents setting covers them.
+        kinds.extend([
+            JobKind::Text,
+            JobKind::Pdf,
+            JobKind::Embed,
+            JobKind::ScannedPdf,
+        ]);
     }
     if !settings.photos {
         kinds.push(JobKind::Image);
     }
-    // Text in pictures and in scanned pages needs both: it is OCR work, and a picture's text
-    // or a PDF's text.
+    // Text in pictures needs both: it is a picture's text, and it is OCR work.
     if !settings.photos || !settings.contents {
-        kinds.extend([JobKind::ImageText, JobKind::ScannedPdf]);
+        kinds.push(JobKind::ImageText);
     }
     kinds
 }

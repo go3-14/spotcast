@@ -19,7 +19,7 @@ pub struct OcrArgs {
 
 #[derive(Subcommand)]
 pub enum OcrCommand {
-    /// Download the reader of text in pictures and scanned pages (about 31 MB). They are read
+    /// Download the reader of text in pictures and scans (about 31 MB). They are read
     /// only in the folders that have text in pictures switched on.
     Setup,
 }

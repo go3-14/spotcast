@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use sha2::Digest;
 use spotcast_core::documents;
 use spotcast_core::jobs::{self, JobKind};
 use spotcast_core::queue::{Queue, Step};
@@ -18,6 +19,7 @@ use spotcast_models::RgbImage;
 
 use super::ScannedPdfHandler;
 use crate::image_text::{SharedReader, TextReader, TextReaderSource};
+use crate::pdf::PdfHandler;
 use crate::pdf::{Child, LibrarySource, Limits};
 
 /// Called with the shade of each page before its text is returned, so that a test can change
@@ -129,6 +131,8 @@ impl Harness {
         fs::write(&pdf, b"the bytes of a scanned file").unwrap();
         let meta = fs::metadata(&pdf).unwrap();
         let (size, mtime) = (meta.len() as i64, system_time_ns(meta.modified().unwrap()));
+        // The real hash, so that the PDF job finds the contents unchanged.
+        let hash = sha2::Sha256::digest(fs::read(&pdf).unwrap()).to_vec();
         let (folder_id, file_id) = db
             .write(|tx| {
                 tx.execute(
@@ -138,8 +142,8 @@ impl Harness {
                 let folder = tx.last_insert_rowid();
                 tx.execute(
                     "INSERT INTO files (folder_id, path, name, kind, size, mtime_ns, content_hash) \
-                     VALUES (?1, ?2, 'scan.pdf', 'pdf', ?3, ?4, x'01')",
-                    (folder, pdf.display().to_string(), size, mtime),
+                     VALUES (?1, ?2, 'scan.pdf', 'pdf', ?3, ?4, ?5)",
+                    (folder, pdf.display().to_string(), size, mtime, hash),
                 )?;
                 let id = tx.last_insert_rowid();
                 documents::store_scanned_pages(tx, id, scanned_pages)?;
@@ -437,6 +441,113 @@ fn without_the_library_or_the_reader_the_job_waits_and_is_not_work_left() {
     h.source.installed.store(false, Ordering::SeqCst);
     let queue = h.queue(h.handler(child, true, Duration::from_secs(10)));
     assert!(matches!(queue.run_once().unwrap(), Step::Idle { .. }));
-    assert_eq!(queue.status().unwrap().waiting_image_text, 1);
+    let status = queue.status().unwrap();
+    assert_eq!(
+        (status.waiting_scanned_pdf, status.waiting_image_text),
+        (1, 0)
+    );
     assert!(h.reads().is_empty());
+}
+
+/// Touching a PDF (new modified time, same bytes) while its pages are read must not leave the
+/// rest unread. The scanned job sees the new time and ends; the scanner then queues the PDF,
+/// whose contents are unchanged, and that queues the unread pages again.
+#[test]
+fn a_touched_pdf_gets_its_unread_pages_read_once_and_page_one_is_not_read_again() {
+    let h = Harness::new(&[1, 2, 3]);
+    let child = script(h.child_dir.path(), "");
+    let scanned_handler = h.handler(child.clone(), true, Duration::from_secs(10));
+    let pdf_handler = PdfHandler::new(
+        h.db.clone(),
+        Arc::new(Library(true)),
+        Child {
+            exe: Some(child),
+            limits: Limits::default(),
+        },
+    );
+    let queue = Queue::new(
+        h.db.clone(),
+        vec![
+            Arc::new(scanned_handler) as Arc<dyn spotcast_core::queue::JobHandler>,
+            Arc::new(pdf_handler) as Arc<dyn spotcast_core::queue::JobHandler>,
+        ],
+        Arc::new(NoBattery),
+        Arc::new(SystemClock),
+    )
+    .unwrap();
+    // Page 1 is read; the job goes back to the queue for page 2.
+    assert!(matches!(queue.run_once().unwrap(), Step::Ran { .. }));
+    assert_eq!(h.reads(), vec![1]);
+
+    // The file is touched on disk. The scanned job runs with the row it was queued with, sees
+    // the new time, and ends without writing.
+    let later = std::time::SystemTime::now() + Duration::from_secs(60);
+    fs::File::options()
+        .write(true)
+        .open(&h.pdf)
+        .unwrap()
+        .set_modified(later)
+        .unwrap();
+    assert!(matches!(queue.run_once().unwrap(), Step::Ran { .. }));
+    assert_eq!(
+        h.count("SELECT count(*) FROM jobs WHERE kind = 'scanned_pdf'"),
+        0
+    );
+
+    // The scanner records the new time and queues the PDF.
+    h.db.write(|tx| {
+        tx.execute(
+            "UPDATE files SET mtime_ns = ?1 WHERE id = ?2",
+            (system_time_ns(later), h.file_id),
+        )?;
+        jobs::enqueue(tx, h.file_id, JobKind::Pdf, 0)
+    })
+    .unwrap();
+    h.drain(&queue);
+    assert_eq!(h.reads(), vec![1, 2, 3], "each page is read once");
+    assert_eq!(
+        h.ocr_pages(),
+        "1:words of page 1 | 2:words of page 2 | 3:words of page 3"
+    );
+    assert_eq!(
+        h.count("SELECT count(*) FROM scanned_pages WHERE engine IS NULL"),
+        0
+    );
+    assert_eq!(
+        h.count("SELECT count(*) FROM jobs WHERE kind = 'scanned_pdf'"),
+        0
+    );
+}
+
+/// Scanned pages depend on the contents setting only. Photos off must not stop them, and
+/// contents off must.
+#[test]
+fn scanned_pages_follow_the_contents_setting_and_not_photos() {
+    use crate::settings_api::disabled_kinds;
+    use spotcast_core::user_settings::{Battery, UserSettings};
+
+    let photos_off = UserSettings {
+        photos: false,
+        ..UserSettings::default()
+    };
+    let disabled = disabled_kinds(&photos_off);
+    assert!(!disabled.contains(&JobKind::ScannedPdf));
+    assert!(disabled.contains(&JobKind::ImageText));
+    let contents_off = UserSettings {
+        contents: false,
+        ..UserSettings::default()
+    };
+    assert!(disabled_kinds(&contents_off).contains(&JobKind::ScannedPdf));
+
+    let h = Harness::new(&[2]);
+    let child = script(h.child_dir.path(), "");
+    let queue = h.queue(h.handler(child, true, Duration::from_secs(10)));
+    queue.set_gates(disabled, Battery::Slow);
+    h.drain(&queue);
+    assert_eq!(h.reads(), vec![2], "the page is read with photos off");
+    let status = queue.status().unwrap();
+    assert_eq!(
+        (status.waiting_scanned_pdf, status.waiting_image_text),
+        (0, 0)
+    );
 }
