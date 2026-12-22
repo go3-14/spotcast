@@ -98,6 +98,22 @@ The rule is applied as written and it is not clearly wrong. The cost is that Min
 Chinese sets it scores 0.05 and 0.25, against 0.95 and 0.94 for e5. Spotcast's product choice depends on whether other
 languages matter. The main session decides.
 
+## In the engine
+
+Measured in a release build with the real all-MiniLM-L6-v2 model (int8), in one process running the text and embed jobs of the queue. The folder was 300 scientific abstracts (title and text) sampled from the SciFact set with a fixed seed. The time is the queue only, not the scan, and it includes one model load.
+
+| Measure | Value |
+|---|---|
+| Text files | 300 |
+| Passages | 574 |
+| Queue time | 5.5 s |
+| Files per second | 54.3 |
+| Passages per second | 103.9 |
+| Peak RSS during the queue | 79 MB |
+| RSS after the model is unloaded | 37 MB |
+
+The peak is the high-water mark of the test process, not of the `spotcastd` daemon, so the daemon's own peak was not measured.
+
 ## Caveats
 
 - The sets are public. They are not a person's own files, and the sample of 2,000 documents is smaller than the full

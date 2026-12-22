@@ -103,7 +103,7 @@ PDF, DOCX and PPTX files give text as plain files do, in the same `sections` tab
 
 **PDF reading** (decision 14). pdfium is a C++ library, so it never runs inside the engine. For each PDF the engine starts its own program as a child, `spotcastd --read-pdf LIBRARY`, and gives it the path on stdin. The child loads pdfium, prints one JSON line per page and exits.
 
-- The library is downloaded only by `spotcast documents setup`, pinned by size and SHA-256 (`spotcast-models`, `pdfium.rs`). Until it is there, PDF jobs stay queued and blocked, and `status` says how to get it. Other documents are not affected.
+- The library is downloaded only by `spotcast documents setup` (which also fetches the text model), pinned by size and SHA-256 (`spotcast-models`, `pdfium.rs`). Until it is there, PDF jobs stay queued and blocked, and `status` says how to get it. Other documents are not affected.
 - Each line is `{"page":N,"text":"...","scanned":bool}`. A page that cannot be read is empty; a document where every page fails is damaged. The end is `{"done":true}`, or `{"error":"encrypted"|"damaged"|"library"}`. The child never writes to stderr.
 - A word split over a line end is joined: pdfium drops the hyphen and marks the break with U+0002, which is removed. Other line ends are kept as they are.
 - `scanned` is true when a page has fewer than 16 characters that are not spaces and one picture covers at least half of the page. The pages are saved in `scanned_pages`.
@@ -128,7 +128,8 @@ The splitter (`crates/spotcast-core/src/passages.rs`) is pure and knows no model
 
 Passage vectors make meaning search possible. Search does not use them yet, so this only fills the index.
 
-- **Keys.** A passage model has a key, such as `e5-small/int8/v1`. A new model, or a new way of cutting, gets a new key. A file's passages were cut for one key, so an index holds the vectors of its own key only. When the key changes, each file is cut and embedded again, and the old passages go with their vectors.
+- **Model.** The engine uses all-MiniLM-L6-v2 at int8 (decision 15), with the key `minilm-l6/int8/v1` (`passage_model.rs`). Passages are embedded one per call to the encoder, which is batch size 1: the benchmark found it the fastest, and an int8 vector then does not depend on the passages next to it. The model's files are downloaded by `spotcast documents setup`, about 24 MB.
+- **Keys.** A passage model has a key, such as `minilm-l6/int8/v1`. A new model, or a new way of cutting, gets a new key. A file's passages were cut for one key, so an index holds the vectors of its own key only. When the key changes, each file is cut and embedded again, and the old passages go with their vectors.
 - **Jobs.** An embed job is one file, with priority -2, below text and photos. Text that is stored with sections queues one. An unchanged hash changes nothing. A file that is emptied, cleared, or removed loses its row, passages, vectors and job (`embed::forget` is called wherever sections are deleted). At start, files with text and no finished passages for the key get a job, unless they already have one in any state.
 - **A run.** The model loads for the first run that needs it, and is freed after a minute idle, as for photos.
   1. If the file has no row for the key, its sections are split with the default `ChunkConfig`. The passages and the row (not done) are saved in one transaction, but only if the file's sections still have the same ids. A heading is counted in the room kept for each passage: its first 32 tokens and a line end.
