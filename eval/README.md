@@ -53,5 +53,9 @@ SHA-256 in the script.
 - **XQuAD** (commit `7d30520c717524000f0d9d2f9c10a069acd9d285`, English, German, Spanish, Hindi, Chinese). Licensed
   [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/), which requires share-alike for derived data.
 
-None of these sets is a person's own files. The text is never committed. The text models are downloaded by
+`eval/make_search_set.py` builds the corpus of the combined search test from XQuAD-en and SciFact and picks the
+test queries (`search_queries.json`), and `eval/run_search_eval.sh` runs them through the real search. The 15
+generated queries contain some titles and words of those two sets, under their licences above.
+
+None of these sets is a person's own files. Apart from that, the text is never committed. The text models are downloaded by
 `ensure` in the benchmark script and verified against pinned hashes; their licences are MIT or Apache-2.0 upstream.

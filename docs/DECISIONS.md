@@ -139,3 +139,23 @@ The lowest score of a resized or cropped copy was 0.88, so copies are far above 
 **Why:** on the three English sets (SciFact, NFCorpus, XQuAD-en, sampled from the public data) the English score was 0.681 for MiniLM int8, 0.694 for bge-small int8 and 0.676 for e5-small int8. All three are within 2 points, so they are equal. multilingual-e5-small passes the speed test (38.5 passages per second at 4 threads) but peaks at 614 MiB, above the 400 MiB limit. MiniLM int8 is the fastest of the equals at 89 passages per second, with a peak of 202 MiB.
 
 **Costs:** MiniLM is English only. On the Hindi and Chinese XQuAD sets it scores 0.05 and 0.25, against about 0.94 for e5. Passages are cut at 256 tokens, which cuts most long SciFact and NFCorpus abstracts. Int8 vectors depend a little on batch composition (lowest cosine 0.993 against the same passage embedded alone). Timings were measured on a loaded laptop, so they are noisy. The e5 scores would matter if other languages became a requirement, and the rule would need to be revisited then.
+
+## 16. One list by rank fusion, and passages need a score of 0.30
+
+**Decision:** good name matches (exact, start, word start, contains) stay on top. Keyword hits, meaning hits and weak name matches are fused by reciprocal rank fusion, score = sum of 1/(60 + rank). A passage counts for meaning search only if its cosine score is at least 0.30 (`MIN_MEANING_SCORE`), and at most 20 files are found by meaning.
+
+**Why ranks:** a bm25 score, a fuzzy name score and a cosine score cannot be compared, and ranks can. The constant 60 is the common one; with it, a file that two lists agree on beats the first file of one list. Good name matches are not fused, so that typing a file's name always gives that file first.
+
+**Why 0.30:** the model gives a score for any text. The rule was fixed before measuring: the highest cut-off, in steps of 0.05, that keeps at least 95% of the correct hits that were in the top 10 without one. It was measured on 1,455 XQuAD-en and SciFact questions that are not among the test queries (19 of them are never searched by meaning), and 50 texts that have nothing to do with the documents (`eval/unrelated_queries.txt`).
+
+| Cut-off | Correct hits kept (of 1,415) | Unrelated texts with a file (of 50) | Files shown for an unrelated text |
+|---|---|---|---|
+| 0.00 | 100% | 50 | 20.00 |
+| 0.20 | 99.9% | 46 | 5.74 |
+| 0.25 | 99.4% | 27 | 1.38 |
+| 0.30 | 98.1% | 10 | 0.30 |
+| 0.35 | 94.98% | 3 | 0.06 |
+| 0.40 | 91.4% | 1 | 0.02 |
+
+**Costs:** 0.35 misses the 95% rule by one hit and would show fewer unrelated files. At 0.30, 10 of 50 unrelated texts still show a file, below any keyword hits. The measurement is on short English articles and abstracts; a person's own files may score differently. On the 50 test queries the fused list has Recall@10 0.94, against 0.24 for names and keywords that need every word, and 0.92 for a keyword search that needs any word. The last has the higher mean reciprocal rank (0.91 against 0.87): see [the report](../eval/reports/2026-12-22-combined-search.md).
+
