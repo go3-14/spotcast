@@ -85,7 +85,7 @@ describe("opening, showing and copying", () => {
     const f = await withResults("a", [wire(1, "a.txt")]);
     await userEvent.keyboard("{Enter}");
     expect(f.backend.act).toHaveBeenCalledTimes(1);
-    expect(f.backend.act).toHaveBeenCalledWith("open_file", { fileId: 1, path: "/home/u/Docs/a.txt" });
+    expect(f.backend.act).toHaveBeenCalledWith("open_file", { fileId: 1, path: "/home/u/Docs/a.txt", page: null, line: null });
   });
 
   it("Enter launches the selected app by its id only", async () => {
@@ -97,7 +97,7 @@ describe("opening, showing and copying", () => {
   it("a double click opens the row", async () => {
     const f = await withResults("a", [wire(1, "a.txt"), wire(2, "b.txt")]);
     await userEvent.dblClick(rows()[1]!);
-    expect(f.backend.act).toHaveBeenCalledWith("open_file", { fileId: 2, path: "/home/u/Docs/b.txt" });
+    expect(f.backend.act).toHaveBeenCalledWith("open_file", { fileId: 2, path: "/home/u/Docs/b.txt", page: null, line: null });
   });
 
   it("Ctrl+Enter shows the file in its folder", async () => {
@@ -193,7 +193,7 @@ describe("the action menu", () => {
     expect(screen.queryByRole("menu")).toBeNull();
     await userEvent.keyboard("{Enter}");
     expect(f.backend.act).toHaveBeenCalledTimes(1);
-    expect(f.backend.act).toHaveBeenCalledWith("open_file", { fileId: 2, path: "/home/u/Docs/b.txt" });
+    expect(f.backend.act).toHaveBeenCalledWith("open_file", { fileId: 2, path: "/home/u/Docs/b.txt", page: null, line: null });
   });
 
   it("a right click on another row closes the menu and opens one for that row", async () => {
@@ -205,7 +205,7 @@ describe("the action menu", () => {
     expect(screen.getByRole("menu")).toBeTruthy();
     await userEvent.keyboard("{Enter}");
     expect(f.backend.act).toHaveBeenCalledTimes(1);
-    expect(f.backend.act).toHaveBeenCalledWith("open_file", { fileId: 2, path: "/home/u/Docs/b.txt" });
+    expect(f.backend.act).toHaveBeenCalledWith("open_file", { fileId: 2, path: "/home/u/Docs/b.txt", page: null, line: null });
   });
 
   it("changing the view closes the menu", async () => {
@@ -306,7 +306,7 @@ describe("the action menu", () => {
     expect(rows()[1]!.getAttribute("aria-selected")).toBe("true");
     expect(screen.getByRole("menu")).toBeTruthy();
     await userEvent.keyboard("{Enter}");
-    expect(f.backend.act).toHaveBeenCalledWith("open_file", { fileId: 2, path: "/home/u/Docs/b.txt" });
+    expect(f.backend.act).toHaveBeenCalledWith("open_file", { fileId: 2, path: "/home/u/Docs/b.txt", page: null, line: null });
   });
 });
 
@@ -399,6 +399,29 @@ describe("the pure parts", () => {
     const app = { kind: "app" as const, id: "a.desktop" } as Parameters<typeof actionsFor>[0];
     expect(commandFor(app, "reveal")).toBeNull();
     expect(footerHints(null)).toBe("Esc close");
+  });
+
+  it("sends the page of a document and the line of text to open, and nothing extra for photos", () => {
+    const pdf = { ...fileItem(wire(4, "paper.pdf"), "file"), page: 3, line: null };
+    expect(commandFor(pdf, "open")).toEqual({
+      command: "open_file",
+      args: { fileId: 4, path: "/home/u/Docs/paper.pdf", page: 3, line: null },
+    });
+    const text = { ...fileItem(wire(5, "notes.md"), "file"), page: null, line: 12 };
+    expect(commandFor(text, "open")).toEqual({
+      command: "open_file",
+      args: { fileId: 5, path: "/home/u/Docs/notes.md", page: null, line: 12 },
+    });
+    const photo = { ...fileItem(wire(6, "p.jpg"), "photo"), page: 2, line: 2 };
+    expect(commandFor(photo, "open")).toEqual({
+      command: "open_file",
+      args: { fileId: 6, path: "/home/u/Docs/p.jpg" },
+    });
+    // Reveal and copy never carry a position.
+    expect(commandFor(pdf, "reveal")).toEqual({
+      command: "reveal_file",
+      args: { fileId: 4, path: "/home/u/Docs/paper.pdf" },
+    });
   });
 
   it("turns any error into a sentence", () => {

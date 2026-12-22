@@ -18,6 +18,7 @@ use std::sync::OnceLock;
 use spotcast_platform::apps::{self, AppError, LaunchCommand};
 use spotcast_platform::launch;
 use spotcast_platform::open::{self, OpenError};
+use spotcast_platform::open_at::Location;
 use spotcast_platform::paths;
 use spotcast_proto::{Body, FileRef, ReplyBody, error_code};
 use tauri::AppHandle;
@@ -41,7 +42,8 @@ pub trait Engine {
 }
 
 pub trait Opener {
-    fn open(&self, path: &Path) -> Result<(), OpenError>;
+    /// Opens the file, at the page or line when the program can show it there.
+    fn open(&self, path: &Path, location: Location) -> Result<(), OpenError>;
     fn reveal(&self, path: &Path) -> Result<(), OpenError>;
 }
 
@@ -91,11 +93,17 @@ fn existing(deps: &Deps, file_id: i64, path: &str) -> Result<FileRef, String> {
 /// Opens an indexed file. `accepted` is called once the engine has confirmed the file and
 /// before opening starts, so the launcher can go away first. Opening can take a second or
 /// so; a failure comes back as the error.
-pub fn file_open(deps: &Deps, file_id: i64, path: &str, accepted: &dyn Fn()) -> Result<(), String> {
+pub fn file_open(
+    deps: &Deps,
+    file_id: i64,
+    path: &str,
+    location: Location,
+    accepted: &dyn Fn(),
+) -> Result<(), String> {
     let file = existing(deps, file_id, path)?;
     accepted();
     deps.opener
-        .open(Path::new(&file.path))
+        .open(Path::new(&file.path), location)
         .map_err(|e| e.to_string())?;
     // Ranks the file higher next time. Not recording it does not matter to the user.
     let _ = deps.engine.ask(Body::Used {
@@ -200,8 +208,8 @@ impl Engine for Link {
 struct System;
 
 impl Opener for System {
-    fn open(&self, path: &Path) -> Result<(), OpenError> {
-        open::open_with_env(path, &child_env_changes())
+    fn open(&self, path: &Path, location: Location) -> Result<(), OpenError> {
+        open::open_at_with_env(path, location, &child_env_changes())
     }
 
     fn reveal(&self, path: &Path) -> Result<(), OpenError> {
@@ -266,10 +274,23 @@ where
     .map_err(|e| e.to_string())?
 }
 
+/// The page and line the page sent, checked: a number of 0, or one that is not a real place, is
+/// dropped. The file still opens, at its start.
+pub fn location_for(page: Option<u32>, line: Option<u32>) -> Location {
+    Location { page, line }.checked()
+}
+
 #[tauri::command]
-pub async fn open_file(app: AppHandle, file_id: i64, path: String) -> Result<(), String> {
+pub async fn open_file(
+    app: AppHandle,
+    file_id: i64,
+    path: String,
+    page: Option<u32>,
+    line: Option<u32>,
+) -> Result<(), String> {
+    let location = location_for(page, line);
     run(app, true, move |deps, accepted| {
-        file_open(deps, file_id, &path, accepted)
+        file_open(deps, file_id, &path, location, accepted)
     })
     .await
 }
@@ -298,6 +319,8 @@ pub async fn launch_app(app: AppHandle, id: String) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
+
+    use spotcast_platform::open_at::MAX_POSITION;
 
     use super::*;
 
@@ -356,11 +379,13 @@ mod tests {
     struct FakeOpener {
         fail: bool,
         calls: RefCell<Vec<(&'static str, PathBuf)>>,
+        locations: RefCell<Vec<Location>>,
     }
 
     impl Opener for FakeOpener {
-        fn open(&self, path: &Path) -> Result<(), OpenError> {
+        fn open(&self, path: &Path, location: Location) -> Result<(), OpenError> {
             self.calls.borrow_mut().push(("open", path.to_path_buf()));
+            self.locations.borrow_mut().push(location);
             if self.fail {
                 Err(OpenError::Failed)
             } else {
@@ -452,7 +477,7 @@ mod tests {
         let clip = FakeClipboard::default();
         let accepted = Cell::new(false);
         let result = with_deps(&engine, &opener, &spawner, &clip, |deps| {
-            file_open(deps, 7, "/x/a", &|| accepted.set(true))
+            file_open(deps, 7, "/x/a", Location::default(), &|| accepted.set(true))
         });
         assert_eq!(result, Err(NOT_IN_INDEX.to_string()));
         assert!(opener.calls.borrow().is_empty());
@@ -485,7 +510,7 @@ mod tests {
         let spawner = FakeSpawner::default();
         let clip = FakeClipboard::default();
         let result = with_deps(&engine, &opener, &spawner, &clip, |deps| {
-            file_open(deps, 7, "/x/a", &no_op)
+            file_open(deps, 7, "/x/a", Location::default(), &no_op)
         });
         assert_eq!(result, Err(GONE.to_string()));
         assert!(opener.calls.borrow().is_empty());
@@ -499,7 +524,7 @@ mod tests {
         let spawner = FakeSpawner::default();
         let clip = FakeClipboard::default();
         let result = with_deps(&engine, &opener, &spawner, &clip, |deps| {
-            file_open(deps, 7, "/somewhere/else.txt", &no_op)
+            file_open(deps, 7, "/somewhere/else.txt", Location::default(), &no_op)
         });
         assert_eq!(result, Ok(()));
         assert_eq!(
@@ -509,6 +534,50 @@ mod tests {
         assert_eq!(
             engine.used(),
             vec![("file".to_string(), "/home/u/Docs/real.txt".to_string())]
+        );
+    }
+
+    #[test]
+    fn a_position_is_handed_to_the_opener() {
+        let engine = FakeEngine::file("/x/a.pdf", true);
+        let opener = FakeOpener::default();
+        let spawner = FakeSpawner::default();
+        let clip = FakeClipboard::default();
+        let page = Location {
+            page: Some(3),
+            line: None,
+        };
+        let result = with_deps(&engine, &opener, &spawner, &clip, |deps| {
+            file_open(deps, 7, "/x/a.pdf", page, &no_op)
+        });
+        assert_eq!(result, Ok(()));
+        assert_eq!(opener.locations.borrow().as_slice(), &[page]);
+        assert_eq!(
+            engine.used(),
+            vec![("file".to_string(), "/x/a.pdf".to_string())]
+        );
+    }
+
+    #[test]
+    fn a_position_outside_the_valid_range_is_dropped_before_opening() {
+        assert_eq!(location_for(Some(0), Some(0)), Location::default());
+        assert_eq!(
+            location_for(Some(MAX_POSITION + 1), None),
+            Location::default()
+        );
+        assert_eq!(
+            location_for(Some(12), None),
+            Location {
+                page: Some(12),
+                line: None
+            }
+        );
+        assert_eq!(
+            location_for(None, Some(MAX_POSITION)),
+            Location {
+                page: None,
+                line: Some(MAX_POSITION)
+            }
         );
     }
 
@@ -539,7 +608,9 @@ mod tests {
         let clip = FakeClipboard::default();
         let accepted = Cell::new(0);
         let result = with_deps(&engine, &opener, &spawner, &clip, |deps| {
-            file_open(deps, 7, "/x/a", &|| accepted.set(accepted.get() + 1))
+            file_open(deps, 7, "/x/a", Location::default(), &|| {
+                accepted.set(accepted.get() + 1)
+            })
         });
         assert_eq!(result, Err(OpenError::Failed.to_string()));
         assert_eq!(accepted.get(), 1);
@@ -575,7 +646,7 @@ mod tests {
             let spawner = FakeSpawner::default();
             let clip = FakeClipboard::default();
             let result = with_deps(&engine, &opener, &spawner, &clip, |deps| {
-                file_open(deps, 7, name, &no_op)
+                file_open(deps, 7, name, Location::default(), &no_op)
             });
             assert_eq!(result, Ok(()));
             assert_eq!(opener.calls.borrow()[0].1, PathBuf::from(name));

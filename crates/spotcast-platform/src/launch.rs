@@ -146,6 +146,27 @@ pub(crate) fn start_with_env(
     runtime_dir: Option<&OsStr>,
     env: &[(OsString, Option<OsString>)],
 ) -> io::Result<Child> {
+    start_with_output(
+        argv,
+        working_dir,
+        path_var,
+        runtime_dir,
+        env,
+        std::process::Stdio::null(),
+    )
+}
+
+/// `start_with_env` with the program's standard output set to `stdout`. A short query reads
+/// it with `Stdio::piped()`.
+#[cfg(unix)]
+pub(crate) fn start_with_output(
+    argv: &[OsString],
+    working_dir: Option<&Path>,
+    path_var: Option<&OsStr>,
+    runtime_dir: Option<&OsStr>,
+    env: &[(OsString, Option<OsString>)],
+    stdout: std::process::Stdio,
+) -> io::Result<Child> {
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
 
@@ -163,7 +184,7 @@ pub(crate) fn start_with_env(
     command
         .args(&words[1..])
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(stdout)
         .stderr(Stdio::null())
         // Its own process group, so a signal sent to ours does not reach it.
         .process_group(0);

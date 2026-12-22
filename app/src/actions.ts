@@ -46,7 +46,11 @@ export function commandFor(
   const args = { fileId: item.id, path: item.path };
   switch (action) {
     case "open":
-      return { command: "open_file", args };
+      // A document opens at the page or line of the match. Photos have none, so they open as before.
+      return {
+        command: "open_file",
+        args: item.kind === "file" ? { ...args, page: item.page, line: item.line } : args,
+      };
     case "reveal":
       return { command: "reveal_file", args };
     case "copy":
