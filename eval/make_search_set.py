@@ -94,6 +94,9 @@ def main():
     corpus.mkdir(parents=True, exist_ok=True)
     for old in corpus.glob("*.txt"):
         old.unlink()
+    # The runner's index is of the old files.
+    for old in OUT.glob("index.db*"):
+        old.unlink()
     documents = {}
     for key, data in (("xquad", xquad), ("scifact", scifact)):
         for doc in data["corpus"]:
