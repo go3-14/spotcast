@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use spotcast_core::check;
 use spotcast_core::documents;
 use spotcast_core::embed as core_embed;
 use spotcast_core::image_text as core_image_text;
@@ -40,6 +41,9 @@ use crate::settings_api;
 use crate::shared::{Admission, Registry, Shared, ShutdownHandle, lock};
 use crate::{Config, StartError, conn};
 
+/// Present in the data folder while an engine runs. Found at start, it says that the last
+/// run did not end cleanly, so the database is checked.
+const RUNNING_MARKER: &str = "engine.running";
 const STOP_WAIT: Duration = Duration::from_secs(3);
 /// The text model is freed this long after the last search.
 pub const QUERY_MODEL_UNLOAD_AFTER: Duration = Duration::from_secs(10 * 60);
@@ -68,6 +72,8 @@ pub struct Engine {
     accept: Option<JoinHandle<()>>,
     closer: Option<ListenerCloser>,
     worker: Option<Worker>,
+    /// Removed by a clean stop.
+    marker: std::path::PathBuf,
     /// Held to keep the lock until the engine is gone.
     lock_file: Option<std::fs::File>,
 }
@@ -201,21 +207,18 @@ impl Engine {
         prepare_socket_dir(&config)?;
         instance::clear_stale_socket(&config.socket_path, "engine", "SPOTCAST_SOCKET")?;
 
-        let db = open_database(&config.data_dir)?;
-        let text = text(db.clone());
+        let marker = config.data_dir.join(RUNNING_MARKER);
+        let unclean = marker.try_exists()?;
+        drop(private_file(&marker)?);
         let passage_key = passage_models.key().to_string();
-        db.write(|tx| {
-            documents::enqueue_missing(tx)?;
-            core_photos::enqueue_missing(tx, photos::MODEL_KEY)?;
-            core_embed::enqueue_missing(tx, &passage_key)?;
-            core_image_text::enqueue_missing(tx, text_reader.key(), None)?;
-            spotcast_core::scanned::enqueue_missing(tx, text_reader.key(), None)?;
-            Ok(())
-        })?;
-        // The name index is loaded before the first scan, so that the scan misses nothing.
-        let names = Arc::new(NameIndex::load(&db.reader()?)?);
-        let usages = Usages::load(&db.reader()?)?;
-        let user = user_settings::load(&db.reader()?)?;
+        let Index {
+            db,
+            names,
+            usages,
+            user,
+            rebuilt,
+        } = open_index(&config.data_dir, unclean, &passage_key, text_reader.key())?;
+        let text = text(db.clone());
         let photo_index = Arc::new(PhotoIndex::new(photos::MODEL_KEY));
         let passage_index = Arc::new(PassageIndex::new(&passage_key));
         let sink: Arc<dyn ChangeSink> = Arc::new(Sinks(vec![
@@ -255,6 +258,7 @@ impl Engine {
             Arc::new(SystemPower),
             Arc::new(SystemClock),
         )?);
+        queue.keep_jobs_of_missing_files();
         queue.set_gates(settings_api::disabled_kinds(&user), user.battery);
         let worker = queue.start()?;
         let on_scan = scan_callback(&queue);
@@ -285,13 +289,14 @@ impl Engine {
             apps: Catalog::new(apps),
             usages,
             settings: Mutex::new(user),
+            index_rebuilt: rebuilt,
         });
         // The list is read in the background, so that starting does not wait for it.
         shared.apps.reload_in_background();
         let listener = match Listener::bind(&config.socket_path) {
             Ok(listener) => listener,
             Err(e) => {
-                let mut engine = Engine::unbound(shared, &config, worker, lock_file);
+                let mut engine = Engine::unbound(shared, &config, worker, lock_file, marker);
                 engine.stop_inner();
                 return Err(e.into());
             }
@@ -299,7 +304,7 @@ impl Engine {
         let closer = match listener.closer() {
             Ok(closer) => closer,
             Err(e) => {
-                let mut engine = Engine::unbound(shared, &config, worker, lock_file);
+                let mut engine = Engine::unbound(shared, &config, worker, lock_file, marker);
                 engine.stop_inner();
                 return Err(e.into());
             }
@@ -307,6 +312,7 @@ impl Engine {
         let accept = spawn_accept(shared.clone(), listener)?;
         eprintln!("spotcastd: started");
         Ok(Engine {
+            marker,
             shared,
             socket_path: config.socket_path,
             accept: Some(accept),
@@ -321,8 +327,10 @@ impl Engine {
         config: &Config,
         worker: Worker,
         lock_file: std::fs::File,
+        marker: std::path::PathBuf,
     ) -> Self {
         Engine {
+            marker,
             shared,
             socket_path: config.socket_path.clone(),
             accept: None,
@@ -365,6 +373,10 @@ impl Engine {
         if spotcast_platform::ipc::is_socket(&self.socket_path) {
             let _ = std::fs::remove_file(&self.socket_path);
         }
+        // Damage seen in this run keeps the marker, so the next start checks and repairs.
+        if !check::damage_seen() {
+            let _ = std::fs::remove_file(&self.marker);
+        }
         self.lock_file = None;
         eprintln!("spotcastd: stopped");
     }
@@ -388,11 +400,79 @@ fn prepare_socket_dir(config: &Config) -> Result<(), StartError> {
     Ok(())
 }
 
-fn open_database(data_dir: &Path) -> Result<Arc<Database>, StartError> {
+/// The database and what start reads from it.
+struct Index {
+    db: Arc<Database>,
+    names: Arc<NameIndex>,
+    usages: Usages,
+    user: user_settings::UserSettings,
+    /// The database was damaged and has been made again.
+    rebuilt: bool,
+}
+
+/// Opens the database, checks it after an unclean end, and reads what start needs. Damage
+/// found at any of these steps makes the database again, once.
+fn open_index(
+    data_dir: &Path,
+    unclean: bool,
+    passage_key: &str,
+    reader_key: &str,
+) -> Result<Index, StartError> {
     let path = data_dir.join("spotcast.db");
+    // Before the file is created below, in case a repair was stopped half way.
+    let swapped = check::finish_swap(&path)?;
     // Created here so that it is private from the start.
     drop(private_file(&path)?);
-    Ok(Arc::new(Database::open(&path)?))
+    let refused = |e| match e {
+        spotcast_core::Error::NotSpotcast => StartError::Other(format!(
+            "{} is not a Spotcast database, or its first part is destroyed. It was left as \
+             it is. Move it away and start Spotcast again, then add your folders again.",
+            path.display()
+        )),
+        e => StartError::from(e),
+    };
+    let opened = check::open(&path, unclean).map_err(refused)?;
+    let mut rebuilt = swapped || opened.rebuilt;
+    let index = match load(opened.db, passage_key, reader_key) {
+        Err(e) if check::is_damage(&e) => {
+            rebuilt = true;
+            load(
+                check::rebuild(&path).map_err(refused)?,
+                passage_key,
+                reader_key,
+            )
+        }
+        other => other,
+    };
+    let mut index = index.map_err(refused)?;
+    drop(private_file(&path)?);
+    // Whatever was reported so far has been repaired.
+    check::forget_damage();
+    index.rebuilt = rebuilt;
+    Ok(index)
+}
+
+fn load(db: Database, passage_key: &str, reader_key: &str) -> spotcast_core::Result<Index> {
+    let db = Arc::new(db);
+    db.write(|tx| {
+        documents::enqueue_missing(tx)?;
+        core_photos::enqueue_missing(tx, photos::MODEL_KEY)?;
+        core_embed::enqueue_missing(tx, passage_key)?;
+        core_image_text::enqueue_missing(tx, reader_key, None)?;
+        spotcast_core::scanned::enqueue_missing(tx, reader_key, None)?;
+        Ok(())
+    })?;
+    // The name index is loaded before the first scan, so that the scan misses nothing.
+    let names = Arc::new(NameIndex::load(&db.reader()?)?);
+    let usages = Usages::load(&db.reader()?)?;
+    let user = user_settings::load(&db.reader()?)?;
+    Ok(Index {
+        db,
+        names,
+        usages,
+        user,
+        rebuilt: false,
+    })
 }
 
 /// Wakes the queue after a scan that may have queued work. Short, because the watcher

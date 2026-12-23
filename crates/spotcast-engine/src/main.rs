@@ -11,6 +11,11 @@ fn main() -> ExitCode {
     // The PDF reader runs as this program's child. It is handled first, before any
     // configuration or signal handling. See decision 14 in DECISIONS.md.
     let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    if args.get(1).is_some_and(|arg| {
+        arg == spotcast_engine::pdf::FLAG || arg == spotcast_engine::pdf::RENDER_FLAG
+    }) {
+        outlive_stop_signals();
+    }
     if args
         .get(1)
         .is_some_and(|arg| arg == spotcast_engine::pdf::FLAG)
@@ -60,6 +65,21 @@ fn main() -> ExitCode {
         }
     }
 }
+
+/// `systemctl stop` and Ctrl-C signal the PDF children too. A child that died of that would
+/// have its file marked as unreadable, so it goes on and the engine waits for its answer.
+/// The engine still kills a child that takes too long.
+#[cfg(unix)]
+fn outlive_stop_signals() {
+    use signal_hook::consts::{SIGINT, SIGTERM};
+    for signal in [SIGTERM, SIGINT] {
+        // Catching the signal is what matters; the flag is never read.
+        let _ = signal_hook::flag::register(signal, Default::default());
+    }
+}
+
+#[cfg(not(unix))]
+fn outlive_stop_signals() {}
 
 #[cfg(unix)]
 fn stop_on_signals(shutdown: &ShutdownHandle) -> std::io::Result<()> {

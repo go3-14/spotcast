@@ -143,6 +143,26 @@ pub(super) fn unfinished(tx: &Transaction<'_>, job: &ClaimedJob) -> Result<()> {
     Ok(())
 }
 
+/// Queues the job again to run at `until`, without counting the try.
+pub(super) fn release(tx: &Transaction<'_>, job: &ClaimedJob, until: i64) -> Result<()> {
+    tx.execute(
+        "UPDATE jobs SET state = 'queued', attempts = attempts - 1, not_before = ?1 \
+         WHERE id = ?2 AND generation = ?3",
+        params![until, job.id, job.generation],
+    )?;
+    Ok(())
+}
+
+/// `release` for every running job. Only one batch runs at a time, so they are its jobs.
+pub(super) fn release_running(tx: &Transaction<'_>, until: i64) -> Result<()> {
+    tx.execute(
+        "UPDATE jobs SET state = 'queued', attempts = max(attempts - 1, 0), not_before = ?1 \
+         WHERE state = 'running'",
+        [until],
+    )?;
+    Ok(())
+}
+
 /// Queues the job again after a delay, or marks it failed. Does nothing if the job
 /// was queued again or removed in the meantime.
 pub(super) fn mark_failed(

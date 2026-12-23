@@ -366,6 +366,14 @@ fn status(shared: &Shared) -> Reply {
         shared.has_watcher() && chosen.iter().any(|f| f.state == FolderState::New);
     let mut problems = folder_problems(&chosen);
     problems.extend(watch.problem);
+    if spotcast_core::check::damage_seen() {
+        problems.push(DAMAGED_PROBLEM.to_string());
+    } else if shared.index_rebuilt {
+        problems.push(REBUILT_PROBLEM.to_string());
+    }
+    if queue.disk_full {
+        problems.push(DISK_FULL_PROBLEM.to_string());
+    }
     let photos = PhotoStatus {
         indexed: spotcast_core::photos::count(&conn, MODEL_KEY)?,
         // Photos switched off are not work that is left.
@@ -449,6 +457,10 @@ fn status(shared: &Shared) -> Reply {
         progress: progress::progress(shared)?,
     }))
 }
+
+const DAMAGED_PROBLEM: &str = "The index is damaged. Restart Spotcast to rebuild it.";
+const REBUILT_PROBLEM: &str = "The index was damaged and is being rebuilt.";
+const DISK_FULL_PROBLEM: &str = "The disk is full, so indexing is waiting. Free some space.";
 
 const IMAGE_TEXT_PROBLEM: &str = "Text in pictures and scans is switched on for a folder, but its \
      reader is not installed, so the pictures and scans are not read yet. Run \

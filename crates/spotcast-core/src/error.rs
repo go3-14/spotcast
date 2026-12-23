@@ -5,7 +5,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("database error: {0}")]
-    Sqlite(#[from] rusqlite::Error),
+    Sqlite(rusqlite::Error),
 
     #[error("file error: {0}")]
     Io(#[from] std::io::Error),
@@ -29,6 +29,15 @@ pub enum Error {
 
     #[error("the search was cancelled")]
     Cancelled,
+}
+
+impl From<rusqlite::Error> for Error {
+    /// Every database error passes here, so damage and a full disk are noticed wherever
+    /// they happen.
+    fn from(e: rusqlite::Error) -> Self {
+        crate::check::note(&e);
+        Error::Sqlite(e)
+    }
 }
 
 impl Error {

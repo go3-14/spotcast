@@ -15,6 +15,11 @@ pub(crate) const APPLICATION_ID: i64 = 0x5350_4354;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const STATEMENT_CACHE: usize = 64;
 
+/// The newest schema version this build knows.
+pub(crate) fn supported_version() -> i64 {
+    MIGRATIONS.len() as i64
+}
+
 /// The engine database. Writes go through one connection behind a lock. Readers are
 /// separate read-only connections, which WAL lets run while a write is in progress.
 pub struct Database {

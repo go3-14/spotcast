@@ -166,6 +166,8 @@ pub(crate) struct Shared {
     pub usages: Usages,
     /// The user's settings, as last saved.
     pub settings: Mutex<spotcast_core::user_settings::UserSettings>,
+    /// The database was damaged and was made again when this engine started.
+    pub index_rebuilt: bool,
 }
 
 impl Shared {
