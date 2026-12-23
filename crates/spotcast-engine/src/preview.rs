@@ -365,12 +365,11 @@ fn image(jpeg: &[u8], width: u32, height: u32) -> PreviewContent {
 fn decode_fresh(path: &Path, max_px: u32) -> Result<(Vec<u8>, u32, u32), &'static str> {
     let _slot = DECODES.enter();
     let bytes = read_plain_file(path)?;
-    let img = decode_photo_bytes(&bytes, path).map_err(|_| CANNOT_SHOW)?;
+    let decoded = decode_photo_bytes(&bytes, path).map_err(|_| CANNOT_SHOW)?;
     drop(bytes);
-    let (width, height) = img.dimensions();
-    // Never enlarged: `make_thumbnail` only shrinks.
-    let jpeg = make_thumbnail(&img, max_px).map_err(|_| CANNOT_SHOW)?;
-    Ok((jpeg, width, height))
+    // Never enlarged: `make_thumbnail` only shrinks. The size is the original's.
+    let jpeg = make_thumbnail(&decoded.image, max_px).map_err(|_| CANNOT_SHOW)?;
+    Ok((jpeg, decoded.width, decoded.height))
 }
 
 /// Reads a regular file. A link that replaced the file after it was indexed is not

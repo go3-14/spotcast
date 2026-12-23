@@ -49,7 +49,9 @@ fn every_supported_format_decodes() {
     ] {
         let path = dir.join(name);
         fs::write(&path, encode(&img, format)).unwrap();
-        let out = decode_photo(&path).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let out = decode_photo(&path)
+            .unwrap_or_else(|e| panic!("{name}: {e}"))
+            .image;
         assert_eq!(out.dimensions(), (40, 30), "{name}");
     }
     fs::remove_dir_all(&dir).unwrap();
@@ -90,7 +92,7 @@ fn a_gif_gives_its_first_frame() {
                 .unwrap();
         }
     }
-    let out = decode_photo(&path).unwrap();
+    let out = decode_photo(&path).unwrap().image;
     let px = out.get_pixel(4, 4).0;
     assert!(
         px[0] > 200 && px[2] < 60,
@@ -102,7 +104,7 @@ fn a_gif_gives_its_first_frame() {
 #[test]
 fn exif_orientation_is_applied() {
     // Stored 400x240 with orientation 6, so a viewer shows it as 240x400.
-    let out = decode_photo(&fixture("exif_rotated.jpg")).unwrap();
+    let out = decode_photo(&fixture("exif_rotated.jpg")).unwrap().image;
     assert_eq!(out.dimensions(), (240, 400));
     // The yellow marker drawn at the stored top-left ends up at the top-right after a
     // 90 degree clockwise turn. Look for a yellow pixel there and not at the top-left.
@@ -124,7 +126,7 @@ fn transparency_is_composited_onto_white() {
     img.put_pixel(3, 0, Rgba([10, 20, 30, 255]));
     let path = dir.join("t.png");
     img.save(&path).unwrap();
-    let out = decode_photo(&path).unwrap();
+    let out = decode_photo(&path).unwrap().image;
     assert_eq!(out.get_pixel(0, 0).0, [255, 255, 255]);
     assert_eq!(out.get_pixel(1, 0).0, [0, 0, 0]);
     let mid = out.get_pixel(2, 0).0;
@@ -140,7 +142,7 @@ fn transparency_is_composited_onto_white() {
     let path = dir.join("la.png");
     la.save(&path).unwrap();
     assert_eq!(
-        decode_photo(&path).unwrap().get_pixel(0, 0).0,
+        decode_photo(&path).unwrap().image.get_pixel(0, 0).0,
         [255, 255, 255]
     );
     fs::remove_dir_all(&dir).unwrap();
@@ -148,7 +150,7 @@ fn transparency_is_composited_onto_white() {
 
 #[test]
 fn greyscale_becomes_rgb() {
-    let out = decode_photo(&fixture("grey.png")).unwrap();
+    let out = decode_photo(&fixture("grey.png")).unwrap().image;
     let p = out.get_pixel(10, 10).0;
     assert!(p[0] == p[1] && p[1] == p[2]);
 }
@@ -310,5 +312,9 @@ fn bytes_decode_like_the_file_does() {
     let read = spotcast_models::read_photo(&path).unwrap();
     assert_eq!(read, bytes);
     let from_bytes = spotcast_models::decode_photo_bytes(&read, &path).unwrap();
-    assert_eq!(from_file, from_bytes);
+    assert_eq!(from_file.image, from_bytes.image);
+    assert_eq!(
+        (from_file.width, from_file.height),
+        (from_bytes.width, from_bytes.height)
+    );
 }

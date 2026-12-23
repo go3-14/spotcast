@@ -131,7 +131,7 @@ fn run_set(
             .ok_or("manifest entry without a file")?;
         let picture = decode_photo(&set_dir.join(file))?;
         let started = Instant::now();
-        let text = reader.read(&picture)?;
+        let text = reader.read(&picture.image)?;
         let seconds = started.elapsed().as_secs_f64();
         // Current resident memory after each picture, to see whether it keeps growing.
         let line =

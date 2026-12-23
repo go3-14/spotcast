@@ -322,22 +322,28 @@ fn read_one(db: &Database, conn: &rusqlite::Connection, job: &ClaimedJob) -> Out
         Ok(false) => {}
         Err(_) => return Outcome::Failed(temporary("the index could not be read")),
     }
-    let img = match decode_photo_bytes(&bytes, path) {
-        Ok(img) => img,
+    let decoded = match decode_photo_bytes(&bytes, path) {
+        Ok(decoded) => decoded,
         Err(_) => return undecodable(db, id),
     };
     drop(bytes);
-    let outcome = match make_picture(&img, hash) {
+    let outcome = match make_picture(&decoded.image, decoded.width, decoded.height, hash) {
         Ok(picture) => Outcome::Picture(picture),
         Err(_) => return undecodable(db, id),
     };
-    drop(img);
+    drop(decoded);
     outcome
 }
 
 /// The thumbnail and model input of a picture. Icons get neither.
-fn make_picture(img: &RgbImage, hash: Vec<u8>) -> spotcast_models::Result<Picture> {
-    let (width, height) = img.dimensions();
+/// `width` and `height` are the size of the original picture, which is what is stored. The
+/// pixels may be a half-size copy of a very large picture.
+fn make_picture(
+    img: &RgbImage,
+    width: u32,
+    height: u32,
+    hash: Vec<u8>,
+) -> spotcast_models::Result<Picture> {
     let icon = width.max(height) < photos::MIN_SIDE;
     let thumbnail = if icon {
         None

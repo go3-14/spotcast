@@ -19,7 +19,7 @@ fn decode(bytes: &[u8]) -> (Result<(u32, u32), String>, Duration) {
     reset_peak();
     let began = Instant::now();
     let result = decode_photo_bytes(bytes, Path::new("hostile"))
-        .map(|img| img.dimensions())
+        .map(|img| (img.width, img.height))
         .map_err(|e| e.to_string());
     (result, began.elapsed())
 }
@@ -447,7 +447,7 @@ fn a_picture_named_by_the_environment_decodes_and_reports_its_cost() {
     let took = began.elapsed();
     report(
         "SPOTCAST_PICTURE_FILE",
-        &format!("{:?}", result.as_ref().map(|img| img.dimensions())),
+        &format!("{:?}", result.as_ref().map(|img| (img.width, img.height))),
         took,
     );
     assert!(result.is_ok());

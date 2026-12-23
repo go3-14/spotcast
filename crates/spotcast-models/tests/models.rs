@@ -44,7 +44,7 @@ fn image_names(reference: &serde_json::Value) -> Vec<String> {
 fn decode_all(names: &[String]) -> Vec<spotcast_models::RgbImage> {
     names
         .iter()
-        .map(|n| decode_photo(&fixture(n)).unwrap())
+        .map(|n| decode_photo(&fixture(n)).unwrap().image)
         .collect()
 }
 

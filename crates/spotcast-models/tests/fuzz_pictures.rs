@@ -106,12 +106,15 @@ fn picture_case(rng: &mut Rng) {
         mutate_bytes(rng, &mut bytes, &donor);
     }
     match decode_photo_bytes(&bytes, Path::new("sample")) {
-        Ok(img) => {
-            let (w, h) = img.dimensions();
+        Ok(decoded) => {
+            let (w, h) = (decoded.width, decoded.height);
             assert!(w >= 1 && h >= 1 && w <= MAX_DIMENSION && h <= MAX_DIMENSION);
-            assert_eq!(img.as_raw().len(), w as usize * h as usize * 3);
+            let img = &decoded.image;
+            let (pw, ph) = img.dimensions();
+            assert!(pw >= 1 && ph >= 1 && pw <= w && ph <= h);
+            assert_eq!(img.as_raw().len(), pw as usize * ph as usize * 3);
             if rng.one_in(4) {
-                let _ = make_thumbnail(&img, 256);
+                let _ = make_thumbnail(img, 256);
             }
         }
         Err(e) => assert!(!e.to_string().contains(CRASHED), "the decoder panicked"),
@@ -131,6 +134,6 @@ fn the_samples_decode() {
             .unwrap_or_else(|e| panic!("{name} sample: {e}"));
         // The JPEG is turned by its EXIF orientation, so its sides swap.
         let expected = if *name == "jpeg" { (32, 48) } else { (48, 32) };
-        assert_eq!(img.dimensions(), expected, "{name} sample");
+        assert_eq!((img.width, img.height), expected, "{name} sample");
     }
 }
