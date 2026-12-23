@@ -446,12 +446,31 @@ pub fn retry() -> Result<()> {
 /// file with `engine`. The mount folder of an AppImage is gone after it exits, so it is never used.
 fn engine_command() -> Result<(PathBuf, Vec<&'static str>)> {
     let me = std::env::current_exe().context("cannot find the spotcast program")?;
-    if let Some(file) = appimage::appimage_file(
+    engine_command_for(
         &me,
         std::env::var_os("APPDIR").as_deref(),
         std::env::var_os("APPIMAGE").as_deref(),
-    ) {
+    )
+}
+
+/// `engine_command` for a given program and AppImage variables. Inside an AppImage the
+/// AppImage file must be known: the program's folder is a temporary mount that is gone after
+/// the program exits, so it is never written into a service.
+fn engine_command_for(
+    me: &Path,
+    appdir: Option<&std::ffi::OsStr>,
+    appimage_var: Option<&std::ffi::OsStr>,
+) -> Result<(PathBuf, Vec<&'static str>)> {
+    let in_appimage = appimage::in_appimage(me, appdir);
+    if let Some(file) = appimage::appimage_file(me, appdir, appimage_var) {
         return Ok((file, vec!["engine"]));
+    }
+    if in_appimage {
+        bail!(
+            "This Spotcast runs from an AppImage, but the AppImage file is not known, so a service \
+             cannot start it. Run the AppImage file itself with `service` (for example \
+             `./Spotcast-<version>-x86_64.AppImage service install`)."
+        );
     }
     let name = if cfg!(windows) {
         "spotcastd.exe"
@@ -464,6 +483,49 @@ fn engine_command() -> Result<(PathBuf, Vec<&'static str>)> {
         .filter(|path| path.is_file())
         .context("cannot find `spotcastd` next to `spotcast`")?;
     Ok((path, Vec::new()))
+}
+
+#[cfg(test)]
+mod engine_command_tests {
+    use super::*;
+
+    #[test]
+    fn the_service_never_names_a_temporary_appimage_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let mount = dir.path().join(".mount_Spotcast");
+        let me = mount.join("usr/bin/spotcast");
+        std::fs::create_dir_all(me.parent().unwrap()).unwrap();
+        std::fs::write(&me, b"x").unwrap();
+        std::fs::write(mount.join("usr/bin/spotcastd"), b"x").unwrap();
+        let appdir = mount.as_os_str();
+
+        // The AppImage file is not known: a clear error, never the mount folder.
+        let err = engine_command_for(&me, Some(appdir), None).unwrap_err();
+        assert!(
+            err.to_string().contains("AppImage file is not known"),
+            "{err}"
+        );
+
+        // The file is known: the file and `engine`.
+        let file = dir.path().join("Spotcast.AppImage");
+        std::fs::write(&file, b"x").unwrap();
+        let (program, args) =
+            engine_command_for(&me, Some(appdir), Some(file.as_os_str())).unwrap();
+        assert_eq!(program, std::fs::canonicalize(&file).unwrap());
+        assert_eq!(args, vec!["engine"]);
+    }
+
+    #[test]
+    fn outside_an_appimage_the_engine_next_to_us_is_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let me = dir.path().join("spotcast");
+        std::fs::write(&me, b"x").unwrap();
+        let engine = dir.path().join("spotcastd");
+        std::fs::write(&engine, b"x").unwrap();
+        let (program, args) = engine_command_for(&me, None, None).unwrap();
+        assert_eq!(program, engine);
+        assert!(args.is_empty());
+    }
 }
 
 fn unit_dir() -> Result<PathBuf> {
