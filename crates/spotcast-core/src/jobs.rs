@@ -48,16 +48,49 @@ impl FromStr for JobKind {
     }
 }
 
+/// Taken off the priority of the jobs of a chosen folder that cannot be reached. The
+/// claim reads jobs in order of priority and stops above `PARKED_BELOW`, so these cost it
+/// nothing however many there are.
+const PARKED: i64 = 1_000_000;
+pub(crate) const PARKED_BELOW: i64 = -PARKED / 2;
+
+/// The `last_error` of a job whose file is not at its path, after one, two and more looks.
+pub(crate) const MISSING_ONCE: &str = "missing";
+pub(crate) const MISSING_TWICE: &str = "missing twice";
+pub(crate) const MISSING_LONG: &str = "missing for long";
+
+/// Sets the jobs of a folder aside, or puts them back and looks for missing files again
+/// without any wait.
+pub(crate) fn park(tx: &Transaction<'_>, folder_id: i64, parked: bool) -> Result<()> {
+    let sql = if parked {
+        format!(
+            "UPDATE jobs SET priority = priority - {PARKED} WHERE priority > {PARKED_BELOW} \
+             AND file_id IN (SELECT id FROM files WHERE folder_id = ?1)"
+        )
+    } else {
+        format!(
+            "UPDATE jobs SET priority = priority + {PARKED}, \
+             not_before = CASE WHEN last_error LIKE 'missing%' THEN 0 ELSE not_before END \
+             WHERE priority <= {PARKED_BELOW} \
+             AND file_id IN (SELECT id FROM files WHERE folder_id = ?1)"
+        )
+    };
+    tx.execute(&sql, [folder_id])?;
+    Ok(())
+}
+
 /// Queues a job for a file, or queues it again if one already exists. A repeat
 /// raises the generation so that work already running is dropped when it finishes.
 pub fn enqueue(tx: &Transaction<'_>, file_id: i64, kind: JobKind, priority: i64) -> Result<()> {
-    tx.execute(
-        "INSERT INTO jobs (file_id, kind, priority) VALUES (?1, ?2, ?3) \
+    let mut stmt = tx.prepare_cached(
+        "INSERT INTO jobs (file_id, kind, priority) VALUES (?1, ?2, ?3 - ?4 * EXISTS( \
+           SELECT 1 FROM files f JOIN folders d ON d.id = f.folder_id \
+           WHERE f.id = ?1 AND d.state IN ('unavailable', 'emptied'))) \
          ON CONFLICT(file_id, kind) DO UPDATE SET \
            state = 'queued', attempts = 0, not_before = 0, last_error = NULL, \
            priority = excluded.priority, generation = generation + 1",
-        (file_id, kind.as_str(), priority),
     )?;
+    stmt.execute((file_id, kind.as_str(), priority, PARKED))?;
     Ok(())
 }
 

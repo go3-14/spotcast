@@ -10,6 +10,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use spotcast_core::queue::Stopping;
 use spotcast_core::queue::{self, ClaimedJob, JobError, JobHandler, SaveFn};
 use spotcast_core::scan::system_time_ns;
 use spotcast_core::scanned;
@@ -32,6 +33,7 @@ pub struct ScannedPdfHandler {
     child: Child,
     /// Longest time for one page. Tests make it short.
     timeout: Duration,
+    stop: Stopping,
 }
 
 /// What a page's write found.
@@ -45,6 +47,12 @@ enum Written {
 }
 
 impl ScannedPdfHandler {
+    /// Makes the handler give up its slow work when `stop` is set.
+    pub fn with_stop(mut self, stop: Stopping) -> Self {
+        self.stop = stop;
+        self
+    }
+
     pub fn new(
         db: Arc<Database>,
         library: Arc<dyn LibrarySource>,
@@ -68,6 +76,7 @@ impl ScannedPdfHandler {
             reader,
             child,
             timeout,
+            stop: Stopping::default(),
         }
     }
 
@@ -97,9 +106,12 @@ impl ScannedPdfHandler {
         let Some(page) = next else {
             return Ok(finish(id));
         };
-        let sections = match render::render_page(&exe, &library, path, page, self.timeout) {
+        let rendered =
+            render::render_page_until(&exe, &library, path, page, self.timeout, &self.stop);
+        let sections = match rendered {
             Ok(img) => self.read_page(&img, page)?,
             Err(RenderError::Temporary(message)) => return Err(JobError::Temporary(message)),
+            Err(RenderError::Stopped) => return Err(JobError::Stopped),
             // A page that cannot be drawn has no text. It is still marked as read, so one bad
             // page does not stop the rest.
             Err(RenderError::Page) => Vec::new(),

@@ -7,19 +7,20 @@ use std::io::{self, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::Child as Process;
 use std::sync::Arc;
-use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 use spotcast_core::documents::{self, MAX_DOCUMENT_BYTES};
+use spotcast_core::queue::Stopping;
 use spotcast_core::queue::{ClaimedJob, JobError, JobHandler, SaveFn};
 use spotcast_core::scanned;
 use spotcast_core::text::{self, Section};
 use spotcast_core::{Database, JobKind};
 use spotcast_models::ModelStore;
 
-use super::process::{kill, read_line_capped, spawn, wait_until};
+use super::process::{GaveUp, kill, read_line_capped, receive, spawn, wait_until};
 use super::protocol::{ERR_DAMAGED, ERR_ENCRYPTED, ERR_LIBRARY, FLAG, Line};
 
 const HASH_BUF: usize = 64 * 1024;
@@ -96,11 +97,23 @@ pub struct PdfHandler {
     db: Arc<Database>,
     library: Arc<dyn LibrarySource>,
     child: Child,
+    stop: Stopping,
 }
 
 impl PdfHandler {
+    /// Makes the handler give up its slow work when `stop` is set.
+    pub fn with_stop(mut self, stop: Stopping) -> Self {
+        self.stop = stop;
+        self
+    }
+
     pub fn new(db: Arc<Database>, library: Arc<dyn LibrarySource>, child: Child) -> Self {
-        Self { db, library, child }
+        Self {
+            db,
+            library,
+            child,
+            stop: Stopping::default(),
+        }
     }
 
     fn process(&self, job: &ClaimedJob) -> Result<SaveFn, JobError> {
@@ -127,7 +140,7 @@ impl PdfHandler {
             // pages are still unread.
             return Ok(Box::new(move |tx| scanned::requeue_unread(tx, id)));
         }
-        match read_document(&exe, &library, path, &self.child.limits) {
+        match read_document(&exe, &library, path, &self.child.limits, &self.stop) {
             Ok(pages) => Ok(save(id, hash, pages)),
             Err(error) => {
                 // The file was opened, so what was read before is no longer right.
@@ -256,6 +269,7 @@ fn read_document(
     library: &Path,
     pdf: &Path,
     limits: &Limits,
+    stop: &Stopping,
 ) -> Result<Vec<PageText>, JobError> {
     // Paths are kept as text, so a name that is not text cannot be sent to the child.
     let Some(pdf_text) = pdf.to_str() else {
@@ -278,7 +292,7 @@ fn read_document(
     let max_line = limits.max_line_bytes;
     let reader = thread::spawn(move || read_lines(stdout, max_line, &tx));
 
-    let outcome = collect(&mut child, &rx, deadline, limits);
+    let outcome = collect(&mut child, &rx, deadline, limits, stop);
     // Ends the reader: it stops at its next send, or when the pipe closes.
     drop(rx);
     let _ = reader.join();
@@ -317,13 +331,13 @@ fn collect(
     rx: &mpsc::Receiver<Message>,
     deadline: Instant,
     limits: &Limits,
+    stop: &Stopping,
 ) -> Result<Vec<PageText>, JobError> {
     let mut pages = Vec::new();
     let mut total = 0usize;
     let mut done = false;
-    let stop = loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        match rx.recv_timeout(remaining) {
+    let failure = loop {
+        match receive(rx, deadline, stop) {
             Ok(Message::Line(bytes)) => match serde_json::from_slice::<Line>(&bytes) {
                 Ok(line) => {
                     if let Some(error) = line.error {
@@ -352,11 +366,12 @@ fn collect(
             },
             Ok(Message::End) => break None,
             Ok(Message::Broken) => break Some(unsafe_read()),
-            Err(RecvTimeoutError::Timeout) => break Some(too_slow()),
-            Err(RecvTimeoutError::Disconnected) => break None,
+            Err(GaveUp::Stopped) => break Some(JobError::Stopped),
+            Err(GaveUp::TooLate) => break Some(too_slow()),
+            Err(GaveUp::Closed) => break None,
         }
     };
-    if let Some(error) = stop {
+    if let Some(error) = failure {
         kill(child);
         return Err(error);
     }
@@ -791,6 +806,41 @@ mod tests {
         h.requeue(id);
         h.run(h.handler(true, Some(exe), Limits::default()));
         assert_eq!(h.count("SELECT count(*) FROM sections"), 0);
+    }
+
+    /// Stops the worker while a child that sleeps is reading, as the engine does.
+    #[test]
+    fn a_stop_kills_a_slow_reader_at_once_and_costs_no_attempt() {
+        let h = Harness::new();
+        h.pdf("a.pdf", b"one");
+        let child_dir = tempfile::tempdir().unwrap();
+        let body = format!(
+            "echo $$ > {}/pid\nexec sleep 60",
+            child_dir.path().display()
+        );
+        let exe = script(child_dir.path(), "slow.sh", &body);
+        let stop = Stopping::default();
+        let handler = h
+            .handler(true, Some(exe), limits(20_000, 1 << 20, 1 << 16))
+            .with_stop(stop.clone());
+        let queue = Arc::new(h.queue(handler));
+        let worker = queue.start().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !fs::read_to_string(child_dir.path().join("pid")).is_ok_and(|s| s.ends_with('\n')) {
+            assert!(Instant::now() < deadline, "the reader never started");
+            thread::sleep(Duration::from_millis(5));
+        }
+        let asked = Instant::now();
+        stop.set();
+        worker.stop();
+        assert!(
+            asked.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            asked.elapsed()
+        );
+        assert!(gone(pid_of(child_dir.path(), "pid")));
+        assert_eq!(h.job(), Some(("queued".into(), String::new())));
+        assert_eq!(h.count("SELECT attempts + not_before FROM jobs"), 0);
     }
 
     /// A PDF is replaced by a named pipe after it was read. The job ends without waiting

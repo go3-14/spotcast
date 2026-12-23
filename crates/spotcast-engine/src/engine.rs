@@ -6,12 +6,14 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use spotcast_core::check;
 use spotcast_core::documents;
 use spotcast_core::embed as core_embed;
 use spotcast_core::image_text as core_image_text;
 use spotcast_core::names::NameIndex;
 use spotcast_core::photos as core_photos;
 use spotcast_core::queue::JobHandler;
+use spotcast_core::queue::Stopping;
 use spotcast_core::scan::{ScanOutcome, ScanReport, Scanner};
 use spotcast_core::text::TextHandler;
 use spotcast_core::user_settings;
@@ -40,6 +42,9 @@ use crate::settings_api;
 use crate::shared::{Admission, Registry, Shared, ShutdownHandle, lock};
 use crate::{Config, StartError, conn};
 
+/// Present in the data folder while an engine runs. Found at start, it says that the last
+/// run did not end cleanly, so the database is checked.
+const RUNNING_MARKER: &str = "engine.running";
 const STOP_WAIT: Duration = Duration::from_secs(3);
 /// The text model is freed this long after the last search.
 pub const QUERY_MODEL_UNLOAD_AFTER: Duration = Duration::from_secs(10 * 60);
@@ -68,8 +73,11 @@ pub struct Engine {
     accept: Option<JoinHandle<()>>,
     closer: Option<ListenerCloser>,
     worker: Option<Worker>,
+    /// Removed by a clean stop.
+    marker: std::path::PathBuf,
     /// Held to keep the lock until the engine is gone.
     lock_file: Option<std::fs::File>,
+    stop_jobs: Stopping,
 }
 
 struct SystemPower;
@@ -201,21 +209,25 @@ impl Engine {
         prepare_socket_dir(&config)?;
         instance::clear_stale_socket(&config.socket_path, "engine", "SPOTCAST_SOCKET")?;
 
-        let db = open_database(&config.data_dir)?;
-        let text = text(db.clone());
+        // Listening before the index is opened: clients that come during the check after an
+        // unclean end wait for their answer instead of finding no engine.
+        let listener = Listener::bind(&config.socket_path)?;
+        let starting = SocketOfAStart(Some(config.socket_path.clone()));
+        let closer = listener.closer()?;
+
+        let marker = config.data_dir.join(RUNNING_MARKER);
+        let unclean = marker.try_exists()?;
+        drop(private_file(&marker)?);
         let passage_key = passage_models.key().to_string();
-        db.write(|tx| {
-            documents::enqueue_missing(tx)?;
-            core_photos::enqueue_missing(tx, photos::MODEL_KEY)?;
-            core_embed::enqueue_missing(tx, &passage_key)?;
-            core_image_text::enqueue_missing(tx, text_reader.key(), None)?;
-            spotcast_core::scanned::enqueue_missing(tx, text_reader.key(), None)?;
-            Ok(())
-        })?;
-        // The name index is loaded before the first scan, so that the scan misses nothing.
-        let names = Arc::new(NameIndex::load(&db.reader()?)?);
-        let usages = Usages::load(&db.reader()?)?;
-        let user = user_settings::load(&db.reader()?)?;
+        let Index {
+            db,
+            names,
+            usages,
+            user,
+            rebuilt,
+            folders_lost,
+        } = open_index(&config.data_dir, unclean, &passage_key, text_reader.key())?;
+        let text = text(db.clone());
         let photo_index = Arc::new(PhotoIndex::new(photos::MODEL_KEY));
         let passage_index = Arc::new(PassageIndex::new(&passage_key));
         let sink: Arc<dyn ChangeSink> = Arc::new(Sinks(vec![
@@ -225,15 +237,20 @@ impl Engine {
         ]));
         let scanner = Arc::new(Scanner::new(db.clone(), sink.clone()));
         scanner.set_excluded(settings_api::excluded_paths(&user));
-        let photo_handler = PhotoHandler::new(db.clone(), models.clone(), photos::UNLOAD_AFTER);
+        // Set at stop, so that slow work gives up and the stop stays quick.
+        let stop_jobs = Stopping::default();
+        let photo_handler = PhotoHandler::new(db.clone(), models.clone(), photos::UNLOAD_AFTER)
+            .with_stop(stop_jobs.clone());
         let pdf_library: Arc<dyn LibrarySource> =
             Arc::new(StoreLibrary::new(config.models_dir.clone()));
-        let pdf_handler = PdfHandler::new(db.clone(), pdf_library.clone(), pdf_child.clone());
+        let pdf_handler = PdfHandler::new(db.clone(), pdf_library.clone(), pdf_child.clone())
+            .with_stop(stop_jobs.clone());
         let embed_handler = EmbedHandler::new(
             db.clone(),
             passage_models.clone(),
             crate::passage_embed::UNLOAD_AFTER,
-        );
+        )
+        .with_stop(stop_jobs.clone());
         // One reader for pictures and scanned pages, so there is one copy in memory.
         let ocr = Arc::new(SharedReader::new(
             text_reader.clone(),
@@ -241,7 +258,8 @@ impl Engine {
         ));
         let image_text_handler = ImageTextHandler::new(db.clone(), ocr.clone());
         let scanned_handler =
-            ScannedPdfHandler::new(db.clone(), pdf_library.clone(), ocr.clone(), pdf_child);
+            ScannedPdfHandler::new(db.clone(), pdf_library.clone(), ocr.clone(), pdf_child)
+                .with_stop(stop_jobs.clone());
         let queue = Arc::new(Queue::new(
             db.clone(),
             vec![
@@ -255,6 +273,7 @@ impl Engine {
             Arc::new(SystemPower),
             Arc::new(SystemClock),
         )?);
+        queue.keep_jobs_of_missing_files();
         queue.set_gates(settings_api::disabled_kinds(&user), user.battery);
         // The limit is read from the settings, and the held state is measured, before any work.
         queue.set_index_limit(settings_api::index_limit_bytes(&user))?;
@@ -287,28 +306,17 @@ impl Engine {
             apps: Catalog::new(apps),
             usages,
             settings: Mutex::new(user),
+            index_rebuilt: rebuilt,
+            folders_lost,
         });
         // The list is read in the background, so that starting does not wait for it.
         shared.apps.reload_in_background();
-        let listener = match Listener::bind(&config.socket_path) {
-            Ok(listener) => listener,
-            Err(e) => {
-                let mut engine = Engine::unbound(shared, &config, worker, lock_file);
-                engine.stop_inner();
-                return Err(e.into());
-            }
-        };
-        let closer = match listener.closer() {
-            Ok(closer) => closer,
-            Err(e) => {
-                let mut engine = Engine::unbound(shared, &config, worker, lock_file);
-                engine.stop_inner();
-                return Err(e.into());
-            }
-        };
         let accept = spawn_accept(shared.clone(), listener)?;
+        starting.done();
         eprintln!("spotcastd: started");
         Ok(Engine {
+            marker,
+            stop_jobs,
             shared,
             socket_path: config.socket_path,
             accept: Some(accept),
@@ -316,22 +324,6 @@ impl Engine {
             worker: Some(worker),
             lock_file: Some(lock_file),
         })
-    }
-
-    fn unbound(
-        shared: Arc<Shared>,
-        config: &Config,
-        worker: Worker,
-        lock_file: std::fs::File,
-    ) -> Self {
-        Engine {
-            shared,
-            socket_path: config.socket_path.clone(),
-            accept: None,
-            closer: None,
-            worker: Some(worker),
-            lock_file: Some(lock_file),
-        }
     }
 
     pub fn shutdown_handle(&self) -> ShutdownHandle {
@@ -362,10 +354,15 @@ impl Engine {
         // The watcher cancels a running scan when it is dropped.
         drop(lock(&self.shared.watcher).take());
         if let Some(worker) = self.worker.take() {
+            self.stop_jobs.set();
             worker.stop();
         }
         if spotcast_platform::ipc::is_socket(&self.socket_path) {
             let _ = std::fs::remove_file(&self.socket_path);
+        }
+        // Damage seen in this run keeps the marker, so the next start checks and repairs.
+        if !check::damage_seen() {
+            let _ = std::fs::remove_file(&self.marker);
         }
         self.lock_file = None;
         eprintln!("spotcastd: stopped");
@@ -375,6 +372,25 @@ impl Engine {
 impl Drop for Engine {
     fn drop(&mut self) {
         self.stop_inner();
+    }
+}
+
+/// The socket file of an engine that is still starting. It is removed if the start fails.
+struct SocketOfAStart(Option<std::path::PathBuf>);
+
+impl SocketOfAStart {
+    fn done(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for SocketOfAStart {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take()
+            && spotcast_platform::ipc::is_socket(&path)
+        {
+            let _ = std::fs::remove_file(path);
+        }
     }
 }
 
@@ -390,11 +406,89 @@ fn prepare_socket_dir(config: &Config) -> Result<(), StartError> {
     Ok(())
 }
 
-fn open_database(data_dir: &Path) -> Result<Arc<Database>, StartError> {
+/// The database and what start reads from it.
+struct Index {
+    db: Arc<Database>,
+    names: Arc<NameIndex>,
+    usages: Usages,
+    user: user_settings::UserSettings,
+    /// The database was damaged and has been made again.
+    rebuilt: bool,
+    /// The old database did not give up all of the chosen folders.
+    folders_lost: bool,
+}
+
+/// Opens the database, checks it after an unclean end, and reads what start needs. Damage
+/// found at any of these steps makes the database again, once.
+fn open_index(
+    data_dir: &Path,
+    unclean: bool,
+    passage_key: &str,
+    reader_key: &str,
+) -> Result<Index, StartError> {
     let path = data_dir.join("spotcast.db");
+    // Before the file is created below, in case a repair was stopped half way.
+    let swapped = check::finish_swap(&path)?;
     // Created here so that it is private from the start.
     drop(private_file(&path)?);
-    Ok(Arc::new(Database::open(&path)?))
+    let refused = |e| match e {
+        spotcast_core::Error::NotSpotcast => StartError::Other(format!(
+            "{} is not a Spotcast database, or its first part is destroyed. It was left as \
+             it is. Move it away and start Spotcast again, then add your folders again.",
+            path.display()
+        )),
+        e => StartError::from(e),
+    };
+    let opened = check::open(&path, unclean).map_err(refused)?;
+    let mut rebuilt = swapped || opened.rebuilt;
+    let mut folders_lost = opened.folders_lost;
+    let index = match load(opened.db, passage_key, reader_key) {
+        Err(e) if check::is_damage(&e) => {
+            let again = check::rebuild(&path).map_err(refused)?;
+            rebuilt = true;
+            folders_lost |= again.folders_lost;
+            load(again.db, passage_key, reader_key)
+        }
+        other => other,
+    };
+    let mut index = index.map_err(refused)?;
+    drop(private_file(&path)?);
+    // Whatever was reported so far has been repaired.
+    check::forget_damage();
+    index.rebuilt = rebuilt;
+    index.folders_lost = match check::drop_damaged_copy(&index.db, &path, rebuilt) {
+        Ok(kept) => kept,
+        // Tried again at the next start.
+        Err(_) => {
+            eprintln!("spotcastd: the damaged copy of the database could not be removed");
+            folders_lost
+        }
+    };
+    Ok(index)
+}
+
+fn load(db: Database, passage_key: &str, reader_key: &str) -> spotcast_core::Result<Index> {
+    let db = Arc::new(db);
+    db.write(|tx| {
+        documents::enqueue_missing(tx)?;
+        core_photos::enqueue_missing(tx, photos::MODEL_KEY)?;
+        core_embed::enqueue_missing(tx, passage_key)?;
+        core_image_text::enqueue_missing(tx, reader_key, None)?;
+        spotcast_core::scanned::enqueue_missing(tx, reader_key, None)?;
+        Ok(())
+    })?;
+    // The name index is loaded before the first scan, so that the scan misses nothing.
+    let names = Arc::new(NameIndex::load(&db.reader()?)?);
+    let usages = Usages::load(&db.reader()?)?;
+    let user = user_settings::load(&db.reader()?)?;
+    Ok(Index {
+        db,
+        names,
+        usages,
+        user,
+        rebuilt: false,
+        folders_lost: false,
+    })
 }
 
 /// Wakes the queue after a scan that may have queued work. Short, because the watcher

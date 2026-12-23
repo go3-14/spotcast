@@ -1,6 +1,7 @@
 //! Storage, scanning, extraction, search and ranking.
 
 pub mod apps;
+pub mod check;
 pub mod db;
 pub mod documents;
 pub mod embed;

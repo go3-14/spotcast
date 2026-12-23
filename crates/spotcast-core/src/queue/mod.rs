@@ -14,6 +14,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rusqlite::Transaction;
 
+use crate::check;
 use crate::db::Database;
 use crate::error::{Error, Result};
 use crate::files::FileEntry;
@@ -24,6 +25,8 @@ pub use limit::{IndexState, MEGABYTE, MIN_LIMIT_MB, bytes_for_mb};
 use speed::Meters;
 pub use worker::Worker;
 
+/// How long a job waits before it tries again to write to a full disk.
+const FULL_DISK_WAIT: i64 = 30;
 const PAUSED_KEY: &str = "indexing_paused";
 /// How often the power state is looked at again while work is held back by it.
 pub(super) const POWER_CHECK_EVERY: Duration = Duration::from_secs(10);
@@ -53,8 +56,27 @@ pub enum JobError {
     /// Trying again would not help.
     Permanent(String),
     /// The handler saved its progress and stopped early, to let other work run. The job
-    /// is queued again at once, its attempt is not counted, and it is not a failure.
+    /// is queued again at once with no attempts counted, and it is not a failure. Return it
+    /// only after something was saved.
     Unfinished,
+    /// The engine is stopping and the handler gave up. The job is queued again at once
+    /// and its attempt is not counted.
+    Stopped,
+}
+
+/// Set when the engine is stopping. A handler with slow work looks at it, and gives up
+/// with `JobError::Stopped`.
+#[derive(Debug, Clone, Default)]
+pub struct Stopping(Arc<AtomicBool>);
+
+impl Stopping {
+    pub fn set(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    pub fn is_set(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
 }
 
 pub trait JobHandler: Send + Sync {
@@ -128,6 +150,8 @@ pub struct QueueStatus {
     pub waiting_scanned_pdf: u64,
     pub paused: bool,
     pub on_battery: bool,
+    /// The last work could not be saved because there was no room.
+    pub disk_full: bool,
     /// The size of the index against its limit. While `full`, every kind counts as blocked.
     pub index: IndexState,
 }
@@ -209,6 +233,9 @@ pub struct Queue {
     last_run: Mutex<HashMap<JobKind, Instant>>,
     gates: Mutex<Gates>,
     speeds: Mutex<Meters>,
+    /// Set by `keep_jobs_of_missing_files`.
+    keep_missing: AtomicBool,
+    disk_full: AtomicBool,
     /// The size limit in bytes, None for no limit.
     index_limit: Mutex<Option<u64>>,
     /// True while work that adds data is held at the limit. Set by `refresh_index`.
@@ -244,6 +271,8 @@ impl Queue {
             last_run: Mutex::new(HashMap::new()),
             gates: Mutex::new(Gates::default()),
             speeds: Mutex::new(Meters::default()),
+            keep_missing: AtomicBool::new(false),
+            disk_full: AtomicBool::new(false),
             index_limit: Mutex::new(None),
             index_full: Mutex::new(false),
         };
@@ -251,9 +280,34 @@ impl Queue {
         Ok(queue)
     }
 
+    /// Makes a job whose file is not at its path wait, whatever its run found. The file
+    /// may have been renamed before the scanner saw it, and then the job must run again
+    /// under the new name. The scanner removes the job of a file that is really gone.
+    pub fn keep_jobs_of_missing_files(&self) {
+        self.keep_missing.store(true, Ordering::Release);
+    }
+
+    fn is_waiting_for_scan(&self, job: &ClaimedJob) -> bool {
+        // Embed jobs read the database only.
+        self.keep_missing.load(Ordering::Acquire)
+            && job.kind != JobKind::Embed
+            && std::fs::symlink_metadata(&job.file.path).is_err_and(|e| {
+                matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                )
+            })
+    }
+
     fn recover(&self) -> Result<()> {
         let now = self.clock.now();
-        self.db.write(|tx| store::recover(tx, now))?;
+        if self.disk_full.load(Ordering::Acquire) {
+            // The jobs stopped for lack of room, which is not their fault.
+            self.db
+                .write(|tx| store::release_running(tx, now + FULL_DISK_WAIT))?;
+        } else {
+            self.db.write(|tx| store::recover(tx, now))?;
+        }
         Ok(())
     }
 
@@ -364,6 +418,18 @@ impl Queue {
 
     /// Claims one batch, runs it and saves the outcome of each job.
     pub fn run_once(&self) -> Result<Step> {
+        let full = check::full_disks();
+        let step = self.step(full);
+        if check::full_disks() != full {
+            self.disk_full.store(true, Ordering::Release);
+        } else if matches!(step, Ok(Step::Ran { .. })) {
+            self.disk_full.store(false, Ordering::Release);
+        }
+        step
+    }
+
+    /// `full` is the count of writes that found no room, from before this step.
+    fn step(&self, full: u64) -> Result<Step> {
         let _running = self.run_lock.lock().unwrap_or_else(PoisonError::into_inner);
         if self.needs_recovery.load(Ordering::Acquire) {
             self.recover()?;
@@ -397,10 +463,13 @@ impl Queue {
         // Jobs that stopped early are not finished, so they do not count as done.
         let finished = results
             .iter()
-            .filter(|r| !matches!(r, Err(JobError::Unfinished)))
+            .filter(|r| !matches!(r, Err(JobError::Unfinished | JobError::Stopped)))
             .count();
         for (job, result) in batch.iter().zip(results) {
-            if let Err(e) = self.finish(job, result) {
+            if let Err(e) = self.finish(job, result, full) {
+                if check::full_disks() != full {
+                    self.disk_full.store(true, Ordering::Release);
+                }
                 self.needs_recovery.store(true, Ordering::Release);
                 return Err(e);
             }
@@ -480,18 +549,27 @@ impl Queue {
         &self,
         job: &ClaimedJob,
         result: std::result::Result<SaveFn, JobError>,
+        full: u64,
     ) -> Result<()> {
+        let now = self.clock.now();
+        if self.is_waiting_for_scan(job) {
+            return self.db.write(|tx| store::release_missing(tx, job, now));
+        }
         match result {
-            Ok(save) => self.save(job, save),
+            Err(JobError::Temporary(_)) if check::full_disks() != full => self
+                .db
+                .write(|tx| store::release(tx, job, now + FULL_DISK_WAIT)),
+            Ok(save) => self.save(job, save, full),
             Err(JobError::Temporary(message)) => self.fail(job, false, &message),
             Err(JobError::Permanent(message)) => self.fail(job, true, &message),
             Err(JobError::Unfinished) => self.db.write(|tx| store::unfinished(tx, job)),
+            Err(JobError::Stopped) => self.db.write(|tx| store::release(tx, job, 0)),
         }
     }
 
     /// Saves the results and deletes the job in one transaction, if the job is still
     /// the one that was claimed. Otherwise the results are dropped.
-    fn save(&self, job: &ClaimedJob, save: SaveFn) -> Result<()> {
+    fn save(&self, job: &ClaimedJob, save: SaveFn, full: u64) -> Result<()> {
         let mut save_error = None;
         let outcome = catch_unwind(AssertUnwindSafe(|| {
             self.db.write(|tx| {
@@ -508,6 +586,10 @@ impl Queue {
         match outcome {
             Ok(Ok(())) => Ok(()),
             Ok(Err(e)) => match save_error {
+                Some(_) if check::full_disks() != full => {
+                    let until = self.clock.now() + FULL_DISK_WAIT;
+                    self.db.write(|tx| store::release(tx, job, until))
+                }
                 // The transaction was rolled back, so none of the partial writes remain.
                 Some(why) => self.fail(job, false, &format!("could not save the result: {why}")),
                 None => Err(e),
@@ -558,6 +640,7 @@ impl Queue {
         let mut status = store::counts(&self.db.reader()?, &self.not_ready_kinds())?;
         status.paused = self.is_paused();
         status.on_battery = self.power.on_battery();
+        status.disk_full = self.disk_full.load(Ordering::Acquire);
         status.index = index;
         Ok(status)
     }

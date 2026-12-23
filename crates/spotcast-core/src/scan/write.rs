@@ -181,6 +181,12 @@ fn apply_op(
                 ),
             )?;
             settle_moved(tx, existing.id, &existing.found, before)?;
+            // A job that waited for the file to show up again can run now.
+            tx.execute(
+                "UPDATE jobs SET not_before = 0, last_error = NULL \
+                 WHERE file_id = ?1 AND state = 'queued'",
+                [existing.id],
+            )?;
             changes.push(upserted(existing, folder_id, parent));
             tally.moved = 1;
         }

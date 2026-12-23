@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use spotcast_core::embed::{self, SectionText};
 use spotcast_core::passages::{self, ChunkConfig, TokenCounter};
+use spotcast_core::queue::Stopping;
 use spotcast_core::queue::{ClaimedJob, JobError, JobHandler, SaveFn};
 use spotcast_core::vectors::Quantized;
 use spotcast_core::{Database, Error as CoreError, JobKind};
@@ -59,9 +60,16 @@ pub struct EmbedHandler {
     unload_after: Duration,
     slice_budget: Duration,
     model: Mutex<Option<Box<dyn PassageModel>>>,
+    stop: Stopping,
 }
 
 impl EmbedHandler {
+    /// Makes the handler give up its slow work when `stop` is set.
+    pub fn with_stop(mut self, stop: Stopping) -> Self {
+        self.stop = stop;
+        self
+    }
+
     pub fn new(
         db: Arc<Database>,
         source: Arc<dyn PassageModelSource>,
@@ -83,6 +91,7 @@ impl EmbedHandler {
             unload_after,
             slice_budget,
             model: Mutex::new(None),
+            stop: Stopping::default(),
         }
     }
 
@@ -129,6 +138,12 @@ impl EmbedHandler {
             };
             if saved_new && started.elapsed() >= self.slice_budget {
                 return Err(JobError::Unfinished);
+            }
+            if self.stop.is_set() {
+                return Err(match saved_new {
+                    true => JobError::Unfinished,
+                    false => JobError::Stopped,
+                });
             }
             after = last;
             let model = ensure_loaded(&self.source, &mut slot)?;

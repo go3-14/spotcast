@@ -192,6 +192,14 @@ The 50 text queries give the same tables as before the blend. See [the report](.
 
 **Costs:** with three words, a match by meaning is still wrong most of the time. A picture with one or two words is not found by a synonym of them. `also` is only filled when the picture also looks like the query. Other two-way pictures (for example a picture found by its name and its text, without the look) carry no `also`.
 
+## 19. A damaged database is made again, and checked only after an unclean end
+
+**Decision.** A marker file says whether the last run ended cleanly. Only after one that did not is the database checked. A damaged database is replaced by a new one that keeps the folders, settings and usage that can still be read; the index is built again by the normal scan. The damaged file is removed once the new one is in use, since it holds the text of the user's files; it is kept only while chosen folders are lost.
+
+**Why.** The index can be made again from the files; the chosen folders, settings and usage cannot. Before this, a damaged database stopped the engine from starting for ever. Checking at every start would slow the common one down for a rare fault.
+
+**Costs.** Damage that happens while the engine is not running, after a clean stop, is found only when SQLite meets it. Recovering parts of a damaged index was not attempted: building it again is simpler and cannot keep wrong results, at the price of reading every file again. If the list of tables itself is destroyed, the chosen folders are lost and `status` says so.
+
 ## 20. Hostile files are refused by limits, and no reader blocks
 
 **Decision:** every reader of a file has a limit on its time, memory and unpacked size (the table in "Broken and hostile files" in `docs/ENGINE.md`). A file over a limit is refused, and its old text is removed, as for a damaged file. Named pipes, sockets and devices are never read: the file is opened without blocking, and the opened file must be regular. A PDF child makes itself not dumpable and caps its own address space at 1 GiB before it loads the library, so that a crash writes no core dump of the file's contents. The picture reader refuses a JPEG whose scans times pixels is over 8 x 10^9, and a progressive JPEG over 100 megapixels.
