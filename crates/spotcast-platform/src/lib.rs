@@ -10,6 +10,7 @@ pub mod open_at;
 pub mod paths;
 pub mod power;
 pub mod private;
+pub mod regular;
 pub mod service;
 
 /// Tests that write a program and run it, or start one, hold this lock. A fork in another
