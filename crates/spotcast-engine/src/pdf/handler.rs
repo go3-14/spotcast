@@ -220,11 +220,12 @@ fn open_regular(path: &Path) -> Result<Opened, JobError> {
     if !meta.is_file() || meta.len() > MAX_DOCUMENT_BYTES {
         return Ok(Opened::NotRegular);
     }
-    let file = File::open(path).map_err(|e| io_error(&e))?;
-    if !file.metadata().is_ok_and(|m| m.is_file()) {
-        return Ok(Opened::NotRegular);
+    // The open itself cannot block on a pipe that replaced the file since the check above.
+    match spotcast_platform::regular::open_regular(path) {
+        Ok(file) => Ok(Opened::File(file)),
+        Err(e) if e.kind() == io::ErrorKind::InvalidInput => Ok(Opened::NotRegular),
+        Err(e) => Err(io_error(&e)),
     }
-    Ok(Opened::File(file))
 }
 
 /// The SHA-256 of the file, read in pieces so that it is never held whole in memory.

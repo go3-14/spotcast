@@ -2,7 +2,7 @@
 //! the file is never read for it. A photo is decoded from disk, at most two at a time. See
 //! "Messages" in `docs/ENGINE.md`.
 
-use std::fs::{self, File};
+use std::fs;
 use std::io::Read;
 use std::path::Path;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
@@ -380,7 +380,12 @@ fn read_plain_file(path: &Path) -> Result<Vec<u8>, &'static str> {
     if !before.is_file() {
         return Err(REPLACED);
     }
-    let file = File::open(path).map_err(|_| CANNOT_SHOW)?;
+    // Opening a pipe that replaced the file would wait for a writer, so the open is checked.
+    let file = match spotcast_platform::regular::open_regular(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => return Err(REPLACED),
+        Err(_) => return Err(CANNOT_SHOW),
+    };
     let opened = file.metadata().map_err(|_| CANNOT_SHOW)?;
     if !opened.is_file() || !same_file(&before, &opened) {
         return Err(REPLACED);
