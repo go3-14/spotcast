@@ -192,8 +192,10 @@ fn a_table_that_cannot_be_read_does_not_lose_the_others() {
         match table {
             // The paths are read from their own index, so only the switch is lost.
             "folders" => {
-                let paths: Vec<(String, bool)> =
-                    all_chosen.into_iter().map(|(path, _)| (path, false)).collect();
+                let paths: Vec<(String, bool)> = all_chosen
+                    .into_iter()
+                    .map(|(path, _)| (path, false))
+                    .collect();
                 assert_eq!((chosen, keys, used), (paths, all_keys, all_used));
             }
             "settings" => assert_eq!((chosen, keys, used), (all_chosen, vec![], all_used)),

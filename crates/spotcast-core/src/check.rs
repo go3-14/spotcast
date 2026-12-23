@@ -295,6 +295,9 @@ fn salvage(path: &Path) -> Salvaged {
     let Ok(conn) = read_only(path) else {
         return Salvaged::default();
     };
+    // Otherwise SQLite refuses every read of a file that was cut short. Nothing can be
+    // written: the connection is read-only.
+    let _ = conn.pragma_update(None, "writable_schema", "ON");
     let mut folders = rows(&conn, "SELECT path, read_images FROM folders", |r| {
         Ok((r.get(0)?, r.get::<_, i64>(1)? == 1))
     });
