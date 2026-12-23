@@ -194,6 +194,9 @@ pub(crate) fn start_with_output(
             None => command.env_remove(name),
         };
     }
+    // Last, so the user's own values win over the caller's changes for the names an
+    // AppImage changes. Outside an AppImage this changes nothing.
+    crate::appimage::restore_env(&mut command);
     if let Some(dir) = working_dir.filter(|dir| dir.is_dir()) {
         command.current_dir(dir);
     }
