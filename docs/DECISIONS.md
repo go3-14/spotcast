@@ -191,3 +191,11 @@ The lowest score of a resized or cropped copy was 0.88, so copies are far above 
 The 50 text queries give the same tables as before the blend. See [the report](../eval/reports/2026-12-23-blended-pictures.md).
 
 **Costs:** with three words, a match by meaning is still wrong most of the time. A picture with one or two words is not found by a synonym of them. `also` is only filled when the picture also looks like the query. Other two-way pictures (for example a picture found by its name and its text, without the look) carry no `also`.
+
+## 19. A damaged database is made again, and checked only after an unclean end
+
+**Decision.** A marker file says whether the last run ended cleanly. Only after one that did not is the database checked. A damaged database is replaced by a new one that keeps the folders, settings and usage that can still be read; the index is built again by the normal scan. The damaged file is kept, one copy.
+
+**Why.** The index can be made again from the files; the chosen folders, settings and usage cannot. Before this, a damaged database stopped the engine from starting for ever. Checking at every start would slow the common one down for a rare fault.
+
+**Costs.** Damage that happens while the engine is not running, after a clean stop, is found only when SQLite meets it. Recovering parts of a damaged index was not attempted: building it again is simpler and cannot keep wrong results, at the price of reading every file again. If the list of tables itself is destroyed, the chosen folders are lost and `status` says so.

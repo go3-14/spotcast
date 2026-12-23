@@ -48,6 +48,29 @@ Notes:
 - Never use `INSERT OR REPLACE` on `sections`. It skips the delete trigger and corrupts the keyword index.
 - Folder states: `new`, `ready`, `unavailable` (cannot be read, perhaps unplugged) and `emptied` (reads as empty although it held files before).
 
+## Crashes and repair
+
+Being killed loses nothing that was reported as done (rule 4, and WAL). This section covers what is left: jobs in work, a clean stop, and a database damaged by something else.
+
+**Stopping.** A clean stop (SIGTERM or SIGINT) lets the batch in work finish, so it uses up no attempt. `systemctl stop` and Ctrl-C also signal the PDF child programs; they catch the signal and go on. A batch that takes longer than the service manager's 20 seconds is killed, and counts like a crash.
+
+**Kills and attempts.** A job in work during four kills is marked failed although its file may be fine. It takes four kills that each land in the same job, after waits of 10 seconds, 1 minute and 10 minutes, so the likely case is a long one: a large scanned PDF or a very long document, whose attempts are not reset between the pages or slices it saves. `spotcast retry` or a change to the file queues it again.
+
+**Running marker.** `engine.running` is made in the data folder after the lock is taken and removed at the end of a clean stop. Finding it at start means the last run did not end cleanly.
+
+**Check.** Only after an unclean end: `PRAGMA quick_check`, `PRAGMA foreign_key_check`, and FTS5's integrity check with the comparison against the stored text. If only the keyword index is wrong it is built again (`'rebuild'`) and everything is checked again. These checks cannot see bytes changed inside a stored vector or thumbnail: there are no checksums.
+
+**Repair.** A database that fails the check, or that SQLite calls corrupt while it is opened or first read, is made again:
+
+1. The folders (path and the picture text switch), settings and usage are read from the damaged file, each table on its own, and checked as if the user had just given them. A chosen folder that cannot be seen now, such as an unplugged drive, is kept.
+2. They are written to `spotcast-new.db`. When it is complete it is renamed to `spotcast-rebuilt.db`.
+3. The damaged files move to `spotcast-damaged.db` (one copy, an older one is replaced), and the new one takes the name `spotcast.db`. A start that finds `spotcast-rebuilt.db` finishes this step, so a kill at any point loses nothing.
+4. The normal scan builds the index again. Until the next start `status` says that the index was damaged, or that not all folders could be read from it.
+
+Never repaired: a database from a newer version, a file that is not ours, and any failure that is not damage (a full disk, a locked file, permissions). A file whose first 100 bytes are destroyed cannot be told from a foreign one, so it is refused with a message that names it and says to move it away.
+
+**Damage while running** is logged once and `status` says "The index is damaged. Restart Spotcast to rebuild it." The marker is then kept at stop, so the next start checks.
+
 ## Scanning
 
 - Chosen folders are stored as absolute real paths. A folder inside, or containing, one already chosen is refused with a clear message.
@@ -76,6 +99,8 @@ A partial scan uses the same walk, limited to the folders that changed, so both 
 - Claiming a job saves `running` and adds one to `attempts` before any work starts. After a crash, running jobs return to the queue. A file that keeps crashing the engine therefore runs out of attempts instead of looping.
 - A job that has been tried before is claimed alone, so it cannot take others down with it.
 - Finishing saves the results and deletes the job in one transaction, only if the generation is unchanged. Otherwise the file changed during the work, so the results are dropped and the newer job runs.
+- A job whose file is not at its path when its run ends is not finished: it waits, without counting the try, and whatever the run found is dropped. The file may have been renamed before the scanner saw it, and the job must then run under the new name. The scanner's move makes it due at once; a removed file takes its job with it. Embed jobs read only the database and are not held back.
+- A write that fails for lack of room costs no attempt. The job waits 30 seconds, and `status` says that the disk is full until a batch is saved again.
 - A temporary error is retried after 10 seconds, 1 minute, then 10 minutes. A permanent error, or a fourth failure, marks the job failed. It is tried again when the file changes.
 - Pausing survives a restart. On battery, the worker rests for three times as long as it works. The battery setting changes that: `pause` claims no work on battery, and `normal` does not rest. The power is looked at again every 10 seconds while work is held back, since no event comes when it changes.
 - A job whose kind is not ready, such as a photo job without its model, stays queued. It is counted as blocked, not as waiting, and nothing wakes up for it. The same holds for a kind switched off in the settings (`contents` for text, PDFs, scanned pages and passage embedding, `photos` for photos, and both for text in pictures). Switched-off work is never counted as left or as a problem.

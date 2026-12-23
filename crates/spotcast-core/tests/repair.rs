@@ -27,11 +27,12 @@ impl World {
         let dir = tempfile::tempdir().unwrap();
         let docs = dir.path().join("docs");
         fs::create_dir(&docs).unwrap();
-        let docs = docs.canonicalize().unwrap();
-        let world = World { dir, docs };
+        let mut world = World { dir, docs };
         let db = Database::open(&world.path()).unwrap();
+        let folder = db.write(|tx| folders::add(tx, &world.docs)).unwrap();
+        // As it is stored, which is how it must come back.
+        world.docs = PathBuf::from(&folder.path);
         db.write(|tx| {
-            let folder = folders::add(tx, &world.docs)?;
             tx.execute("UPDATE folders SET read_images = 1", [])?;
             tx.execute(
                 "INSERT INTO folders (path, added_at) VALUES (?1, 0)",
@@ -57,6 +58,7 @@ impl World {
             Ok(())
         })
         .unwrap();
+        drop(db);
         world
     }
 
@@ -347,4 +349,78 @@ fn a_full_disk_fails_no_job_and_work_goes_on_when_there_is_room() {
     while matches!(queue.run_once().unwrap(), Step::Ran { .. }) {}
     assert_eq!(jobs(""), 0);
     assert!(!queue.status().unwrap().disk_full);
+}
+
+/// Not a test of anything: prints how long the check after an unclean end takes. Run it in a
+/// release build with `--ignored --nocapture`; `SPOTCAST_CHECK_MB` sets the size.
+#[test]
+#[ignore = "a measurement, which needs about a gigabyte of disk"]
+fn time_the_check_of_a_large_database() {
+    let wanted: u64 = std::env::var("SPOTCAST_CHECK_MB")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1000);
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let path = dir.path().join("spotcast.db");
+    let db = Database::open(&path).unwrap();
+    db.write(|tx| {
+        tx.execute("INSERT INTO folders (path, added_at) VALUES ('/f', 0)", [])?;
+        Ok(())
+    })
+    .unwrap();
+    let mut files = 0u64;
+    let mut state = 1u64;
+    while fs::metadata(&path).unwrap().len() < wanted * 1_000_000 {
+        db.write(|tx| {
+            for _ in 0..2000 {
+                files += 1;
+                tx.execute(
+                    "INSERT INTO files (folder_id, path, name, kind, size, mtime_ns) \
+                     VALUES (1, ?1, ?1, 'text', 1, 1)",
+                    [format!("/f/{files}.txt")],
+                )?;
+                let file = tx.last_insert_rowid();
+                // About 3 KB of words from a vocabulary of 50,000.
+                let text: String = (0..400)
+                    .map(|_| {
+                        state = state
+                            .wrapping_mul(6_364_136_223_846_793_005)
+                            .wrapping_add(1);
+                        format!("w{} ", (state >> 33) % 50_000)
+                    })
+                    .collect();
+                tx.execute(
+                    "INSERT INTO sections (file_id, ord, text) VALUES (?1, 0, ?2)",
+                    (file, text),
+                )?;
+                tx.execute(
+                    "INSERT INTO passages (section_id, ord, start_byte, end_byte) \
+                     VALUES (?1, 0, 0, 1)",
+                    [tx.last_insert_rowid()],
+                )?;
+                tx.execute(
+                    "INSERT INTO passage_vectors (passage_id, model, scale, vector) \
+                     VALUES (?1, 'm', 1, randomblob(384))",
+                    [tx.last_insert_rowid()],
+                )?;
+                tx.execute(
+                    "INSERT INTO thumbnails (file_id, jpeg) VALUES (?1, randomblob(5000))",
+                    [file],
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    }
+    drop(db);
+    let size = fs::metadata(&path).unwrap().len() / 1_000_000;
+    for unclean in [false, true, true] {
+        let started = std::time::Instant::now();
+        let opened = check::open(&path, unclean).unwrap();
+        eprintln!(
+            "{size} MB, {files} files, unclean {unclean}: {:.2?}",
+            started.elapsed()
+        );
+        assert!(!opened.rebuilt);
+    }
 }

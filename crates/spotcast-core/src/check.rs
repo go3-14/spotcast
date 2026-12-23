@@ -3,7 +3,7 @@
 //! database. See "Crashes and repair" in `docs/ENGINE.md`.
 
 use std::ffi::OsString;
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -183,7 +183,8 @@ pub fn rebuild(path: &Path) -> Result<Opened> {
     if fs::metadata(joined(&building, "-wal")).is_ok_and(|m| m.len() > 0) {
         return Err(Error::invalid("the new database could not be completed"));
     }
-    File::open(&building)?.sync_all()?;
+    // Windows flushes only a handle that may write.
+    OpenOptions::new().write(true).open(&building)?.sync_all()?;
     remove(&sibling(path, "damaged"))?;
     fs::rename(&building, sibling(path, "rebuilt"))?;
     finish_swap(path)?;
