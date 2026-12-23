@@ -284,6 +284,9 @@ fn halve_in_place(img: RgbImage) -> RgbImage {
         }
     }
     buf.truncate(nw * nh * 3);
+    // Give back the memory of the other half, so that the copy made for the turn is the
+    // only other large block.
+    buf.shrink_to_fit();
     RgbImage::from_raw(nw as u32, nh as u32, buf).expect("the buffer has three bytes per pixel")
 }
 
