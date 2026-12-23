@@ -231,46 +231,131 @@ fn photos_tab_with_and_without_picture_text() {
     std::thread::sleep(Duration::from_secs(2));
 
     let with = round(&mut client, &captions);
+    println!("meaning: {:?}", client.status().meaning);
     print_round("with picture text", &with, total);
-    // Probe: single words that signs and menus often show. Shows that the text is in the index.
-    let mut probed = 0;
-    for word in [
-        "sign", "stop", "menu", "store", "open", "exit", "coffee", "bus", "no", "parking",
-    ] {
+    // The short queries: words and neighbouring pairs of the captions (eval/make_caption_words.py).
+    // Only the queries with a picture found both ways are scored.
+    let words_path = std::env::var_os("SPOTCAST_TEST_QUERIES")
+        .map(PathBuf::from)
+        .expect("SPOTCAST_TEST_QUERIES is the file eval/make_caption_words.py wrote");
+    let words: Vec<(String, Vec<String>)> =
+        serde_json::from_slice::<Vec<serde_json::Value>>(&std::fs::read(words_path).unwrap())
+            .unwrap()
+            .iter()
+            .map(|q| {
+                (
+                    q["query"].as_str().unwrap().to_string(),
+                    q["pictures"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|p| p.as_str().unwrap().to_string())
+                        .collect(),
+                )
+            })
+            .collect();
+    let mut scored = 0usize;
+    let (mut p5, mut p10, mut mrr) = ([0.0f64; 2], [0.0f64; 2], [0.0f64; 2]);
+    let (mut tab_wrong, mut visual_wrong) = (0usize, 0usize);
+    let (mut good, mut bad): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
+    for (query, right) in &words {
+        let relevant: HashSet<&str> = right.iter().map(String::as_str).collect();
         let id = client.send(Body::Search {
-            query: word.to_string(),
+            query: query.clone(),
             limit: 50,
-            photos: false,
+            photos: true,
             apps: false,
         });
-        let reply = loop {
-            let r = client.read();
-            assert_eq!(r.id, id);
+        let (items, photos) = loop {
+            let reply = client.read();
+            assert_eq!(reply.id, id);
             if let ReplyBody::Results {
                 complete: true,
                 items,
+                photos,
                 ..
-            } = r.body
+            } = reply.body
             {
-                break items;
+                break (items, photos);
             }
         };
-        let hits: Vec<&ResultItem> = reply
+        let blended: Vec<&ResultItem> = items
             .iter()
-            .filter(|i| i.reason == Reason::Contents && i.kind == "image")
+            .filter(|i| i.also.contains(&Reason::LooksLike))
             .collect();
-        probed += hits.len();
-        for item in hits.iter().take(2) {
-            println!(
-                "  probe {word:?}: {}; text read {:?}",
-                item.name,
-                text_of(&item.snippet_parts)
+        if blended.is_empty() {
+            continue;
+        }
+        scored += 1;
+        // The Photos tab: the results that look like the query, then the photos. The visual
+        // order: the same pictures, by score alone.
+        let tab: Vec<&ResultItem> = items
+            .iter()
+            .filter(|i| i.reason == Reason::LooksLike || i.also.contains(&Reason::LooksLike))
+            .chain(photos.iter())
+            .collect();
+        let mut visual = tab.clone();
+        visual.sort_by(|a, b| b.score.unwrap_or(0.0).total_cmp(&a.score.unwrap_or(0.0)));
+        for (k, list) in [&tab, &visual].into_iter().enumerate() {
+            let hit = |i: &ResultItem| relevant.contains(i.name.as_str());
+            p5[k] += list.iter().take(5).filter(|i| hit(i)).count() as f64 / 5.0;
+            p10[k] += list.iter().take(10).filter(|i| hit(i)).count() as f64 / 10.0;
+            if let Some(rank) = list.iter().position(|i| hit(i)) {
+                mrr[k] += 1.0 / (rank + 1) as f64;
+            }
+        }
+        let first_right = |list: &[&ResultItem]| {
+            list.first()
+                .is_some_and(|i| relevant.contains(i.name.as_str()))
+        };
+        if !first_right(&tab) && first_right(&visual) {
+            tab_wrong += 1;
+        }
+        if first_right(&tab) && !first_right(&visual) {
+            visual_wrong += 1;
+        }
+        for b in blended {
+            let line = format!(
+                "{}; query {:?}; text read {:?}; right answer: {}",
+                b.name,
+                query,
+                text_of(&b.snippet_parts),
+                relevant.contains(b.name.as_str())
             );
+            if relevant.contains(b.name.as_str()) {
+                good.push(line);
+            } else {
+                bad.push(line);
+            }
         }
     }
-    println!("probe: pictures found by one word: {probed}");
-    for (caption, name, text) in with.both_ways.iter().take(10) {
-        println!("  both ways: {name}; query {caption:?}; text read {text:?}");
+    let n = scored.max(1) as f64;
+    println!(
+        "word and pair queries: {} run, {scored} scored (at least one picture found both ways)",
+        words.len()
+    );
+    println!(
+        "precision@5: tab {:.4}, visual {:.4}; precision@10: tab {:.4}, visual {:.4}; MRR: tab {:.4}, visual {:.4}",
+        p5[0] / n,
+        p5[1] / n,
+        p10[0] / n,
+        p10[1] / n,
+        mrr[0] / n,
+        mrr[1] / n
+    );
+    println!(
+        "first place: wrong in the tab and right in the visual order: {tab_wrong}; right in the tab and wrong in the visual order: {visual_wrong}"
+    );
+    for line in good.iter().take(5) {
+        println!("  good: {line}");
     }
+    for line in bad.iter().take(5) {
+        println!("  bad: {line}");
+    }
+    println!(
+        "pictures found both ways: {} in {} scored queries",
+        good.len() + bad.len(),
+        scored
+    );
     assert_eq!(without.duplicates + with.duplicates, 0);
 }

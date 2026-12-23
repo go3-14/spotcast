@@ -178,6 +178,6 @@ The lowest score of a resized or cropped copy was 0.88, so copies are far above 
 
 **Why:** a picture that matched two ways was shown twice. Ranking it by both ways puts it where the user will look first, and no other result moves.
 
-**Measured (2026-12-23):** the text search tables are identical to the base. COCO Recall@10 and Recall@1 are unchanged with picture text (93.70% and 64.70%). No COCO caption was found by its picture text, so the blend's effect is not measured on COCO. See `eval/reports/2026-12-23-blended-pictures.md`.
+**Measured (2026-12-23, `eval/reports/2026-12-23-blended-pictures.md`):** the text search tables are identical to the base. On 195 word and pair queries with a picture found both ways, the Photos tab precision@5 is 0.30 points below the visual order and precision@10 0.10 points below, both within the 1.0-point mark, so the tab order stays. Its MRR is 4.6 points lower (0.572 against 0.619), and 35 queries put a wrong picture first where the visual order had a right one. The 1,000 caption run did not exercise the blend (no caption matched a picture's text).
 
 **Costs:** `also` is only filled when the picture also looks like the query. Other two-way pictures (for example a picture found by its name and its text, without the look) carry no `also`.
