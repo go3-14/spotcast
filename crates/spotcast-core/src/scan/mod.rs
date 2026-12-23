@@ -621,10 +621,10 @@ fn walk_folder(
     let mut builder = walk_builder(root, options);
     let blocked_in = blocked.clone();
     builder.filter_entry(move |entry| {
-        if skip_blocked(entry, &blocked_in) {
-            return false;
-        }
-        entry.depth() == 0 || !(is_skipped_folder(entry) || is_under(entry.path(), &excluded))
+        let wanted =
+            entry.depth() == 0 || !(is_skipped_folder(entry) || is_under(entry.path(), &excluded));
+        // Asked last: a folder that is left out anyway must lose its entries, not keep them.
+        wanted && !skip_blocked(entry, &blocked_in)
     });
     for result in builder.build() {
         if cancel.load(Ordering::Relaxed) {

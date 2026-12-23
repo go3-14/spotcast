@@ -71,8 +71,8 @@ mod tests {
 
     const HELPER: &str = "SPOTCAST_MEMORY_HELPER";
 
-    /// The cap is set in a helper process, so the test runner keeps its memory. The
-    /// helper is this same test, started with an environment variable.
+    /// The flag is set in a helper process, so the test runner keeps its own. The helper is
+    /// this same test, started with an environment variable.
     #[test]
     #[allow(unsafe_code)]
     fn a_process_that_makes_itself_not_dumpable_reads_back_zero() {
@@ -97,6 +97,8 @@ mod tests {
         assert_eq!(after, 0);
     }
 
+    /// The cap is set in a helper process, so the test runner keeps its memory. The
+    /// helper is this same test, started with an environment variable.
     #[test]
     fn the_address_space_cap_refuses_a_large_allocation() {
         if std::env::var_os(HELPER).is_none() {

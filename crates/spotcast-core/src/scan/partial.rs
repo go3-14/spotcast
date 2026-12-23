@@ -290,7 +290,7 @@ fn walk_scope(
     let mut builder = walk_builder(root, options);
     let blocked_in = blocked.clone();
     builder
-        .filter_entry(move |entry: &DirEntry| !skip_blocked(entry, &blocked_in) && filter(entry));
+        .filter_entry(move |entry: &DirEntry| filter(entry) && !skip_blocked(entry, &blocked_in));
     for result in builder.build() {
         if cancel.load(Ordering::Relaxed) {
             walk.cancelled = true;

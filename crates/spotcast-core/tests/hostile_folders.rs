@@ -178,3 +178,21 @@ fn a_scan_of_a_large_folder_is_timed() {
         setup.stored().len()
     );
 }
+
+/// Leaving a folder out wins over the rule that keeps entries: a pipe inside an excluded
+/// folder must not keep its files in the index.
+#[test]
+fn an_excluded_folder_with_a_pipe_ignore_file_loses_its_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = tree(dir.path()).canonicalize().unwrap();
+    let setup = Setup::new(&root);
+    assert!(setup.scan().is_some());
+    assert_eq!(setup.stored().len(), 3);
+    mkfifo(&root.join("sub/.gitignore"));
+    setup.scanner.set_excluded(vec![root.join("sub")]);
+    assert!(setup.scan().is_some(), "the scan blocked");
+    assert_eq!(
+        setup.stored(),
+        [root.join("a.txt").to_str().unwrap().to_string()]
+    );
+}
