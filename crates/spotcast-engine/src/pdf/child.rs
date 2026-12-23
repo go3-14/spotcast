@@ -7,7 +7,7 @@ use std::io::{self, Read, Write};
 use std::process::ExitCode;
 
 use pdfium_render::prelude::*;
-use spotcast_platform::memory::limit_address_space;
+use spotcast_platform::memory::{limit_address_space, make_not_dumpable};
 
 use super::protocol::{ERR_DAMAGED, ERR_ENCRYPTED, ERR_LIBRARY, ERR_PAGE, Line, RenderHeader};
 use super::render::{MAX_DPI, MAX_SIDE};
@@ -16,7 +16,7 @@ use super::render::{MAX_DPI, MAX_SIDE};
 const MAX_PATH_BYTES: u64 = 64 * 1024;
 /// Pages with fewer non-space characters than this may be scanned.
 const SCANNED_CHARS: usize = 16;
-/// The most address space the child may use, as its first act. A PDF that makes pdfium
+/// The most address space the child may use, set after the child is made not dumpable. A PDF that makes pdfium
 /// allocate without end fails in the child, and the engine only loses that one file.
 pub const MEMORY_LIMIT: u64 = 1 << 30;
 
@@ -34,6 +34,10 @@ enum Stop {
 pub fn run(library: &OsStr) -> ExitCode {
     // A panic must not print its message, which can contain text from the file. The
     // process then exits without the `done` line, and the parent reports the crash.
+    // First of all: a crash must not write this file's contents to a dump.
+    if make_not_dumpable().is_err() {
+        return ExitCode::FAILURE;
+    }
     std::panic::set_hook(Box::new(|_| {}));
     if limit_address_space(MEMORY_LIMIT).is_err() {
         return ExitCode::FAILURE;
@@ -145,6 +149,10 @@ fn write_line(out: &mut impl Write, line: &Line) -> Result<(), Stop> {
 /// output is a `RenderHeader` line, then the RGB pixels, or an error line. Nothing goes to
 /// stderr.
 pub fn render(library: &OsStr) -> ExitCode {
+    // First of all: a crash must not write this file's contents to a dump.
+    if make_not_dumpable().is_err() {
+        return ExitCode::FAILURE;
+    }
     std::panic::set_hook(Box::new(|_| {}));
     if limit_address_space(MEMORY_LIMIT).is_err() {
         return ExitCode::FAILURE;

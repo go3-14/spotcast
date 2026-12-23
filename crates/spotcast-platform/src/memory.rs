@@ -74,6 +74,30 @@ mod tests {
     /// The cap is set in a helper process, so the test runner keeps its memory. The
     /// helper is this same test, started with an environment variable.
     #[test]
+    #[allow(unsafe_code)]
+    fn a_process_that_makes_itself_not_dumpable_reads_back_zero() {
+        if std::env::var_os(HELPER).is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "a_process_that_makes_itself_not_dumpable_reads_back_zero",
+                    "--exact",
+                    "--test-threads=1",
+                ])
+                .env(HELPER, "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        // SAFETY: PR_GET_DUMPABLE only reads the flag. It takes plain integers.
+        let before = unsafe { libc::prctl(libc::PR_GET_DUMPABLE, 0, 0, 0, 0) };
+        assert_eq!(before, 1, "the test process starts dumpable");
+        make_not_dumpable().unwrap();
+        let after = unsafe { libc::prctl(libc::PR_GET_DUMPABLE, 0, 0, 0, 0) };
+        assert_eq!(after, 0);
+    }
+
+    #[test]
     fn the_address_space_cap_refuses_a_large_allocation() {
         if std::env::var_os(HELPER).is_none() {
             let status = std::process::Command::new(std::env::current_exe().unwrap())
@@ -94,4 +118,27 @@ mod tests {
         let mut small: Vec<u8> = Vec::new();
         assert!(small.try_reserve_exact(64 << 20).is_ok());
     }
+}
+
+/// Stops this process from writing a core dump, and from being traced by other users'
+/// processes. A child that reads a user's file must not leave the file's contents in a
+/// dump, which a crash handler such as systemd-coredump would keep. It is called first
+/// thing by the PDF children, before the cap of `limit_address_space`. Setting this flag
+/// is what stops the dump: the core size limit is not always honored, for example when
+/// the core pattern is a pipe.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[allow(unsafe_code)]
+pub fn make_not_dumpable() -> std::io::Result<()> {
+    // SAFETY: prctl with PR_SET_DUMPABLE only sets a flag of this process. It takes plain
+    // integers and touches no Rust memory.
+    if unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Other systems have no such flag here, so nothing is changed. Tracked in issue #38.
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+pub fn make_not_dumpable() -> std::io::Result<()> {
+    Ok(())
 }
