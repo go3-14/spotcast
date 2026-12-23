@@ -77,3 +77,26 @@ None of these sets is a person's own files. Apart from that, the text is never c
 
 The models are PP-OCRv6 tiny and small from PaddlePaddle's ONNX exports on Hugging Face (Apache-2.0), downloaded by the
 benchmark script into `eval/data/ocr/models`. Tesseract 5 is the system command (Apache-2.0).
+
+## Speed and memory
+
+Run by hand before a release, never in CI: CI machines are too uneven for timings.
+
+- `eval/run_speed.sh` builds the release binaries, makes a corpus of made-up files in a folder on disk
+  (under `/var/tmp`, never in `/tmp`, which is in memory) and measures the real `spotcastd` through its
+  socket: start times, indexing of names, text and pictures, search latency (first reply and last reply,
+  median, p95 and worst), memory, and CPU used while idle for 30 seconds. It writes
+  `eval/data/speed/speed.md` and `speed.json`. Use `--update-limits` to write new limits from the run, and
+  `--wait-unload` to also wait 11 minutes for the models to unload. `PHOTOS_DIR=<folder of JPEGs>` adds
+  real picture indexing. It refuses to run on battery and warns when the load is above 1.
+- `eval/run_launcher_speed.sh` measures the hotkey to a visible launcher in a nested Hyprland with its
+  own runtime folder, so the real session is not touched. It writes `eval/data/speed/launcher.md`.
+- `eval/speed_limits.json` holds the limits. Rows with a target come from `docs/ARCHITECTURE.md`. The other
+  rows are 1.5 times the first good measurement (or a value / 1.5 for indexing rates). The values in this
+  file are provisional until they are fixed on a quiet machine. The script ends with an error and names the
+  rows that are over their limit.
+
+The corpus is made up: 100,000 file rows (20,000 with text, 10,000 pictures), and 100,000 passage vectors.
+The text is read by the engine, so text indexing is real. The picture and passage vectors are made up and
+written into the database while the engine is stopped, so their scores mean nothing, but the time to search
+them is real. The models are the real ones from `SPOTCAST_MODELS_DIR`.

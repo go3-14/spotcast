@@ -4,7 +4,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use super::{POWER_CHECK_EVERY, Queue, Step};
+use super::{INDEX_CHECK_EVERY, POWER_CHECK_EVERY, Queue, Step};
 use crate::error::{Error, Result};
 use crate::user_settings::Battery;
 
@@ -146,7 +146,14 @@ fn run_loop(queue: &Queue) {
             Ok(Step::Idle { next_due }) => {
                 error_wait = FIRST_ERROR_WAIT;
                 let due = next_due.map(|due| seconds_until(due, queue.clock.now()));
-                signal.sleep(seen, earliest(due, queue.idle_hooks()), true);
+                // Held at the index limit: look at the size again now and then. Nothing
+                // else wakes the worker when space comes back, except a removed folder.
+                let size_check = queue.index_held().then_some(INDEX_CHECK_EVERY);
+                signal.sleep(
+                    seen,
+                    earliest(earliest(due, size_check), queue.idle_hooks()),
+                    true,
+                );
             }
             Ok(Step::Paused) => {
                 error_wait = FIRST_ERROR_WAIT;

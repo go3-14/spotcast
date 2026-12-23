@@ -33,6 +33,6 @@ pub use files::{ChangeSink, FileChange, FileEntry, FileKind};
 pub use folders::{Folder, FolderState};
 pub use jobs::JobKind;
 pub use queue::{
-    Clock, FailedJob, Gates, JobError, JobHandler, PowerSource, Progress, Queue, QueueStatus,
-    SaveFn, Step, SystemClock, Worker,
+    Clock, FailedJob, Gates, IndexState, JobError, JobHandler, MEGABYTE, MIN_LIMIT_MB, PowerSource,
+    Progress, Queue, QueueStatus, SaveFn, Step, SystemClock, Worker, bytes_for_mb,
 };

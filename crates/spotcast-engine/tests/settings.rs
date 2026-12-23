@@ -38,6 +38,7 @@ fn change(contents: Option<bool>, battery: Option<&str>, excluded: Option<Vec<St
         photos: None,
         battery: battery.map(str::to_string),
         excluded,
+        max_index_mb: None,
     }
 }
 
@@ -149,6 +150,7 @@ fn settings_have_defaults_change_only_as_asked_and_survive_a_restart() {
             photos: true,
             battery: "slow".into(),
             excluded: Vec::new(),
+            max_index_mb: None,
         }
     );
 

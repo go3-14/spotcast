@@ -80,6 +80,9 @@ export function fakeEngine(options: { folders?: Folder[]; settings?: Partial<Set
     if (body.type === "change_settings" && body.battery !== undefined && !["slow", "pause", "normal"].includes(body.battery as string)) {
       return "The battery setting must be slow, pause or normal.";
     }
+    if (body.type === "change_settings" && typeof body.max_index_mb === "number" && body.max_index_mb < 100) {
+      return "The index limit must be at least 100 MB, or off to have no limit.";
+    }
     return null;
   };
 
@@ -100,7 +103,7 @@ export function fakeEngine(options: { folders?: Folder[]; settings?: Partial<Set
         return { type: "settings", settings: state.settings };
       case "change_settings": {
         const next = { ...state.settings };
-        for (const key of ["contents", "photos", "battery", "excluded"] as const) {
+        for (const key of ["contents", "photos", "battery", "excluded", "max_index_mb"] as const) {
           if (body[key] !== undefined) (next as Record<string, unknown>)[key] = body[key];
         }
         state.settings = next;

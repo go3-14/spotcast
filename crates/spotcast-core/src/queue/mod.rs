@@ -1,6 +1,7 @@
 //! The background job queue. Work is kept in the `jobs` table, so a crash loses nothing.
 //! See "Jobs" in `docs/ENGINE.md`.
 
+mod limit;
 mod speed;
 mod store;
 mod worker;
@@ -19,12 +20,16 @@ use crate::files::FileEntry;
 use crate::jobs::JobKind;
 use crate::settings;
 use crate::user_settings::Battery;
+pub use limit::{IndexState, MEGABYTE, MIN_LIMIT_MB, bytes_for_mb};
 use speed::Meters;
 pub use worker::Worker;
 
 const PAUSED_KEY: &str = "indexing_paused";
 /// How often the power state is looked at again while work is held back by it.
 pub(super) const POWER_CHECK_EVERY: Duration = Duration::from_secs(10);
+/// How often the size of the index is looked at again while work is held at its limit.
+/// Space can come back when a folder is removed, which wakes the worker anyway.
+pub(super) const INDEX_CHECK_EVERY: Duration = Duration::from_secs(10);
 
 /// A job that a handler is asked to do.
 #[derive(Debug, Clone)]
@@ -123,6 +128,8 @@ pub struct QueueStatus {
     pub waiting_scanned_pdf: u64,
     pub paused: bool,
     pub on_battery: bool,
+    /// The size of the index against its limit. While `full`, every kind counts as blocked.
+    pub index: IndexState,
 }
 
 /// What the user's settings allow the worker to do. Kinds that are switched off stay queued
@@ -202,6 +209,10 @@ pub struct Queue {
     last_run: Mutex<HashMap<JobKind, Instant>>,
     gates: Mutex<Gates>,
     speeds: Mutex<Meters>,
+    /// The size limit in bytes, None for no limit.
+    index_limit: Mutex<Option<u64>>,
+    /// True while work that adds data is held at the limit. Set by `refresh_index`.
+    index_full: Mutex<bool>,
 }
 
 impl Queue {
@@ -233,6 +244,8 @@ impl Queue {
             last_run: Mutex::new(HashMap::new()),
             gates: Mutex::new(Gates::default()),
             speeds: Mutex::new(Meters::default()),
+            index_limit: Mutex::new(None),
+            index_full: Mutex::new(false),
         };
         queue.recover()?;
         Ok(queue)
@@ -244,8 +257,12 @@ impl Queue {
         Ok(())
     }
 
-    /// Kinds whose handler is ready to run jobs and that are switched on.
+    /// Kinds whose handler is ready to run jobs and that are switched on. None while the
+    /// index is held at its limit.
     fn ready_kinds(&self) -> Vec<JobKind> {
+        if self.index_held() {
+            return Vec::new();
+        }
         let disabled = self.gates().disabled;
         self.handlers
             .iter()
@@ -254,14 +271,69 @@ impl Queue {
             .collect()
     }
 
-    /// Kinds whose jobs wait: the handler is not ready, or the kind is switched off.
+    /// Kinds whose jobs wait: the handler is not ready, the kind is switched off, or the
+    /// index is held at its limit, which holds every kind.
     fn not_ready_kinds(&self) -> Vec<JobKind> {
+        if self.index_held() {
+            return self.handlers.iter().map(|h| h.kind()).collect();
+        }
         let disabled = self.gates().disabled;
         self.handlers
             .iter()
             .filter(|h| !h.ready() || disabled.contains(&h.kind()))
             .map(|h| h.kind())
             .collect()
+    }
+
+    /// Sets the size limit of the index in bytes, or None for no limit, and says at once
+    /// whether work is held. Work held by an earlier limit goes on when this lets it.
+    pub fn set_index_limit(&self, limit: Option<u64>) -> Result<IndexState> {
+        *self
+            .index_limit
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = limit;
+        self.refresh_index()
+    }
+
+    /// Reads the size of the index and updates whether work is held. Wakes the worker when
+    /// that changes. Costs three pragmas and one read-only connection.
+    pub fn refresh_index(&self) -> Result<IndexState> {
+        let bytes = limit::bytes_in_use(&self.db.reader()?)?;
+        let limit = *self
+            .index_limit
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut full = self
+            .index_full
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let now_full = limit::is_full(bytes, limit, *full);
+        let changed = now_full != *full;
+        *full = now_full;
+        drop(full);
+        if changed {
+            self.wake();
+        }
+        Ok(IndexState {
+            bytes,
+            limit,
+            full: now_full,
+        })
+    }
+
+    fn index_limit_set(&self) -> bool {
+        self.index_limit
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
+    }
+
+    /// True while work that adds data is held at the index limit, as last measured.
+    pub fn index_held(&self) -> bool {
+        *self
+            .index_full
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     fn gates(&self) -> Gates {
@@ -299,6 +371,11 @@ impl Queue {
         }
         if self.is_paused() || self.held_by_battery() {
             return Ok(Step::Paused);
+        }
+        // Checked before anything is claimed, so a batch may pass the limit by its own size.
+        // With no limit and nothing held there is nothing to check, so no connection is opened.
+        if self.index_limit_set() || self.index_held() {
+            self.refresh_index()?;
         }
         let kinds = self.ready_kinds();
         if kinds.is_empty() {
@@ -477,9 +554,11 @@ impl Queue {
     }
 
     pub fn status(&self) -> Result<QueueStatus> {
+        let index = self.refresh_index()?;
         let mut status = store::counts(&self.db.reader()?, &self.not_ready_kinds())?;
         status.paused = self.is_paused();
         status.on_battery = self.power.on_battery();
+        status.index = index;
         Ok(status)
     }
 

@@ -256,6 +256,8 @@ impl Engine {
             Arc::new(SystemClock),
         )?);
         queue.set_gates(settings_api::disabled_kinds(&user), user.battery);
+        // The limit is read from the settings, and the held state is measured, before any work.
+        queue.set_index_limit(settings_api::index_limit_bytes(&user))?;
         let worker = queue.start()?;
         let on_scan = scan_callback(&queue);
         let (watcher, watch_problem) = start_watcher(&db, &scanner, &on_scan, backend);

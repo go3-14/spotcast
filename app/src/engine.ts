@@ -29,6 +29,8 @@ export interface StatusInfo {
   image_text?: { waiting: number; folders: number; model: "ready" | "missing" | string };
   problems: string[];
   progress: { text: KindProgress; photos: KindProgress };
+  /** The size of the index against its limit, in bytes. Absent from older engines. */
+  index?: { bytes: number; limit?: number; full: boolean };
 }
 
 export interface Settings {
@@ -37,6 +39,8 @@ export interface Settings {
   /** "slow", "pause" or "normal". */
   battery: string;
   excluded: string[];
+  /** The index size limit in megabytes. Absent, or null in a change, means no limit. */
+  max_index_mb?: number | null;
 }
 
 export interface Folder {

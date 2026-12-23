@@ -11,6 +11,9 @@ pub struct Reply {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
+// The status is the largest reply, but it is built once a poll, and boxing it would touch every
+// use of it for no real saving.
+#[allow(clippy::large_enum_variant)]
 pub enum ReplyBody {
     Hello {
         protocol: u32,
@@ -240,6 +243,22 @@ pub struct StatusInfo {
     /// How far text and photo work has got. Older engines do not send it.
     #[serde(default)]
     pub progress: ProgressInfo,
+    /// The size of the index against its limit. Older engines do not send it.
+    #[serde(default)]
+    pub index: IndexStatus,
+}
+
+/// The size of the index. `full` is true while new work is held because the limit is reached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct IndexStatus {
+    /// Space in use by the index, in bytes. Models, the log and the `-wal` file are not counted.
+    #[serde(default)]
+    pub bytes: u64,
+    /// The limit in bytes. Left out when there is none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u64>,
+    #[serde(default)]
+    pub full: bool,
 }
 
 /// The user's settings.
@@ -253,6 +272,9 @@ pub struct SettingsInfo {
     pub battery: String,
     /// Absolute folder paths that are left out.
     pub excluded: Vec<String>,
+    /// The index size limit in megabytes. Left out when there is none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_index_mb: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -317,6 +339,42 @@ pub struct ImageTextStatus {
 mod tests {
     use super::*;
     use crate::{encode_line, parse_reply};
+
+    #[test]
+    fn a_status_without_index_still_parses_and_has_no_limit() {
+        // An engine before the size limit sends no `index`, and no `max_index_mb` in settings.
+        let old = r#"{"id":4,"type":"status","version":"0.1.0","files":1,"folders":1,"waiting":0,"retrying":0,"running":0,"failed":0,"paused":false,"on_battery":false,"scanning":false,"watched":1,"unwatched":0,"photos":{"indexed":0,"waiting":0,"model":"missing"},"problems":[]}"#;
+        let ReplyBody::Status(status) = parse_reply(old.as_bytes()).unwrap().body else {
+            panic!("not a status")
+        };
+        assert_eq!(status.index, IndexStatus::default());
+        assert!(!status.index.full);
+        let old_settings = r#"{"id":6,"type":"settings","settings":{"contents":true,"photos":true,"battery":"slow","excluded":[]}}"#;
+        let ReplyBody::Settings { settings } = parse_reply(old_settings.as_bytes()).unwrap().body
+        else {
+            panic!("not settings")
+        };
+        assert_eq!(settings.max_index_mb, None);
+    }
+
+    #[test]
+    fn a_status_with_an_index_and_fields_from_newer_engines_parses_for_old_clients() {
+        // A newer engine adds `index`, and a field this client does not know: both are read
+        // past, and the parts this client does know are unchanged.
+        let newer = r#"{"id":4,"type":"status","version":"0.9.0","files":1,"folders":1,"waiting":0,"retrying":0,"running":0,"failed":0,"paused":false,"on_battery":false,"scanning":false,"watched":1,"unwatched":0,"photos":{"indexed":0,"waiting":0,"model":"missing"},"problems":[],"something_new":{"x":1},"index":{"bytes":5,"limit":104857600,"full":true,"extra":2}}"#;
+        let ReplyBody::Status(status) = parse_reply(newer.as_bytes()).unwrap().body else {
+            panic!("not a status")
+        };
+        assert_eq!(status.files, 1);
+        assert_eq!(
+            status.index,
+            IndexStatus {
+                bytes: 5,
+                limit: Some(104_857_600),
+                full: true
+            }
+        );
+    }
 
     fn check(id: u64, body: ReplyBody, expected: &str) {
         let reply = Reply { id, body };
@@ -482,8 +540,13 @@ mod tests {
                     },
                     photos: KindProgress::default(),
                 },
+                index: IndexStatus {
+                    bytes: 2_097_152,
+                    limit: Some(104_857_600),
+                    full: false,
+                },
             }),
-            r#"{"id":4,"type":"status","version":"0.1.0","files":98112,"folders":2,"waiting":1204,"retrying":1,"running":0,"failed":3,"paused":false,"on_battery":false,"scanning":false,"watched":40,"unwatched":0,"photos":{"indexed":120,"waiting":492,"model":"ready"},"pdf":{"waiting":3,"library":"missing"},"meaning":{"waiting":2,"model":"missing","failed":1},"image_text":{"waiting":4,"folders":1,"model":"missing"},"problems":["The folder /mnt/usb cannot be read right now."],"progress":{"text":{"done":900,"left":1205,"seconds_left":240},"photos":{"done":0,"left":0}}}"#,
+            r#"{"id":4,"type":"status","version":"0.1.0","files":98112,"folders":2,"waiting":1204,"retrying":1,"running":0,"failed":3,"paused":false,"on_battery":false,"scanning":false,"watched":40,"unwatched":0,"photos":{"indexed":120,"waiting":492,"model":"ready"},"pdf":{"waiting":3,"library":"missing"},"meaning":{"waiting":2,"model":"missing","failed":1},"image_text":{"waiting":4,"folders":1,"model":"missing"},"problems":["The folder /mnt/usb cannot be read right now."],"progress":{"text":{"done":900,"left":1205,"seconds_left":240},"photos":{"done":0,"left":0}},"index":{"bytes":2097152,"limit":104857600,"full":false}}"#,
         );
         check(
             6,
@@ -493,9 +556,23 @@ mod tests {
                     photos: true,
                     battery: "pause".into(),
                     excluded: vec!["/data/docs/a".into()],
+                    max_index_mb: Some(2000),
                 },
             },
-            r#"{"id":6,"type":"settings","settings":{"contents":false,"photos":true,"battery":"pause","excluded":["/data/docs/a"]}}"#,
+            r#"{"id":6,"type":"settings","settings":{"contents":false,"photos":true,"battery":"pause","excluded":["/data/docs/a"],"max_index_mb":2000}}"#,
+        );
+        check(
+            6,
+            ReplyBody::Settings {
+                settings: SettingsInfo {
+                    contents: true,
+                    photos: true,
+                    battery: "slow".into(),
+                    excluded: Vec::new(),
+                    max_index_mb: None,
+                },
+            },
+            r#"{"id":6,"type":"settings","settings":{"contents":true,"photos":true,"battery":"slow","excluded":[]}}"#,
         );
         check(
             5,

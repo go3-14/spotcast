@@ -120,7 +120,8 @@ fn the_commands_work_from_adding_a_folder_to_removing_it() {
     assert_eq!(
         status,
         "Up to date: 2 files in 1 folder\n\
-         Meaning search is waiting for its model: 2 files waiting. Run `spotcast documents setup`.\n"
+         Meaning search is waiting for its model: 2 files waiting. Run `spotcast documents setup`.\n\
+         Index size: 0 MB, no limit\n"
     );
 
     let found = setup.ok(&["search", "quarterly"]);
