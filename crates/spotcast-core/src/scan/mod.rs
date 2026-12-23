@@ -567,6 +567,43 @@ pub(crate) fn excluded_exists(root: &Path, excluded: &[PathBuf]) -> bool {
     excluded.iter().any(|e| e.starts_with(root) && e.is_dir())
 }
 
+/// The ignore files the walker opens in each folder it enters, besides `.gitignore`
+/// and `.ignore`: the git exclude file of a repository.
+const IGNORE_FILE_PATHS: &[&str] = &[".gitignore", ".ignore", ".git/info/exclude"];
+
+/// True if the walker would open an ignore file in `dir` that is not a regular file or a
+/// folder, such as a named pipe. Opening a pipe waits for a writer for ever, so such a
+/// folder is not entered. A folder under an ignore file's name is harmless and is entered.
+pub(crate) fn blocks_walk(dir: &Path) -> bool {
+    IGNORE_FILE_PATHS.iter().any(|name| {
+        fs::metadata(dir.join(name)).is_ok_and(|meta| !meta.is_file() && !meta.is_dir())
+    })
+}
+
+/// The filter's share of the rule above. A folder that blocks the walk is noted in
+/// `blocked` and not entered; the caller then keeps everything known below it.
+pub(crate) fn skip_blocked(entry: &DirEntry, blocked: &Mutex<Vec<PathBuf>>) -> bool {
+    if entry.depth() == 0 || !entry.file_type().is_some_and(|t| t.is_dir()) {
+        return false;
+    }
+    if blocks_walk(entry.path()) {
+        blocked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(entry.path().to_path_buf());
+        return true;
+    }
+    false
+}
+
+/// Records the folders that the walk did not enter, so that nothing below them is removed.
+pub(crate) fn keep_blocked(walk: &mut Walk, root: &Path, blocked: &Mutex<Vec<PathBuf>>) {
+    let paths = std::mem::take(&mut *blocked.lock().unwrap_or_else(PoisonError::into_inner));
+    for path in paths {
+        record_path_error(walk, root, &path);
+    }
+}
+
 /// Lists the folder. Skipped and excluded folders are never opened.
 fn walk_folder(
     root: &Path,
@@ -575,8 +612,18 @@ fn walk_folder(
     excluded: Arc<Vec<PathBuf>>,
 ) -> Walk {
     let mut walk = Walk::default();
+    if blocks_walk(root) {
+        // The chosen folder cannot be listed, so the scan says it is unavailable.
+        record_path_error(&mut walk, root, root);
+        return walk;
+    }
+    let blocked = Arc::new(Mutex::new(Vec::new()));
     let mut builder = walk_builder(root, options);
+    let blocked_in = blocked.clone();
     builder.filter_entry(move |entry| {
+        if skip_blocked(entry, &blocked_in) {
+            return false;
+        }
         entry.depth() == 0 || !(is_skipped_folder(entry) || is_under(entry.path(), &excluded))
     });
     for result in builder.build() {
@@ -589,6 +636,7 @@ fn walk_folder(
             Err(err) => record_error(&mut walk, root, &err),
         }
     }
+    keep_blocked(&mut walk, root, &blocked);
     walk
 }
 
@@ -678,7 +726,7 @@ fn record_error(walk: &mut Walk, root: &Path, err: &ignore::Error) {
 /// A path that is really gone is absent from its parent's listing on the next scan, and
 /// is removed then. A NotFound during a walk, for example from an unplugged drive, must
 /// not remove anything.
-fn record_path_error(walk: &mut Walk, root: &Path, path: &Path) {
+pub(crate) fn record_path_error(walk: &mut Walk, root: &Path, path: &Path) {
     walk.unreadable += 1;
     if path == root {
         walk.root_failed = true;
