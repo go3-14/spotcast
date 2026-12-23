@@ -299,7 +299,8 @@ fn salvage(path: &Path) -> Salvaged {
         Ok((r.get(0)?, r.get::<_, i64>(1)? == 1))
     });
     if folders.is_empty() {
-        // A database from before the switch.
+        // A database from before the switch, or a damaged table: the paths have an index
+        // of their own, which may still be whole.
         folders = rows(&conn, "SELECT path FROM folders", |r| {
             Ok((r.get(0)?, false))
         });
