@@ -411,7 +411,6 @@ fn unsafe_read() -> JobError {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     use spotcast_core::queue::{Queue, Step};
     use spotcast_core::{PowerSource, SystemClock, jobs};
@@ -437,8 +436,7 @@ mod tests {
     /// to a file first, so that tests can see whether the process is still there.
     fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
         let path = dir.join(name);
-        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_script::write_program(&path, &format!("#!/bin/sh\n{body}\n"));
         path
     }
 
