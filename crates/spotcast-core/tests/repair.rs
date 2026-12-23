@@ -205,6 +205,21 @@ fn a_table_that_cannot_be_read_does_not_lose_the_others() {
 }
 
 #[test]
+fn when_nothing_can_be_read_the_user_is_told_that_the_folders_are_lost() {
+    let world = World::new();
+    // Everything on the first page after the file header: the list of the tables.
+    overwrite(&world.path(), 100, &[0x5a; 3996]);
+    let opened = check::open(&world.path(), true).unwrap();
+    assert!(opened.rebuilt && opened.folders_lost);
+    assert!(world.choices(&opened.db).0.is_empty());
+
+    let other = World::new();
+    other.spoil(other.root_page("sections"));
+    let opened = check::open(&other.path(), true).unwrap();
+    assert!(opened.rebuilt && !opened.folders_lost);
+}
+
+#[test]
 fn a_repair_stopped_between_its_steps_is_finished_at_the_next_start() {
     // After the new database is complete, the old one moves file by file.
     for moved in [false, true] {

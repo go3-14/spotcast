@@ -73,8 +73,8 @@ impl Indexed {
         data
     }
 
-    /// Pages that hold the chosen folders. Damage there is tested in the core, because
-    /// the choice of folders cannot be got back from anywhere else.
+    /// Pages that hold the chosen folders, or the list of tables. Damage there is tested in
+    /// the core, because the choice of folders cannot be got back from anywhere else.
     fn folder_pages(&self) -> HashSet<u64> {
         let conn = Connection::open(&self.database).unwrap();
         let mut stmt = conn
@@ -82,10 +82,13 @@ impl Indexed {
                 "SELECT rootpage FROM sqlite_schema WHERE tbl_name = 'folders' AND rootpage > 0",
             )
             .unwrap();
-        stmt.query_map([], |r| r.get::<_, i64>(0))
+        let mut pages: HashSet<u64> = stmt
+            .query_map([], |r| r.get::<_, i64>(0))
             .unwrap()
             .map(|p| p.unwrap() as u64)
-            .collect()
+            .collect();
+        schema_pages(&fs::read(&self.database).unwrap(), 1, &mut pages);
+        pages
     }
 
     fn pages(&self) -> u64 {
@@ -108,6 +111,29 @@ impl Indexed {
         assert_sound(&data.db());
         assert_same(&dump(&data.db()), &self.expected, context);
     }
+}
+
+/// The pages of the b-tree that lists the tables, whose root is page 1.
+fn schema_pages(file: &[u8], page: u64, out: &mut HashSet<u64>) {
+    out.insert(page);
+    let start = ((page - 1) * PAGE) as usize;
+    // Page 1 begins with the file header.
+    let header = start + if page == 1 { 100 } else { 0 };
+    // 5 marks an inner page of a table.
+    if file[header] != 5 {
+        return;
+    }
+    let number = |at: usize, len: usize| {
+        file[at..at + len]
+            .iter()
+            .fold(0u64, |n, &b| (n << 8) | u64::from(b))
+    };
+    let cells = number(header + 3, 2) as usize;
+    for i in 0..cells {
+        let cell = start + number(header + 12 + 2 * i, 2) as usize;
+        schema_pages(file, number(cell, 4), out);
+    }
+    schema_pages(file, number(header + 8, 4), out);
 }
 
 fn overwrite(path: &Path, at: u64, bytes: &[u8]) {
@@ -153,7 +179,7 @@ fn cut_files_are_repaired_or_refused() {
     let (seed, rounds) = settings();
     let indexed = Indexed::new(seed);
     let rng = &mut Rng(seed ^ 0xC07);
-    // Enough is left for the folders, which were written first.
+    // Enough is left for the folders and the list of tables.
     let least = indexed.folder_pages().into_iter().max().unwrap() + 1;
     for round in 0..rounds.div_ceil(2) {
         let data = indexed.copy(&format!("cut{round}"));

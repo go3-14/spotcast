@@ -123,6 +123,8 @@ fn run_checks(db: &Database) -> Result<Health> {
 pub struct Opened {
     pub db: Database,
     pub rebuilt: bool,
+    /// It was made again, and the chosen folders could not all be read from the old one.
+    pub folders_lost: bool,
 }
 
 /// Opens the database. With `unclean` (the last run did not end cleanly) it is checked
@@ -133,7 +135,7 @@ pub fn open(path: &Path, unclean: bool) -> Result<Opened> {
     let db = match Database::open(path) {
         Ok(db) => db,
         Err(e) if (is_damage(&e) || matches!(e, Error::NotSpotcast)) && is_ours(path) => {
-            return rebuilt(path);
+            return rebuild(path);
         }
         Err(e) => return Err(e),
     };
@@ -155,26 +157,20 @@ pub fn open(path: &Path, unclean: bool) -> Result<Opened> {
         }
         if health != Health::Sound {
             drop(db);
-            return rebuilt(path);
+            return rebuild(path);
         }
     }
     Ok(Opened {
         db,
         rebuilt: finished,
-    })
-}
-
-fn rebuilt(path: &Path) -> Result<Opened> {
-    Ok(Opened {
-        db: rebuild(path)?,
-        rebuilt: true,
+        folders_lost: false,
     })
 }
 
 /// Makes the database again, keeping the chosen folders, the settings and the usage that
 /// can still be read. The new one is complete before the old one moves, so a stop at any
 /// point loses nothing. The old one is kept as `spotcast-damaged.db`.
-pub fn rebuild(path: &Path) -> Result<Database> {
+pub fn rebuild(path: &Path) -> Result<Opened> {
     refuse_newer(path)?;
     let kept = salvage(path);
     let building = sibling(path, "new");
@@ -191,7 +187,11 @@ pub fn rebuild(path: &Path) -> Result<Database> {
     remove(&sibling(path, "damaged"))?;
     fs::rename(&building, sibling(path, "rebuilt"))?;
     finish_swap(path)?;
-    Database::open(path)
+    Ok(Opened {
+        db: Database::open(path)?,
+        rebuilt: true,
+        folders_lost: kept.folders_lost,
+    })
 }
 
 /// Puts a finished new database in the place of the damaged one. Also run at every start,
@@ -286,56 +286,73 @@ fn refuse_newer(path: &Path) -> Result<()> {
 struct Salvaged {
     /// Path, and whether text in its pictures is read.
     folders: Vec<(String, bool)>,
+    /// Some or all of them could not be read.
+    folders_lost: bool,
     settings: Vec<(String, String)>,
     usage: Vec<(String, String, f64, i64)>,
 }
 
 /// Reads what can still be read, each table on its own.
 fn salvage(path: &Path) -> Salvaged {
+    let nothing = Salvaged {
+        folders_lost: true,
+        ..Salvaged::default()
+    };
     let Ok(conn) = read_only(path) else {
-        return Salvaged::default();
+        return nothing;
     };
     // Otherwise SQLite refuses every read of a file that was cut short. Nothing can be
     // written: the connection is read-only.
     let _ = conn.pragma_update(None, "writable_schema", "ON");
-    let mut folders = rows(&conn, "SELECT path, read_images FROM folders", |r| {
+    let (mut folders, mut complete) = rows(&conn, "SELECT path, read_images FROM folders", |r| {
         Ok((r.get(0)?, r.get::<_, i64>(1)? == 1))
     });
-    if folders.is_empty() {
+    if !complete {
         // A database from before the switch, or a damaged table: the paths have an index
         // of their own, which may still be whole.
-        folders = rows(&conn, "SELECT path FROM folders", |r| {
+        let (paths, all) = rows(&conn, "SELECT path FROM folders", |r| {
             Ok((r.get(0)?, false))
         });
+        if all || paths.len() > folders.len() {
+            (folders, complete) = (paths, all);
+        }
     }
     Salvaged {
         folders,
+        folders_lost: !complete,
         settings: rows(&conn, "SELECT key, value FROM settings", |r| {
             Ok((r.get(0)?, r.get(1)?))
-        }),
+        })
+        .0,
         usage: rows(&conn, "SELECT kind, key, score, used_at FROM usage", |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-        }),
+        })
+        .0,
     }
 }
 
-/// The rows up to the first one the database cannot give. A row with a value of the wrong
-/// type is left out.
-fn rows<T>(conn: &Connection, sql: &str, read: impl Fn(&Row<'_>) -> rusqlite::Result<T>) -> Vec<T> {
+/// The rows up to the first one the database cannot give, and whether that was all of
+/// them. A row with a value of the wrong type is left out.
+fn rows<T>(
+    conn: &Connection,
+    sql: &str,
+    read: impl Fn(&Row<'_>) -> rusqlite::Result<T>,
+) -> (Vec<T>, bool) {
     let mut out = Vec::new();
     let Ok(mut stmt) = conn.prepare(sql) else {
-        return out;
+        return (out, false);
     };
     let Ok(mut found) = stmt.query([]) else {
-        return out;
+        return (out, false);
     };
     while out.len() < SALVAGE_LIMIT {
         match found.next() {
             Ok(Some(row)) => out.extend(read(row).ok()),
-            _ => break,
+            Ok(None) => return (out, true),
+            Err(_) => break,
         }
     }
-    out
+    (out, false)
 }
 
 /// Writes the salvaged values, each checked as if the user had just given it.

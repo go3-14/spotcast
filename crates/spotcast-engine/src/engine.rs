@@ -217,6 +217,7 @@ impl Engine {
             usages,
             user,
             rebuilt,
+            folders_lost,
         } = open_index(&config.data_dir, unclean, &passage_key, text_reader.key())?;
         let text = text(db.clone());
         let photo_index = Arc::new(PhotoIndex::new(photos::MODEL_KEY));
@@ -290,6 +291,7 @@ impl Engine {
             usages,
             settings: Mutex::new(user),
             index_rebuilt: rebuilt,
+            folders_lost,
         });
         // The list is read in the background, so that starting does not wait for it.
         shared.apps.reload_in_background();
@@ -408,6 +410,8 @@ struct Index {
     user: user_settings::UserSettings,
     /// The database was damaged and has been made again.
     rebuilt: bool,
+    /// The old database did not give up all of the chosen folders.
+    folders_lost: bool,
 }
 
 /// Opens the database, checks it after an unclean end, and reads what start needs. Damage
@@ -433,14 +437,13 @@ fn open_index(
     };
     let opened = check::open(&path, unclean).map_err(refused)?;
     let mut rebuilt = swapped || opened.rebuilt;
+    let mut folders_lost = opened.folders_lost;
     let index = match load(opened.db, passage_key, reader_key) {
         Err(e) if check::is_damage(&e) => {
+            let again = check::rebuild(&path).map_err(refused)?;
             rebuilt = true;
-            load(
-                check::rebuild(&path).map_err(refused)?,
-                passage_key,
-                reader_key,
-            )
+            folders_lost |= again.folders_lost;
+            load(again.db, passage_key, reader_key)
         }
         other => other,
     };
@@ -449,6 +452,7 @@ fn open_index(
     // Whatever was reported so far has been repaired.
     check::forget_damage();
     index.rebuilt = rebuilt;
+    index.folders_lost = folders_lost;
     Ok(index)
 }
 
@@ -472,6 +476,7 @@ fn load(db: Database, passage_key: &str, reader_key: &str) -> spotcast_core::Res
         usages,
         user,
         rebuilt: false,
+        folders_lost: false,
     })
 }
 
