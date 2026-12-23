@@ -15,6 +15,11 @@ export interface SettingsView {
   errors: Partial<Record<Field | "load", string>>;
 }
 
+/** An engine without a limit sends none. The page keeps null for it, so a change can send it. */
+function withLimit(settings: Settings): Settings {
+  return { ...settings, max_index_mb: settings.max_index_mb ?? null };
+}
+
 function messageOf(error: unknown): string {
   if (error instanceof EngineError) return error.message;
   return "The search engine did not answer.";
@@ -55,7 +60,7 @@ export class SettingsStore {
   /** Reads the engine's settings. Changes not yet sent are kept on top of them. */
   async load(): Promise<void> {
     try {
-      const fresh = await this.api.settings();
+      const fresh = withLimit(await this.api.settings());
       this.committed = fresh;
       this.intended = { ...fresh, ...this.pick(this.intended, this.dirty) };
       delete this.errors.load;
@@ -69,6 +74,13 @@ export class SettingsStore {
     if (!this.intended) return;
     this.intended = { ...this.intended, [field]: value };
     this.schedule([field]);
+  }
+
+  /** Sets the index size limit in megabytes, or removes it with null. */
+  changeIndexLimit(megabytes: number | null): void {
+    if (!this.intended) return;
+    this.intended = { ...this.intended, max_index_mb: megabytes };
+    this.schedule(["max_index_mb"]);
   }
 
   /** Edits the excluded list. The edit is made on the newest list, not on the one last sent. */
@@ -100,7 +112,7 @@ export class SettingsStore {
     this.dirty.clear();
     const body = this.pick(this.intended, new Set(fields)) as Partial<Settings>;
     try {
-      const next = await this.api.changeSettings(body);
+      const next = withLimit(await this.api.changeSettings(body));
       this.committed = next;
       // Fields changed again while this was on its way stay as the user left them.
       this.intended = { ...next, ...this.pick(this.intended, this.dirty) };

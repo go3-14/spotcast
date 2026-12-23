@@ -603,6 +603,7 @@ fn scanned_pages_wait_for_the_reader_and_follow_contents_not_photos() {
         photos: Some(false),
         battery: None,
         excluded: None,
+        max_index_mb: None,
     });
     let status = client.status();
     assert_eq!(status.image_text.waiting, 1, "scans need only the contents");
@@ -614,6 +615,7 @@ fn scanned_pages_wait_for_the_reader_and_follow_contents_not_photos() {
         photos: None,
         battery: None,
         excluded: None,
+        max_index_mb: None,
     });
     wait_until("the scanned page to be switched off", WAIT, || {
         let s = client.status();

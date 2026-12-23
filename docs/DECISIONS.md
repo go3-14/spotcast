@@ -191,3 +191,9 @@ The lowest score of a resized or cropped copy was 0.88, so copies are far above 
 The 50 text queries give the same tables as before the blend. See [the report](../eval/reports/2026-12-23-blended-pictures.md).
 
 **Costs:** with three words, a match by meaning is still wrong most of the time. A picture with one or two words is not found by a synonym of them. `also` is only filled when the picture also looks like the query. Other two-way pictures (for example a picture found by its name and its text, without the look) carry no `also`.
+
+## 21. The index can have a size limit, and held work waits without being lost
+
+**Decision:** the user may set `max_index_mb`, at least 100 MB, with no limit by default. Size is the space in use, (`page_count` - `freelist_count`) * `page_size`, not the file length, because the file does not shrink when rows go. At the limit, every job that adds data is held: it stays queued, is counted as blocked and never as failed, and no time left is given. Names still go in, and nothing is deleted to make room. Held work resumes when the limit is raised or removed, or when the size is under 95 % of the limit. The size is checked before a batch is claimed, not inside it, so one batch may pass the limit by its own size.
+
+**Why:** a user with a small disk needs a bound on the index that does not cost the names. Deleting rows to get under the limit would throw away work the user asked for, and a file that keeps the limit reached for ever would hold the index full after the rows are gone. The 95 % step keeps the work from switching on and off at every file. Checking the size costs three pragmas, so it is done once a batch, where a batch is already much more work.

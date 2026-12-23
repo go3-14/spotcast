@@ -39,6 +39,20 @@ describe("SettingsStore", () => {
     expect(store.getSnapshot().settings).toMatchObject({ battery: "pause", contents: false });
   });
 
+  it("sends the index limit as a number, and null for no limit, and keeps null when none is set", async () => {
+    const { engine, store } = await setup();
+    expect(store.getSnapshot().settings?.max_index_mb).toBeNull();
+    store.changeIndexLimit(2000);
+    await waitFor(() => expect(store.getSnapshot().saving).toBe(false));
+    expect(changes(engine).at(-1)).toEqual({ type: "change_settings", max_index_mb: 2000 });
+    expect(store.getSnapshot().settings?.max_index_mb).toBe(2000);
+    store.changeIndexLimit(null);
+    await waitFor(() => expect(store.getSnapshot().saving).toBe(false));
+    expect(changes(engine).at(-1)).toEqual({ type: "change_settings", max_index_mb: null });
+    expect(engine.state.settings.max_index_mb).toBeNull();
+    expect(store.getSnapshot().settings?.max_index_mb).toBeNull();
+  });
+
   it("builds the excluded list from the newest one, so a second add keeps the first", async () => {
     const { engine, store } = await setup();
     const release = engine.holdNext("change_settings");

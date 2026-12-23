@@ -770,6 +770,7 @@ fn the_setting_for_photos_or_contents_switches_picture_text_off() {
         photos: Some(false),
         battery: None,
         excluded: None,
+        max_index_mb: None,
     });
     let before = reader.reads.load(Ordering::SeqCst);
     client.ok(Body::Rescan {
@@ -921,6 +922,7 @@ fn a_missing_reader_is_a_problem_only_while_picture_text_is_switched_on() {
         photos: Some(false),
         battery: None,
         excluded: None,
+        max_index_mb: None,
     });
     let status = client.status();
     assert!(
@@ -935,6 +937,7 @@ fn a_missing_reader_is_a_problem_only_while_picture_text_is_switched_on() {
         photos: Some(true),
         battery: None,
         excluded: None,
+        max_index_mb: None,
     });
     assert!(hint(&client.status().problems));
     engine.stop();

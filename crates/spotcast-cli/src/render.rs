@@ -276,7 +276,23 @@ pub fn settings_lines(settings: &SettingsInfo, home: Option<&Path>) -> Vec<Strin
                 .map(|path| format!("  {}", folder_line_for(path, home))),
         );
     }
+    lines.push(match settings.max_index_mb {
+        Some(mb) => format!("Index size limit: {mb} MB"),
+        None => "Index size limit: none".to_string(),
+    });
     lines
+}
+
+/// One megabyte, as the engine counts a limit: 1,048,576 bytes.
+const MEGABYTE: u64 = 1024 * 1024;
+
+/// The size of the index, and its limit when there is one, in whole megabytes.
+pub fn index_line(index: &spotcast_proto::IndexStatus) -> String {
+    let mb = index.bytes / MEGABYTE;
+    match index.limit {
+        Some(limit) => format!("Index size: {mb} MB of {} MB", limit / MEGABYTE),
+        None => format!("Index size: {mb} MB, no limit"),
+    }
 }
 
 /// How long is left, in words, such as "about 4 minutes left".
@@ -390,6 +406,9 @@ pub fn status_lines(status: &StatusInfo) -> Vec<String> {
         "No folders yet. Add one with `spotcast folders add <path>`.".to_string()
     } else if status.paused {
         format!("Paused: {} left to read", count(left, "file", "files"))
+    } else if status.index.full {
+        // Held work is not counted as left, so there is no time to give.
+        "Index full: new files are found by name only".to_string()
     } else if left > 0 {
         format!("Indexing: {} left{text_time}", count(left, "file", "files"))
     } else if status.scanning {
@@ -427,6 +446,10 @@ pub fn status_lines(status: &StatusInfo) -> Vec<String> {
             "{} not watched for changes. They are checked again now and then.",
             count(status.unwatched, "folder is", "folders are")
         ));
+    }
+    // Older engines send no index, and then there is no size to show.
+    if status.index != spotcast_proto::IndexStatus::default() {
+        lines.push(index_line(&status.index));
     }
     for problem in &status.problems {
         lines.push(format!("Problem: {}", escape_control(problem)));
@@ -655,6 +678,7 @@ mod tests {
             image_text: ImageTextStatus::default(),
             problems: vec![],
             progress: ProgressInfo::default(),
+            index: spotcast_proto::IndexStatus::default(),
         }
     }
 
@@ -673,6 +697,7 @@ mod tests {
             photos: true,
             battery: "pause".into(),
             excluded: vec!["/data/docs/private".into()],
+            max_index_mb: Some(2000),
         };
         let lines = settings_lines(&settings, None);
         assert_eq!(lines[0], "Reading the text of files: off");
@@ -802,6 +827,28 @@ mod tests {
         assert_eq!(number(1204), "1,204");
         assert_eq!(number(98112), "98,112");
         assert_eq!(number(1_234_567), "1,234,567");
+    }
+
+    #[test]
+    fn the_index_size_is_shown_against_its_limit_and_full_says_so() {
+        let mut s = status();
+        s.index = spotcast_proto::IndexStatus {
+            bytes: 512 * MEGABYTE,
+            limit: Some(2000 * MEGABYTE),
+            full: false,
+        };
+        assert!(status_lines(&s).contains(&"Index size: 512 MB of 2000 MB".to_string()));
+        s.index.full = true;
+        s.index.bytes = 2000 * MEGABYTE;
+        let lines = status_lines(&s);
+        assert_eq!(lines[0], "Index full: new files are found by name only");
+        assert!(!lines.iter().any(|l| l.contains("left")), "{lines:?}");
+        s.index = spotcast_proto::IndexStatus {
+            bytes: 3 * MEGABYTE,
+            limit: None,
+            full: false,
+        };
+        assert!(status_lines(&s).contains(&"Index size: 3 MB, no limit".to_string()));
     }
 
     #[test]

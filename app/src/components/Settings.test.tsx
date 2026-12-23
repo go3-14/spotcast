@@ -169,6 +169,33 @@ describe("Settings", () => {
     expect(screen.getByText(`${HOME}/Documents/cache`)).toBeTruthy();
   });
 
+  it("sets the index size limit in megabytes, refuses a small one at once, and removes the limit", async () => {
+    const engine = fakeEngine({ folders: [folder(1, `${HOME}/Documents`)] });
+    const user = userEvent.setup();
+    await open(engine);
+    await user.type(screen.getByLabelText("Limit in megabytes"), "50");
+    await user.click(screen.getByRole("button", { name: "Set limit" }));
+    expect(screen.getByText(/at least 100/)).toBeTruthy();
+    expect(engine.calls.some((c) => c.type === "change_settings")).toBe(false);
+
+    await user.clear(screen.getByLabelText("Limit in megabytes"));
+    await user.type(screen.getByLabelText("Limit in megabytes"), "2000{Enter}");
+    await waitFor(() => expect(engine.state.settings.max_index_mb).toBe(2000));
+    expect(screen.queryByText(/at least 100/)).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "No limit" }));
+    await waitFor(() => expect(engine.state.settings.max_index_mb).toBeNull());
+  });
+
+  it("shows the index size with its limit, and the engine's sentence about the full index", async () => {
+    const engine = fakeEngine({ folders: [folder(1, `${HOME}/Documents`)], settings: { max_index_mb: 100 } });
+    const sentence = "The index has reached its limit of 100 MB, so new files are found by name only. Raise the limit in the settings, or remove a folder.";
+    const status = makeStatus({ folders: 1, index: { bytes: 101 * 1048576, limit: 100 * 1048576, full: true }, problems: [sentence] });
+    await open(engine, status);
+    expect(screen.getByText("Index size: 101 MB of 100 MB")).toBeTruthy();
+    expect(screen.getByText(sentence)).toBeTruthy();
+  });
+
   it("chooses the battery behaviour with a radio group", async () => {
     const engine = fakeEngine({ folders: [folder(1, `${HOME}/Documents`)], settings: { battery: "slow" } });
     const user = userEvent.setup();
