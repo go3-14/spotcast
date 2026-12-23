@@ -24,11 +24,28 @@ const A_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
 
 fn words(rng: &mut Rng) -> String {
     const WORDS: &[&str] = &[
-        "alpha", "beta", "café", "naïve", "résumé", "日本語", "e\u{301}", "tab\tsep", "amp &amp; x", "ok",
-        "one", "two", "three", "\u{7}bell", "\u{200B}zero", "emoji 🙂",
+        "alpha",
+        "beta",
+        "café",
+        "naïve",
+        "résumé",
+        "日本語",
+        "e\u{301}",
+        "tab\tsep",
+        "amp &amp; x",
+        "ok",
+        "one",
+        "two",
+        "three",
+        "\u{7}bell",
+        "\u{200B}zero",
+        "emoji 🙂",
     ];
     let n = 1 + rng.below(40);
-    (0..n).map(|_| *rng.pick(WORDS)).collect::<Vec<_>>().join(" ")
+    (0..n)
+        .map(|_| *rng.pick(WORDS))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// A valid Word document with a few headings, paragraphs, a table and a style chain.
@@ -72,7 +89,11 @@ fn pptx_parts(rng: &mut Rng) -> Parts {
     let mut rel_list = String::new();
     let mut parts: Parts = Vec::new();
     for n in 1..=slides {
-        ids.push_str(&format!(r#"<p:sldId id="{}" r:id="rId{}"/>"#, 255 + n, 10 + n));
+        ids.push_str(&format!(
+            r#"<p:sldId id="{}" r:id="rId{}"/>"#,
+            255 + n,
+            10 + n
+        ));
         rel_list.push_str(&format!(
             r#"<Relationship Id="rId{}" Type="{OFFICE_REL}/slide" Target="slides/slide{n}.xml"/>"#,
             10 + n
@@ -105,7 +126,9 @@ fn pptx_parts(rng: &mut Rng) -> Parts {
 fn rels(items: &[(&str, &str, &str)]) -> String {
     let body: String = items
         .iter()
-        .map(|(id, kind, target)| format!(r#"<Relationship Id="{id}" Type="{kind}" Target="{target}"/>"#))
+        .map(|(id, kind, target)| {
+            format!(r#"<Relationship Id="{id}" Type="{kind}" Target="{target}"/>"#)
+        })
         .collect();
     format!(r#"<?xml version="1.0"?><Relationships xmlns="{REL_NS}">{body}</Relationships>"#)
 }
@@ -114,9 +137,16 @@ fn rels(items: &[(&str, &str, &str)]) -> String {
 fn pack(rng: &mut Rng, parts: &Parts) -> Vec<u8> {
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
     for (name, data) in parts {
-        let method = if rng.one_in(4) { CompressionMethod::Stored } else { CompressionMethod::Deflated };
-        zip.start_file(name.as_str(), SimpleFileOptions::default().compression_method(method))
-            .unwrap();
+        let method = if rng.one_in(4) {
+            CompressionMethod::Stored
+        } else {
+            CompressionMethod::Deflated
+        };
+        zip.start_file(
+            name.as_str(),
+            SimpleFileOptions::default().compression_method(method),
+        )
+        .unwrap();
         zip.write_all(data).unwrap();
     }
     zip.finish().unwrap().into_inner()
@@ -132,10 +162,17 @@ fn hostile_xml(rng: &mut Rng) -> Vec<u8> {
             let attrs: String = (0..n).map(|i| format!(r#" a{i}="x""#)).collect();
             format!("<w:r{attrs}><w:t>attributes</w:t></w:r>").into_bytes()
         }
-        2 => format!(r#"<w:t a="{}">long</w:t>"#, "v".repeat(1 + rng.below(1 << 20))).into_bytes(),
+        2 => format!(
+            r#"<w:t a="{}">long</w:t>"#,
+            "v".repeat(1 + rng.below(1 << 20))
+        )
+        .into_bytes(),
         3 => format!("<w:t>{}</w:t>", "&amp;&lt;&#x41;".repeat(n)).into_bytes(),
         4 => b"<w:t>&#xFFFFFFFF;&undefined;</w:t>".to_vec(),
-        5 => format!("<!DOCTYPE w:document [<!ENTITY a \"aa\"><!ENTITY b \"&a;&a;&a;\">]><w:t>&b;</w:t>").into_bytes(),
+        5 => format!(
+            "<!DOCTYPE w:document [<!ENTITY a \"aa\"><!ENTITY b \"&a;&a;&a;\">]><w:t>&b;</w:t>"
+        )
+        .into_bytes(),
         6 => format!("<w:t><![CDATA[{}]]></w:t>", "cdata ".repeat(n)).into_bytes(),
         7 => format!("<w:p><w:r><w:t>{}", "truncated ".repeat(n)).into_bytes(),
         _ => format!("<w:t>{}</w:t>", words(rng).repeat(1 + rng.below(50))).into_bytes(),
@@ -166,13 +203,20 @@ fn check_document(bytes: Vec<u8>, pptx: bool) {
     };
     if let Ok(sections) = result {
         for section in &sections {
-            assert!(section.text.len() <= SECTION_BYTES, "a section is longer than the limit");
+            assert!(
+                section.text.len() <= SECTION_BYTES,
+                "a section is longer than the limit"
+            );
         }
     }
 }
 
 fn office_case(rng: &mut Rng, pptx: bool) {
-    let mut parts = if pptx { pptx_parts(rng) } else { docx_parts(rng) };
+    let mut parts = if pptx {
+        pptx_parts(rng)
+    } else {
+        docx_parts(rng)
+    };
     let mut bytes = match rng.below(10) {
         0..=2 => {
             // Bytes of the whole archive, which mostly fails in the zip layer.
@@ -213,7 +257,9 @@ fn text_case(rng: &mut Rng) {
             b
         }
         3 => (0..rng.below(4096)).map(|_| rng.next() as u8).collect(),
-        4 => format!("{}\n", words(rng)).repeat(1 + rng.below(3000)).into_bytes(),
+        4 => format!("{}\n", words(rng))
+            .repeat(1 + rng.below(3000))
+            .into_bytes(),
         _ => vec![b'x'; rng.below(3 << 20)],
     };
     let donor = words(rng).into_bytes();

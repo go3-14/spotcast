@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use image::codecs::png::PngEncoder;
 use image::{ExtendedColorType, ImageEncoder};
-use spotcast_models::{Error, MAX_ALLOC, decode_photo_bytes, read_photo};
+use spotcast_models::{Error, decode_photo_bytes, read_photo};
 
 /// The time one hostile picture may take in a test.
 const QUICK: Duration = Duration::from_secs(8);
@@ -49,7 +49,10 @@ fn reset_peak() {
 /// in use when the measurement began. Shown with `--nocapture`.
 fn report(name: &str, outcome: &str, took: Duration) {
     let rise = status_kb("VmHWM:").saturating_sub(BASELINE_KB.load(Ordering::Relaxed));
-    println!("{name}: {outcome} in {took:?}, peak rise {} MB", rise / 1024);
+    println!(
+        "{name}: {outcome} in {took:?}, peak rise {} MB",
+        rise / 1024
+    );
 }
 
 fn assert_quick(took: Duration) {
@@ -71,7 +74,11 @@ fn crc_of(parts: &[&[u8]]) -> u32 {
         for &byte in *part {
             crc ^= u32::from(byte);
             for _ in 0..8 {
-                crc = if crc & 1 == 1 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+                crc = if crc & 1 == 1 {
+                    (crc >> 1) ^ 0xEDB8_8320
+                } else {
+                    crc >> 1
+                };
             }
         }
     }
@@ -118,10 +125,13 @@ fn a_png_claiming_more_bytes_than_the_budget_is_refused_before_allocating() {
     out.extend(chunk(b"IDAT", &zlib(&[0; 64])));
     out.extend(chunk(b"IEND", b""));
     let (result, took) = decode(&out);
-    report("PNG 16000x16000 RGBA, no data", &format!("{result:?}"), took);
+    report(
+        "PNG 16000x16000 RGBA, no data",
+        &format!("{result:?}"),
+        took,
+    );
     assert!(result.is_err());
     assert_quick(took);
-    assert!(MAX_ALLOC > 0);
 }
 
 #[test]
@@ -146,7 +156,9 @@ fn a_gif_with_a_frame_far_outside_the_screen_is_read_or_refused_quickly() {
     gif.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
     gif.extend_from_slice(&[0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x80]);
     gif.extend_from_slice(&[0; 6]);
-    gif.extend_from_slice(&[0x2C, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x02, 0x02, 0x44, 0x01, 0x00, 0x3B]);
+    gif.extend_from_slice(&[
+        0x2C, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x02, 0x02, 0x44, 0x01, 0x00, 0x3B,
+    ]);
     let (result, took) = decode(&gif);
     report("GIF frame at 65535,65535", &format!("{result:?}"), took);
     assert_quick(took);
@@ -172,7 +184,11 @@ fn a_progressive_style_jpeg_with_thousands_of_scans_is_refused_or_read_quickly()
     println!("scan copies: {} bytes", bytes.len());
     bytes.extend_from_slice(&[0xFF, 0xD9]);
     let (result, took) = decode(&bytes);
-    report("JPEG with 3000 scans", &format!("{:?}", result.as_ref().map(|d| *d)), took);
+    report(
+        "JPEG with 3000 scans",
+        &format!("{:?}", result.as_ref().map(|d| *d)),
+        took,
+    );
     assert_quick(took);
 }
 
@@ -188,7 +204,11 @@ fn a_png_text_chunk_that_unpacks_to_a_large_size_is_not_unpacked() {
     let bytes = png_claiming(4, 4, &[chunk(b"zTXt", &text)], &zlib(&[0; 4 * 5]));
     assert!(bytes.len() < 4 << 20, "the file is {} bytes", bytes.len());
     let (result, took) = decode(&bytes);
-    report("PNG with a 256 MB text chunk", &format!("{:?}", result.as_ref().map(|d| *d)), took);
+    report(
+        "PNG with a 256 MB text chunk",
+        &format!("{:?}", result.as_ref().map(|d| *d)),
+        took,
+    );
     assert_quick(took);
     assert_eq!(result.unwrap(), (4, 4));
 }
@@ -200,7 +220,11 @@ fn a_png_whose_pixels_unpack_to_a_large_size_is_decoded_within_the_budget() {
     let raw = vec![0u8; rows];
     let bytes = png_claiming(8000, 8000, &[], &zlib(&raw));
     let (result, took) = decode(&bytes);
-    report("PNG 8000x8000 zeros", &format!("{:?}", result.as_ref().map(|d| *d)), took);
+    report(
+        "PNG 8000x8000 zeros",
+        &format!("{:?}", result.as_ref().map(|d| *d)),
+        took,
+    );
     assert_quick(took);
     assert_eq!(result.unwrap(), (8000, 8000));
 }
@@ -227,14 +251,20 @@ fn an_exif_block_whose_directories_loop_is_read_quickly() {
     png.extend(chunk(b"IDAT", &zlib(&[0, 0, 0, 0, 0, 0])));
     png.extend(chunk(b"IEND", b""));
     let (result, took) = decode(&png);
-    report("EXIF loop", &format!("{:?}", result.as_ref().map(|d| *d)), took);
+    report(
+        "EXIF loop",
+        &format!("{:?}", result.as_ref().map(|d| *d)),
+        took,
+    );
     assert_quick(took);
     let _ = app1;
 }
 
 #[test]
 fn a_file_of_only_noise_is_refused() {
-    let bytes: Vec<u8> = (0..(1 << 20)).map(|i: u32| (i.wrapping_mul(2654435761) >> 13) as u8).collect();
+    let bytes: Vec<u8> = (0..(1 << 20))
+        .map(|i: u32| (i.wrapping_mul(2654435761) >> 13) as u8)
+        .collect();
     let (result, took) = decode(&bytes);
     assert!(result.is_err());
     assert_quick(took);
@@ -270,10 +300,20 @@ mod unix {
     fn a_named_pipe_named_like_a_picture_does_not_block_the_read() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a.jpg");
-        assert!(Command::new("mkfifo").arg(&path).status().unwrap().success());
+        assert!(
+            Command::new("mkfifo")
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
         let p = path.clone();
         let result = finishes(move || read_photo(&p).is_err());
-        assert_eq!(result, Some(true), "reading the named pipe blocked or did not fail");
+        assert_eq!(
+            result,
+            Some(true),
+            "reading the named pipe blocked or did not fail"
+        );
     }
 
     #[test]
@@ -371,7 +411,11 @@ fn the_scan_budget_refuses_a_jpeg_that_would_take_too_long() {
     // 2000 by 2000 is 4 million pixels: 3000 scans is 1.2e10 units of work, over the budget.
     let bytes = jpeg_with_copies(2000, 2000, 3000);
     let (result, took) = decode(&bytes);
-    report("JPEG 2000x2000 with 3000 scans", &format!("{result:?}"), took);
+    report(
+        "JPEG 2000x2000 with 3000 scans",
+        &format!("{result:?}"),
+        took,
+    );
     assert!(result.is_err());
     assert_quick(took);
 }
@@ -380,7 +424,11 @@ fn the_scan_budget_refuses_a_jpeg_that_would_take_too_long() {
 fn a_jpeg_within_the_scan_budget_decodes_in_time() {
     let bytes = jpeg_with_copies(2000, 2000, 300);
     let (result, took) = decode(&bytes);
-    report("JPEG 2000x2000 with 300 scans", &format!("{:?}", result.as_ref().map(|d| *d)), took);
+    report(
+        "JPEG 2000x2000 with 300 scans",
+        &format!("{:?}", result.as_ref().map(|d| *d)),
+        took,
+    );
     assert_eq!(result.unwrap(), (2000, 2000));
     assert_quick(took);
 }

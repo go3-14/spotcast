@@ -27,7 +27,11 @@ fn mutate_pdf(rng: &mut Rng, pdf: &mut Vec<u8>, donor: &[u8]) {
         0 => Some(text.replacen("/Kids [", "/Kids [2 0 R ", 1)),
         1 => Some(text.replacen("/Count 1", "/Count 100000", 1)),
         2 => Some(text.replacen("/Kids [", &format!("/Kids [{}", "[".repeat(3000)), 1)),
-        3 => Some(text.replacen("/MediaBox [0 0 612 792]", "/MediaBox [0 0 1000000000 1000000000]", 1)),
+        3 => Some(text.replacen(
+            "/MediaBox [0 0 612 792]",
+            "/MediaBox [0 0 1000000000 1000000000]",
+            1,
+        )),
         4 => Some(text.replacen("startxref", "startxref\n999999999", 1)),
         5 => Some(text.replacen("/Font", "/Font /Prev -1 /Font", 1)),
         _ => None,
@@ -44,18 +48,26 @@ fn fuzz_pdf_files() {
         if std::env::var("SPOTCAST_REQUIRE_PDFIUM").as_deref() == Ok("1") {
             panic!("fuzz_pdf_files: the PDF library is not installed under SPOTCAST_MODELS_DIR");
         }
-        eprintln!("fuzz_pdf_files: skipped, the PDF library is not installed under SPOTCAST_MODELS_DIR");
+        eprintln!(
+            "fuzz_pdf_files: skipped, the PDF library is not installed under SPOTCAST_MODELS_DIR"
+        );
         return;
     };
     let (seed, start, cases) = config();
-    let cases = if std::env::var_os("SPOTCAST_FUZZ_CASES").is_some() { cases } else { 50 };
+    let cases = if std::env::var_os("SPOTCAST_FUZZ_CASES").is_some() {
+        cases
+    } else {
+        50
+    };
     let dir = tempfile::tempdir().unwrap();
     let pdf_path = dir.path().join("case.pdf");
     let mut counts = [0u64; 4];
     let mut worst = Duration::ZERO;
     let mut slow = 0u64;
     let mut failures = Vec::new();
-    let samples: Vec<Vec<u8>> = (0..8).map(|i| sample_pdf(&mut Rng::new(seed ^ i))).collect();
+    let samples: Vec<Vec<u8>> = (0..8)
+        .map(|i| sample_pdf(&mut Rng::new(seed ^ i)))
+        .collect();
     for index in start..start + cases {
         let mut rng = Rng::for_case(seed, index);
         let mut pdf = samples[rng.below(samples.len())].clone();

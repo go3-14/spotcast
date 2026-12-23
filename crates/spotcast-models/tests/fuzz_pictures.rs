@@ -26,7 +26,12 @@ const CRASHED: &str = "the decoder crashed";
 /// A small gradient, as RGBA so that every format can take it.
 fn gradient(w: u32, h: u32) -> RgbaImage {
     RgbaImage::from_fn(w, h, |x, y| {
-        image::Rgba([(x * 255 / w.max(1)) as u8, (y * 255 / h.max(1)) as u8, 90, if x % 7 == 0 { 128 } else { 255 }])
+        image::Rgba([
+            (x * 255 / w.max(1)) as u8,
+            (y * 255 / h.max(1)) as u8,
+            90,
+            if x % 7 == 0 { 128 } else { 255 },
+        ])
     })
 }
 

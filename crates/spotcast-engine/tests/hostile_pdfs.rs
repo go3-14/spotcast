@@ -26,13 +26,18 @@ fn build(objects: &[Vec<u8>]) -> Vec<u8> {
         out.extend_from_slice(b"\nendobj\n");
     }
     let xref = out.len();
-    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes());
+    out.extend_from_slice(
+        format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes(),
+    );
     for offset in &offsets {
         out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
     }
     out.extend_from_slice(
-        format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1)
-            .as_bytes(),
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objects.len() + 1
+        )
+        .as_bytes(),
     );
     out
 }
@@ -96,7 +101,11 @@ fn skip(name: &str) {
 
 #[test]
 fn a_page_tree_that_loops_ends() {
-    let objects = tree("2 0 R 3 0 R", 2, &[page("0 0 612 792", 4), content("BT (loop) Tj ET")]);
+    let objects = tree(
+        "2 0 R 3 0 R",
+        2,
+        &[page("0 0 612 792", 4), content("BT (loop) Tj ET")],
+    );
     must_end("loop.pdf", &build(&objects));
 }
 
@@ -116,19 +125,36 @@ fn a_hundred_thousand_pages_end() {
 fn deeply_nested_arrays_end() {
     let depth = 100_000;
     let nested = format!("{}{}", "[".repeat(depth), "]".repeat(depth));
-    let objects = tree("3 0 R", 1, &[text(&format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Junk {nested} >>"))]);
+    let objects = tree(
+        "3 0 R",
+        1,
+        &[text(&format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Junk {nested} >>"
+        ))],
+    );
     must_end("nested.pdf", &build(&objects));
 }
 
 #[test]
 fn a_page_of_a_billion_points_ends() {
-    let objects = tree("3 0 R", 1, &[page("0 0 1000000000 1000000000", 4), content("BT /F1 12 Tf 0 0 Td (big) Tj ET")]);
+    let objects = tree(
+        "3 0 R",
+        1,
+        &[
+            page("0 0 1000000000 1000000000", 4),
+            content("BT /F1 12 Tf 0 0 Td (big) Tj ET"),
+        ],
+    );
     must_end("billion.pdf", &build(&objects));
 }
 
 #[test]
 fn broken_cross_references_end() {
-    let mut bytes = build(&tree("3 0 R", 1, &[page("0 0 612 792", 4), content("BT (x) Tj ET")]));
+    let mut bytes = build(&tree(
+        "3 0 R",
+        1,
+        &[page("0 0 612 792", 4), content("BT (x) Tj ET")],
+    ));
     // Every offset in the table now points at nothing.
     let start = bytes.windows(4).position(|w| w == b"xref").unwrap();
     for b in &mut bytes[start..] {
@@ -141,12 +167,16 @@ fn broken_cross_references_end() {
 
 #[test]
 fn a_picture_with_a_huge_claimed_size_ends() {
-    let image = text("<< /Type /XObject /Subtype /Image /Width 100000 /Height 100000 /BitsPerComponent 8 /ColorSpace /DeviceRGB /Length 10 >>\nstream\n0123456789\nendstream");
+    let image = text(
+        "<< /Type /XObject /Subtype /Image /Width 100000 /Height 100000 /BitsPerComponent 8 /ColorSpace /DeviceRGB /Length 10 >>\nstream\n0123456789\nendstream",
+    );
     let objects = tree(
         "3 0 R",
         1,
         &[
-            text("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /XObject << /Im1 5 0 R >> >> >>"),
+            text(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /XObject << /Im1 5 0 R >> >> >>",
+            ),
             content("q 612 0 0 792 0 0 cm /Im1 Do Q"),
             image,
         ],
@@ -165,7 +195,11 @@ fn a_stream_of_64_megabytes_is_read() {
         encoder.write_all(&stream).unwrap();
         encoder.finish().unwrap()
     };
-    let mut body = format!("<< /Length {} /Filter /FlateDecode >>\nstream\n", compressed.len()).into_bytes();
+    let mut body = format!(
+        "<< /Length {} /Filter /FlateDecode >>\nstream\n",
+        compressed.len()
+    )
+    .into_bytes();
     body.extend_from_slice(&compressed);
     body.extend_from_slice(b"\nendstream");
     let objects = tree("3 0 R", 1, &[page("0 0 612 792", 4), body]);
@@ -210,7 +244,11 @@ fn a_stream_bomb_over_the_memory_cap_is_stopped() {
         encoder.write_all(&chunk).unwrap();
     }
     let compressed = encoder.finish().unwrap();
-    let mut body = format!("<< /Length {} /Filter /FlateDecode >>\nstream\n", compressed.len()).into_bytes();
+    let mut body = format!(
+        "<< /Length {} /Filter /FlateDecode >>\nstream\n",
+        compressed.len()
+    )
+    .into_bytes();
     body.extend_from_slice(&compressed);
     body.extend_from_slice(b"\nendstream");
     let objects = tree("3 0 R", 1, &[page("0 0 612 792", 4), body]);

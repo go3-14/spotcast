@@ -150,7 +150,9 @@ pub fn drive(test_name: &str, body: fn(&mut Rng, u64)) -> String {
     }
     let status = child.wait().unwrap();
     if done.is_none() && failure.is_none() {
-        failure = Some(format!("the helper process ended without finishing ({status})"));
+        failure = Some(format!(
+            "the helper process ended without finishing ({status})"
+        ));
     }
     let summary = format!(
         "seed {seed:#x}, cases {start}..{}: {}",
@@ -158,8 +160,13 @@ pub fn drive(test_name: &str, body: fn(&mut Rng, u64)) -> String {
         done.as_deref().unwrap_or("not finished")
     );
     if let Some(problem) = failure {
-        let at = last_case.map_or_else(|| "before the first case".to_string(), |i| format!("case {i}"));
-        panic!("{summary}\nFAILED: {problem}; last started {at}. Run it alone with SPOTCAST_FUZZ_SEED={seed:#x} SPOTCAST_FUZZ_START=<index> SPOTCAST_FUZZ_CASES=1");
+        let at = last_case.map_or_else(
+            || "before the first case".to_string(),
+            |i| format!("case {i}"),
+        );
+        panic!(
+            "{summary}\nFAILED: {problem}; last started {at}. Run it alone with SPOTCAST_FUZZ_SEED={seed:#x} SPOTCAST_FUZZ_START=<index> SPOTCAST_FUZZ_CASES=1"
+        );
     }
     println!("{summary}");
     summary
@@ -381,7 +388,10 @@ pub fn mutate_png(rng: &mut Rng, png: &mut Vec<u8>, donor: &[u8]) {
             chunks[i].data = data;
         }
         2 => {
-            chunks[i].kind = *rng.pick(&[*b"IDAT", *b"tEXt", *b"zTXt", *b"iTXt", *b"eXIf", *b"IHDR", *b"PLTE", *b"tRNS", *b"gAMA", *b"cHRM"]);
+            chunks[i].kind = *rng.pick(&[
+                *b"IDAT", *b"tEXt", *b"zTXt", *b"iTXt", *b"eXIf", *b"IHDR", *b"PLTE", *b"tRNS",
+                *b"gAMA", *b"cHRM",
+            ]);
         }
         3 => {
             let dup = Chunk {
@@ -399,7 +409,13 @@ pub fn mutate_png(rng: &mut Rng, png: &mut Vec<u8>, donor: &[u8]) {
             let body = rng.bytes(len);
             let mut data = b"Comment\0".to_vec();
             data.extend_from_slice(&body);
-            chunks.insert(i, Chunk { kind: *b"zTXt", data });
+            chunks.insert(
+                i,
+                Chunk {
+                    kind: *b"zTXt",
+                    data,
+                },
+            );
         }
     }
     *png = png_bytes(rng, &chunks);
@@ -437,8 +453,14 @@ mod tests {
     #[test]
     fn a_png_round_trips_through_chunks() {
         let chunks = vec![
-            Chunk { kind: *b"IHDR", data: vec![0; 13] },
-            Chunk { kind: *b"IEND", data: Vec::new() },
+            Chunk {
+                kind: *b"IHDR",
+                data: vec![0; 13],
+            },
+            Chunk {
+                kind: *b"IEND",
+                data: Vec::new(),
+            },
         ];
         let mut rng = Rng::new(0);
         let mut png = png_bytes(&mut rng, &chunks);

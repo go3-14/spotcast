@@ -27,11 +27,17 @@ pub fn sample_pdf(rng: &mut Rng) -> Vec<u8> {
             4 + 2 * pages
         ));
         let text = format!("BT /F1 24 Tf 72 712 Td (page {p} words here) Tj ET");
-        objects.push(format!("<< /Length {} >>\nstream\n{text}\nendstream", text.len()));
+        objects.push(format!(
+            "<< /Length {} >>\nstream\n{text}\nendstream",
+            text.len()
+        ));
     }
     let mut out_objects = vec![
         "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
-        format!("<< /Type /Pages /Kids [{}] /Count {pages} >>", kids.trim_end()),
+        format!(
+            "<< /Type /Pages /Kids [{}] /Count {pages} >>",
+            kids.trim_end()
+        ),
     ];
     out_objects.extend(objects);
     out_objects.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string());
@@ -42,13 +48,18 @@ pub fn sample_pdf(rng: &mut Rng) -> Vec<u8> {
         out.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", i + 1).as_bytes());
     }
     let xref = out.len();
-    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len() + 1).as_bytes());
+    out.extend_from_slice(
+        format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len() + 1).as_bytes(),
+    );
     for offset in &offsets {
         out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
     }
     out.extend_from_slice(
-        format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", offsets.len() + 1)
-            .as_bytes(),
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            offsets.len() + 1
+        )
+        .as_bytes(),
     );
     out
 }
@@ -114,4 +125,3 @@ pub enum Outcome {
     Crash,
     Hang,
 }
-

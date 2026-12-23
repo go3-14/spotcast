@@ -58,7 +58,10 @@ fn a_device_link_named_like_a_picture_does_not_block_the_scan() {
     fs::create_dir_all(&root).unwrap();
     std::os::unix::fs::symlink("/dev/zero", root.join("a.jpg")).unwrap();
     std::os::unix::fs::symlink("/dev/zero", root.join("a.txt")).unwrap();
-    assert!(scan_within_limit(&root).is_some(), "the scan blocked on a device link");
+    assert!(
+        scan_within_limit(&root).is_some(),
+        "the scan blocked on a device link"
+    );
 }
 
 /// A `.gitignore` that is a named pipe. The ignore rules of the walker open it with a plain
@@ -73,7 +76,10 @@ fn a_gitignore_that_is_a_named_pipe_does_not_block_the_scan() {
     fs::create_dir_all(&root).unwrap();
     mkfifo(&root.join(".gitignore"));
     fs::write(root.join("real.txt"), "words").unwrap();
-    assert!(scan_within_limit(&root).is_some(), "the scan blocked on a .gitignore pipe");
+    assert!(
+        scan_within_limit(&root).is_some(),
+        "the scan blocked on a .gitignore pipe"
+    );
 }
 
 #[test]

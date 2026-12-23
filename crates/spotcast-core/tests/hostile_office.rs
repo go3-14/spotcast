@@ -21,8 +21,11 @@ const OFFICE_REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/
 fn zip_of(parts: &[(&str, Vec<u8>)], method: CompressionMethod) -> Vec<u8> {
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
     for (name, data) in parts {
-        zip.start_file(*name, SimpleFileOptions::default().compression_method(method))
-            .unwrap();
+        zip.start_file(
+            *name,
+            SimpleFileOptions::default().compression_method(method),
+        )
+        .unwrap();
         zip.write_all(data).unwrap();
     }
     zip.finish().unwrap().into_inner()
@@ -33,7 +36,8 @@ fn docx_with(body: &[u8]) -> Vec<(&'static str, Vec<u8>)> {
     let root = format!(
         r#"<?xml version="1.0"?><Relationships xmlns="{REL_NS}"><Relationship Id="rId1" Type="{OFFICE_REL}/officeDocument" Target="word/document.xml"/></Relationships>"#
     );
-    let mut document = format!(r#"<?xml version="1.0"?><w:document xmlns:w="{W_NS}"><w:body>"#).into_bytes();
+    let mut document =
+        format!(r#"<?xml version="1.0"?><w:document xmlns:w="{W_NS}"><w:body>"#).into_bytes();
     document.extend_from_slice(body);
     document.extend_from_slice(b"</w:body></w:document>");
     vec![
@@ -42,7 +46,12 @@ fn docx_with(body: &[u8]) -> Vec<(&'static str, Vec<u8>)> {
     ]
 }
 
-fn read_docx(bytes: Vec<u8>) -> (Result<Vec<spotcast_core::text::Section>, OfficeError>, Duration) {
+fn read_docx(
+    bytes: Vec<u8>,
+) -> (
+    Result<Vec<spotcast_core::text::Section>, OfficeError>,
+    Duration,
+) {
     let began = Instant::now();
     let result = office::docx::read(Cursor::new(bytes), &Limits::DEFAULT);
     (result, began.elapsed())
@@ -52,7 +61,11 @@ fn read_docx(bytes: Vec<u8>) -> (Result<Vec<spotcast_core::text::Section>, Offic
 fn report(name: &str, outcome: &str, took: Duration) {
     let peak = std::fs::read_to_string("/proc/self/status")
         .ok()
-        .and_then(|s| s.lines().find(|l| l.starts_with("VmHWM:")).map(str::to_string))
+        .and_then(|s| {
+            s.lines()
+                .find(|l| l.starts_with("VmHWM:"))
+                .map(str::to_string)
+        })
         .unwrap_or_default();
     println!("{name}: {outcome} in {took:?}, {peak}");
 }
@@ -64,9 +77,15 @@ fn assert_quick(took: Duration) {
 #[test]
 fn zip_bomb_one_huge_part_is_refused() {
     // 33 MB of text in one part, which is over the 32 MB limit of one part.
-    let body = format!(r#"<w:p><w:r><w:t>{}</w:t></w:r></w:p>"#, "a".repeat(33 << 20));
+    let body = format!(
+        r#"<w:p><w:r><w:t>{}</w:t></w:r></w:p>"#,
+        "a".repeat(33 << 20)
+    );
     let mut parts = docx_with(b"");
-    parts[1].1 = format!(r#"<?xml version="1.0"?><w:document xmlns:w="{W_NS}"><w:body>{body}</w:body></w:document>"#).into_bytes();
+    parts[1].1 = format!(
+        r#"<?xml version="1.0"?><w:document xmlns:w="{W_NS}"><w:body>{body}</w:body></w:document>"#
+    )
+    .into_bytes();
     let (result, took) = read_docx(zip_of(&parts, CompressionMethod::Deflated));
     assert!(matches!(result, Err(OfficeError::TooLarge)), "{result:?}");
     assert_quick(took);
@@ -100,7 +119,10 @@ fn zip_bomb_with_many_parts_is_refused() {
 #[test]
 fn very_deep_xml_is_refused() {
     let body = format!("{}{}", "<w:r>".repeat(100_000), "</w:r>".repeat(100_000));
-    let (result, took) = read_docx(zip_of(&docx_with(body.as_bytes()), CompressionMethod::Deflated));
+    let (result, took) = read_docx(zip_of(
+        &docx_with(body.as_bytes()),
+        CompressionMethod::Deflated,
+    ));
     assert!(matches!(result, Err(OfficeError::Damaged)), "{result:?}");
     assert_quick(took);
 }
@@ -109,8 +131,15 @@ fn very_deep_xml_is_refused() {
 fn a_million_attributes_on_one_element_are_refused_or_read_quickly() {
     let attrs: String = (0..1_000_000).map(|i| format!(r#" a{i}="x""#)).collect();
     let body = format!("<w:p><w:r{attrs}><w:t>many</w:t></w:r></w:p>");
-    let (result, took) = read_docx(zip_of(&docx_with(body.as_bytes()), CompressionMethod::Deflated));
-    report("a million attributes", &format!("{:?}", result.as_ref().map(Vec::len)), took);
+    let (result, took) = read_docx(zip_of(
+        &docx_with(body.as_bytes()),
+        CompressionMethod::Deflated,
+    ));
+    report(
+        "a million attributes",
+        &format!("{:?}", result.as_ref().map(Vec::len)),
+        took,
+    );
     assert_quick(took);
     // Either answer is safe, and the text is never lost silently when it is read.
     if let Ok(sections) = result {
@@ -122,8 +151,15 @@ fn a_million_attributes_on_one_element_are_refused_or_read_quickly() {
 fn one_attribute_of_30_megabytes_is_read_quickly() {
     let value = "v".repeat(30 << 20);
     let body = format!(r#"<w:p><w:r><w:t title="{value}">attr</w:t></w:r></w:p>"#);
-    let (result, took) = read_docx(zip_of(&docx_with(body.as_bytes()), CompressionMethod::Deflated));
-    report("one attribute of 30 MB", &format!("{:?}", result.as_ref().map(Vec::len)), took);
+    let (result, took) = read_docx(zip_of(
+        &docx_with(body.as_bytes()),
+        CompressionMethod::Deflated,
+    ));
+    report(
+        "one attribute of 30 MB",
+        &format!("{:?}", result.as_ref().map(Vec::len)),
+        took,
+    );
     assert_quick(took);
     assert!(result.is_ok() || matches!(result, Err(OfficeError::TooLarge | OfficeError::Damaged)));
 }
@@ -135,7 +171,10 @@ fn entity_expansion_is_refused() {
         r#"<!ENTITY c "&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;">]>"#,
         r#"<w:p><w:r><w:t>&c;</w:t></w:r></w:p>"#
     );
-    let (result, took) = read_docx(zip_of(&docx_with(body.as_bytes()), CompressionMethod::Deflated));
+    let (result, took) = read_docx(zip_of(
+        &docx_with(body.as_bytes()),
+        CompressionMethod::Deflated,
+    ));
     assert!(matches!(result, Err(OfficeError::Damaged)), "{result:?}");
     assert_quick(took);
 }
@@ -150,7 +189,8 @@ fn a_style_chain_that_loops_is_read_quickly() {
         ));
     }
     styles.push_str("</w:styles>");
-    let mut parts = docx_with(br#"<w:p><w:pPr><w:pStyle w:val="S0"/></w:pPr><w:r><w:t>loop</w:t></w:r></w:p>"#);
+    let mut parts =
+        docx_with(br#"<w:p><w:pPr><w:pStyle w:val="S0"/></w:pPr><w:r><w:t>loop</w:t></w:r></w:p>"#);
     parts.push(("word/styles.xml", styles.into_bytes()));
     parts.push((
         "word/_rels/document.xml.rels",
@@ -176,11 +216,16 @@ fn a_word_document_that_is_a_zip_inside_is_damaged() {
 #[test]
 fn a_header_that_claims_a_huge_size_does_not_stop_a_small_part() {
     // The local and central headers say 1 GB, but the data is a few bytes.
-    let mut bytes = zip_of(&docx_with(b"<w:p><w:r><w:t>small</w:t></w:r></w:p>"), CompressionMethod::Stored);
+    let mut bytes = zip_of(
+        &docx_with(b"<w:p><w:r><w:t>small</w:t></w:r></w:p>"),
+        CompressionMethod::Stored,
+    );
     let claim = 1u32 << 30;
     let mut i = 0;
     while i + 4 <= bytes.len() {
-        if bytes[i..i + 4] == [0x50, 0x4B, 0x03, 0x04] || bytes[i..i + 4] == [0x50, 0x4B, 0x01, 0x02] {
+        if bytes[i..i + 4] == [0x50, 0x4B, 0x03, 0x04]
+            || bytes[i..i + 4] == [0x50, 0x4B, 0x01, 0x02]
+        {
             // The uncompressed size is at offset 22 of a local header and 24 of a central one.
             let at = if bytes[i + 2] == 0x03 { 22 } else { 24 };
             if i + at + 4 <= bytes.len() {
@@ -221,7 +266,10 @@ fn a_shared_string_of_enormous_length_is_split_into_sections() {
         ("ppt/slides/slide1.xml", slide),
     ];
     let began = Instant::now();
-    let result = office::pptx::read(Cursor::new(zip_of(&parts, CompressionMethod::Deflated)), &Limits::DEFAULT);
+    let result = office::pptx::read(
+        Cursor::new(zip_of(&parts, CompressionMethod::Deflated)),
+        &Limits::DEFAULT,
+    );
     let took = began.elapsed();
     assert_quick(took);
     if let Ok(sections) = result {
@@ -237,7 +285,10 @@ fn a_text_file_with_one_two_megabyte_line_is_split() {
     assert_quick(began.elapsed());
     assert!(sections.len() > 1);
     assert!(sections.iter().all(|s| s.text.len() <= SECTION_BYTES));
-    assert_eq!(sections.iter().map(|s| s.text.len()).sum::<usize>(), line.len());
+    assert_eq!(
+        sections.iter().map(|s| s.text.len()).sum::<usize>(),
+        line.len()
+    );
 }
 
 #[test]
@@ -260,4 +311,3 @@ fn a_zip_entry_name_that_is_huge_is_handled() {
     assert!(result.is_ok() || matches!(result, Err(OfficeError::Damaged)));
     assert_quick(took);
 }
-
