@@ -302,6 +302,12 @@ pub fn clear(tx: &Transaction<'_>, file_id: i64) -> Result<()> {
     Ok(())
 }
 
+/// The sections that the text reader makes of the bytes of a file. Empty if they are not
+/// text. It is the reader that the engine runs, without the database, for tests and tools.
+pub fn sections_of_bytes(bytes: &[u8]) -> Vec<Section> {
+    parse_bytes(bytes).sections
+}
+
 /// The text of the bytes, or `None` if they do not look like text.
 fn decode(bytes: &[u8]) -> Option<String> {
     let text = if let Some(rest) = bytes.strip_prefix(UTF16_LE_BOM) {
