@@ -14,10 +14,21 @@ Tested: Wayland with Hyprland. Other desktops may work, but they are not tested.
 
 ## What you need
 
-- A 64-bit Linux system with glibc 2.39 or newer. The release build checks that the programs
-  need nothing newer. Ubuntu 24.04 and later, and current Arch, have it.
-- For the launcher window: the runtime libraries of WebKitGTK 4.1, GTK 3 and libsoup 3, from
-  your distribution. The AppImage does not contain them. The AUR package installs them for you.
+**Too old for the AppImage:** Ubuntu 22.04 and Debian 12. The AppImage needs glibc 2.39 or
+newer, and these have 2.35 and 2.36. Use the AUR package on Arch, or build from source.
+
+- glibc 2.39 or newer: Ubuntu 24.04 and later, Debian 13 and later, Fedora 40 and later, and
+  current Arch. The release build checks that the programs need nothing newer than 2.39.
+- For the launcher window, WebKitGTK 4.1, which the AppImage does not contain. Install it once:
+
+  | System | Command |
+  | --- | --- |
+  | Ubuntu, Debian | `sudo apt install libwebkit2gtk-4.1-0` |
+  | Fedora | `sudo dnf install webkit2gtk4.1` |
+  | Arch | `sudo pacman -S webkit2gtk-4.1` |
+
+  Without it the launcher stops at once, and AppRun says which library is missing. The AUR
+  package installs it for you.
 - For start at login: a systemd user session (the default on most desktops).
 
 ## Install the AppImage
@@ -44,8 +55,9 @@ Tested: Wayland with Hyprland. Other desktops may work, but they are not tested.
    Make sure `~/.local/bin` is on your `PATH`. Without the links, the AppImage works too:
    `Spotcast-0.1.0-x86_64.AppImage toggle`, `... engine` and `...` (no words, the window).
 
-The AppImage starts its own copies of the programs. Programs that Spotcast starts, such as a
-file's app, get your own environment back.
+The AppImage ships no libraries and changes no environment variable. Programs that Spotcast
+starts, such as a file's app, run with your own environment. Only the variables that the
+AppImage runtime sets for itself are removed for them.
 
 ## Install the AUR package
 
