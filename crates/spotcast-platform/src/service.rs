@@ -137,7 +137,7 @@ impl CommandRunner for SystemRunner {
         }
         let mut command = Command::new("systemctl");
         command.arg("--user").args(args);
-        // systemctl is ours to start, so it gets the user's environment, not an AppImage's.
+        // Inside an AppImage the runtime's own variables are removed for systemctl.
         crate::appimage::restore_env(&mut command);
         let output = command.output()?;
         Ok(CommandOutput {

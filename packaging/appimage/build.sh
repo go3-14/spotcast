@@ -4,6 +4,8 @@
 #
 # The programs are built here, not by the Tauri bundler, so the AppDir layout is plain:
 # usr/bin holds spotcast, spotcastd and spotcast-launcher; AppRun is packaging/appimage/AppRun.
+# The AppImage ships no libraries. The launcher uses the WebKitGTK of the system, and AppRun
+# says so when it is missing. The ONNX Runtime must be linked into the programs, not shipped.
 # The tools are downloaded at the versions below, and each download is checked by its sha256.
 set -euo pipefail
 
@@ -53,21 +55,15 @@ fetch "https://github.com/AppImage/type2-runtime/releases/download/$RUNTIME_TAG/
 # The page the launcher shows is built first, because the launcher embeds it.
 (cd "$root/app" && npm ci && npm run build)
 
-# A library next to the programs is found by a path relative to the program, so the
-# programs do not need LD_LIBRARY_PATH. AppRun sets that only for the launcher.
-export RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-Wl,-rpath,\$ORIGIN/../lib"
 (cd "$root" && cargo build --release --locked -p spotcast-cli -p spotcast-engine -p spotcast-launcher)
 
 target="$root/target/release"
 appdir="$work/Spotcast.AppDir"
 rm -rf "$appdir"
-mkdir -p "$appdir/usr/bin" "$appdir/usr/lib" "$appdir/usr/share/applications" \
+mkdir -p "$appdir/usr/bin" "$appdir/usr/share/applications" \
     "$appdir/usr/share/icons/hicolor/128x128/apps" "$appdir/usr/share/doc/spotcast"
 
 install -m 755 "$target/spotcast" "$target/spotcastd" "$target/spotcast-launcher" "$appdir/usr/bin/"
-# The ONNX Runtime is linked into the programs. If the build leaves a libonnxruntime .so next to
-# them, it is copied too; the rpath above finds it.
-find "$target" -maxdepth 2 -name 'libonnxruntime*.so*' -exec cp -L {} "$appdir/usr/lib/" \;
 
 install -m 755 "$root/packaging/appimage/AppRun" "$appdir/AppRun"
 install -m 644 "$root/packaging/desktop/spotcast.desktop" "$appdir/spotcast.desktop"
@@ -77,11 +73,16 @@ install -m 644 "$root/app/src-tauri/icons/128x128.png" "$appdir/usr/share/icons/
 install -m 644 "$root/LICENSE" "$root/README.md" "$appdir/usr/share/doc/spotcast/"
 install -m 644 "$root/docs/INSTALL.md" "$appdir/usr/share/doc/spotcast/"
 
-# Every library that a program needs must be found: none may say "not found".
+# Every library that a program needs must be found: none may say "not found". The ONNX Runtime
+# must not be a shared library of ours, because the AppImage ships none.
 for program in "$appdir"/usr/bin/*; do
     if ldd "$program" | grep -q "not found"; then
         echo "A library of $(basename "$program") is missing on this build machine:" >&2
         ldd "$program" | grep "not found" >&2
+        exit 1
+    fi
+    if readelf -d "$program" | grep NEEDED | grep -q onnxruntime; then
+        echo "$(basename "$program") needs the ONNX Runtime as a shared library, which the AppImage does not ship." >&2
         exit 1
     fi
 done
@@ -100,8 +101,9 @@ name="Spotcast-$version-x86_64.AppImage"
 rm -f "$out/$name"
 APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64 "$tools/appimagetool" --runtime-file "$tools/runtime-x86_64" \
     "$appdir" "$out/$name"
-# The smoke test travels with the file, so the CI smoke job needs nothing else.
+# The smoke test is kept beside the file for the CI smoke job. It is not a release file, so the
+# checksums list the AppImage alone: a user who downloads only the AppImage can check it.
 install -m 755 "$root/packaging/smoke.sh" "$out/smoke.sh"
-(cd "$out" && sha256sum "$name" smoke.sh > SHA256SUMS)
+(cd "$out" && sha256sum "$name" > SHA256SUMS)
 echo "Built $out/$name"
 cat "$out/SHA256SUMS"

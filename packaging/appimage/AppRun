@@ -1,34 +1,16 @@
 #!/bin/sh
-# The entry point of the Spotcast AppImage. It picks the program to run, then starts it.
+# The entry point of the Spotcast AppImage. It picks the program and starts it with exec. It
+# changes no environment variable: the AppImage ships no libraries.
 #
 #   no arguments          the launcher window
-#   launcher [...]        the launcher window, with the other arguments
 #   engine [...]          the engine (spotcastd)
 #   anything else         the command line (spotcast), so `toggle` and `search words` work
 #
 # A link to this file named spotcast, spotcastd or spotcast-launcher runs that program.
-#
-# Only the launcher gets the library and desktop variables below. The engine and the command
-# line run with the user's own environment. Before a variable is changed, the user's value is
-# saved in SPOTCAST_APPIMAGE_ORIG_<NAME>, or SPOTCAST_APPIMAGE_UNSET_<NAME> when there was none.
-# Programs that Spotcast starts take the user's values back (see spotcast-platform appimage.rs).
-# The list of names must match MANAGED in that file.
 set -eu
 
 here=$(dirname "$(readlink -f "$0")")
 bin="$here/usr/bin"
-lib="$here/usr/lib"
-share="$here/usr/share"
-
-MANAGED="PATH LD_LIBRARY_PATH XDG_DATA_DIRS GDK_PIXBUF_MODULE_FILE GDK_PIXBUF_MODULEDIR GIO_MODULE_DIR GIO_EXTRA_MODULES GST_PLUGIN_SYSTEM_PATH GST_PLUGIN_SYSTEM_PATH_1_0 GSETTINGS_SCHEMA_DIR GTK_PATH GTK_EXE_PREFIX GTK_DATA_PREFIX WEBKIT_EXEC_PATH PYTHONHOME PYTHONPATH PERLLIB"
-
-for name in $MANAGED; do
-    if eval "[ -n \"\${$name+x}\" ]"; then
-        eval "export SPOTCAST_APPIMAGE_ORIG_$name=\"\${$name}\""
-    else
-        eval "export SPOTCAST_APPIMAGE_UNSET_$name=1"
-    fi
-done
 
 # The name this file was started under. The runtime sets ARGV0 to the name that was typed.
 called=$(basename -- "${ARGV0:-$0}")
@@ -39,10 +21,6 @@ case "$called" in
     *)
         case "${1:-}" in
             "")
-                program=spotcast-launcher
-                ;;
-            launcher)
-                shift
                 program=spotcast-launcher
                 ;;
             engine)
@@ -56,13 +34,21 @@ case "$called" in
         ;;
 esac
 
+# The launcher needs WebKitGTK, which the AppImage does not contain. Without it the window
+# would not open, and nothing would show from a key press, so say what is missing first.
 if [ "$program" = spotcast-launcher ]; then
-    PATH="$bin:${PATH:-/usr/bin:/bin}"
-    export PATH
-    LD_LIBRARY_PATH="$lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-    export LD_LIBRARY_PATH
-    XDG_DATA_DIRS="$share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
-    export XDG_DATA_DIRS
+    missing=$(ldd "$bin/spotcast-launcher" 2>/dev/null | grep 'not found' | sed 's/^[[:space:]]*//; s/ =>.*//' || true)
+    if [ -n "$missing" ]; then
+        {
+            echo "Spotcast's window cannot start: these libraries are missing:"
+            echo "$missing" | sed 's/^/  /'
+            echo "Install WebKitGTK 4.1 with the package of your system:"
+            echo "  Ubuntu, Debian:  libwebkit2gtk-4.1-0"
+            echo "  Fedora:          webkit2gtk4.1"
+            echo "  Arch:            webkit2gtk-4.1"
+        } >&2
+        exit 1
+    fi
 fi
 
 exec "$bin/$program" "$@"

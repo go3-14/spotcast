@@ -5,7 +5,8 @@ Files for the Linux packages. The user steps are in [docs/INSTALL.md](../docs/IN
 | Path | What it is |
 | --- | --- |
 | `appimage/build.sh` | Builds `Spotcast-<version>-x86_64.AppImage` and `SHA256SUMS` in `target/appimage`. Run it on Ubuntu 24.04. |
-| `appimage/AppRun` | The entry point inside the AppImage. It picks the program to run. |
+| `appimage/AppRun` | The entry point inside the AppImage. It picks the program to run and changes no environment variable. |
+| `appimage/test_apprun.sh` | Tests of `AppRun` with a made-up AppDir: routing, the environment and the missing-WebKitGTK message. |
 | `aur/PKGBUILD`, `aur/.SRCINFO` | The AUR package `spotcast`, built from the source archive of the release tag. |
 | `desktop/spotcast.desktop` | The desktop entry, used by both packages. |
 | `smoke.sh` | A test run by a new user with an empty home. Used by CI and by hand. |
