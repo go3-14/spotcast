@@ -321,6 +321,13 @@ impl Queue {
         })
     }
 
+    fn index_limit_set(&self) -> bool {
+        self.index_limit
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
+    }
+
     /// True while work that adds data is held at the index limit, as last measured.
     pub fn index_held(&self) -> bool {
         *self
@@ -366,7 +373,10 @@ impl Queue {
             return Ok(Step::Paused);
         }
         // Checked before anything is claimed, so a batch may pass the limit by its own size.
-        self.refresh_index()?;
+        // With no limit and nothing held there is nothing to check, so no connection is opened.
+        if self.index_limit_set() || self.index_held() {
+            self.refresh_index()?;
+        }
         let kinds = self.ready_kinds();
         if kinds.is_empty() {
             return Ok(Step::Idle { next_due: None });

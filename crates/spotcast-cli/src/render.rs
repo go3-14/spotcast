@@ -277,7 +277,7 @@ pub fn settings_lines(settings: &SettingsInfo, home: Option<&Path>) -> Vec<Strin
         );
     }
     lines.push(match settings.max_index_mb {
-        Some(mb) => format!("Index size limit: {mb} MB"),
+        Some(mb) => format!("Index size limit: {} MB", number(mb)),
         None => "Index size limit: none".to_string(),
     });
     lines
@@ -290,8 +290,12 @@ const MEGABYTE: u64 = 1024 * 1024;
 pub fn index_line(index: &spotcast_proto::IndexStatus) -> String {
     let mb = index.bytes / MEGABYTE;
     match index.limit {
-        Some(limit) => format!("Index size: {mb} MB of {} MB", limit / MEGABYTE),
-        None => format!("Index size: {mb} MB, no limit"),
+        Some(limit) => format!(
+            "Index size: {} MB of {} MB",
+            number(mb),
+            number(limit / MEGABYTE)
+        ),
+        None => format!("Index size: {} MB, no limit", number(mb)),
     }
 }
 
@@ -837,7 +841,7 @@ mod tests {
             limit: Some(2000 * MEGABYTE),
             full: false,
         };
-        assert!(status_lines(&s).contains(&"Index size: 512 MB of 2000 MB".to_string()));
+        assert!(status_lines(&s).contains(&"Index size: 512 MB of 2,000 MB".to_string()));
         s.index.full = true;
         s.index.bytes = 2000 * MEGABYTE;
         let lines = status_lines(&s);
