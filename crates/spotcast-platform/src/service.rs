@@ -40,14 +40,22 @@ impl From<io::Error> for ServiceError {
 
 /// The text of the unit for the engine at `exe`.
 pub fn unit_text(exe: &Path) -> Result<String, ServiceError> {
-    let exe = exe
-        .to_str()
-        .ok_or(ServiceError::BadPath("it is not valid Unicode"))?;
-    if exe.chars().any(char::is_control) {
-        return Err(ServiceError::BadPath("it contains a control character"));
-    }
-    if !exe.starts_with('/') {
-        return Err(ServiceError::BadPath("it is not absolute"));
+    unit_text_with_args(exe, &[])
+}
+
+/// The text of the unit that runs `program` with `args`, such as the AppImage file and
+/// `engine`. Each word is quoted on its own.
+pub fn unit_text_with_args(program: &Path, args: &[&str]) -> Result<String, ServiceError> {
+    let exe = checked_path(program)?;
+    let mut exec = quote_exec(exe);
+    for arg in args {
+        if arg.chars().any(char::is_control) {
+            return Err(ServiceError::BadPath(
+                "an argument contains a control character",
+            ));
+        }
+        exec.push(' ');
+        exec.push_str(&quote_exec(arg));
     }
     Ok(format!(
         "[Unit]\n\
@@ -64,8 +72,22 @@ pub fn unit_text(exe: &Path) -> Result<String, ServiceError> {
          \n\
          [Install]\n\
          WantedBy=default.target\n",
-        quote_exec(exe)
+        exec
     ))
+}
+
+/// The program path as text, if it can go in a unit file.
+fn checked_path(program: &Path) -> Result<&str, ServiceError> {
+    let exe = program
+        .to_str()
+        .ok_or(ServiceError::BadPath("it is not valid Unicode"))?;
+    if exe.chars().any(char::is_control) {
+        return Err(ServiceError::BadPath("it contains a control character"));
+    }
+    if !exe.starts_with('/') {
+        return Err(ServiceError::BadPath("it is not absolute"));
+    }
+    Ok(exe)
 }
 
 /// Quotes a program path for `ExecStart=`. systemd reads `\` and `"` inside quotes, and
@@ -113,10 +135,11 @@ impl CommandRunner for SystemRunner {
                 "the service is only supported with systemd on Linux for now, see issue #38",
             ));
         }
-        let output = Command::new("systemctl")
-            .arg("--user")
-            .args(args)
-            .output()?;
+        let mut command = Command::new("systemctl");
+        command.arg("--user").args(args);
+        // Inside an AppImage the runtime's own variables are removed for systemctl.
+        crate::appimage::restore_env(&mut command);
+        let output = command.output()?;
         Ok(CommandOutput {
             success: output.status.success(),
             stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -138,9 +161,10 @@ fn run_ok(runner: &dyn CommandRunner, args: &[&str]) -> Result<(), ServiceError>
 pub fn install(
     runner: &dyn CommandRunner,
     unit_dir: &Path,
-    exe: &Path,
+    program: &Path,
+    args: &[&str],
 ) -> Result<(), ServiceError> {
-    let text = unit_text(exe)?;
+    let text = unit_text_with_args(program, args)?;
     fs::create_dir_all(unit_dir)?;
     fs::write(unit_dir.join(UNIT_NAME), text)?;
     run_ok(runner, &["daemon-reload"])?;
@@ -263,6 +287,32 @@ mod tests {
     }
 
     #[test]
+    fn an_appimage_unit_runs_the_appimage_file_with_engine() {
+        let text = unit_text_with_args(
+            Path::new("/home/u/Apps/Spotcast-0.1.0-x86_64.AppImage"),
+            &["engine"],
+        )
+        .unwrap();
+        assert!(
+            text.contains("ExecStart=\"/home/u/Apps/Spotcast-0.1.0-x86_64.AppImage\" \"engine\"\n"),
+            "{text}"
+        );
+        // Without arguments the line is the program alone, as before.
+        assert!(
+            unit_text(Path::new("/opt/spotcastd"))
+                .unwrap()
+                .contains("ExecStart=\"/opt/spotcastd\"\n")
+        );
+    }
+
+    #[test]
+    fn a_service_never_names_the_mount_folder_of_an_appimage() {
+        let text =
+            unit_text_with_args(Path::new("/home/u/Apps/Spotcast.AppImage"), &["engine"]).unwrap();
+        assert!(!text.contains("/tmp/.mount"), "{text}");
+    }
+
+    #[test]
     fn paths_that_cannot_be_written_are_refused() {
         assert!(unit_text(Path::new("relative/spotcastd")).is_err());
         assert!(unit_text(Path::new("/a\nExecStart=/bin/evil")).is_err());
@@ -274,7 +324,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("systemd").join("user");
         let fake = Fake::default();
-        install(&fake, &dir, Path::new("/opt/spotcastd")).unwrap();
+        install(&fake, &dir, Path::new("/opt/spotcastd"), &[]).unwrap();
         assert_eq!(
             fs::read_to_string(dir.join(UNIT_NAME)).unwrap(),
             unit_text(Path::new("/opt/spotcastd")).unwrap()
@@ -292,7 +342,7 @@ mod tests {
             fail_on: Some("enable"),
             ..Fake::default()
         };
-        let err = install(&fake, tmp.path(), Path::new("/opt/spotcastd")).unwrap_err();
+        let err = install(&fake, tmp.path(), Path::new("/opt/spotcastd"), &[]).unwrap_err();
         assert!(err.to_string().contains("no bus"), "{err}");
     }
 
@@ -303,7 +353,7 @@ mod tests {
         uninstall(&fake, tmp.path()).unwrap();
         assert!(calls(&fake).is_empty());
 
-        install(&fake, tmp.path(), Path::new("/opt/spotcastd")).unwrap();
+        install(&fake, tmp.path(), Path::new("/opt/spotcastd"), &[]).unwrap();
         let fake = Fake::default();
         uninstall(&fake, tmp.path()).unwrap();
         assert!(!tmp.path().join(UNIT_NAME).exists());

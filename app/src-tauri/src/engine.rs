@@ -35,11 +35,63 @@ pub const MAX_REPLY_BYTES: usize = 8 * 1024 * 1024;
 /// How many results of each kind the launcher asks for.
 const SEARCH_LIMIT: u32 = spotcast_proto::MAX_SEARCH_LIMIT;
 
-pub const NOT_RUNNING: &str = "The search engine is not running. Start it with `spotcastd`.";
+/// The engine is not running. The page adds how to start it, from `StateEvent::command`.
+pub const NOT_RUNNING: &str = "The search engine is not running.";
 /// An engine that takes connections but does not answer yet: it listens before it checks its
 /// index after a crash. See "Clients during the check" in `docs/ENGINE.md`.
 pub const STARTING: &str =
     "The search engine is starting. After a crash it checks its index first.";
+
+/// How to start the engine, for the page: `spotcastd` or, inside an AppImage, the file name
+/// with `engine`.
+pub fn start_command() -> String {
+    match std::env::current_exe() {
+        Ok(me) => start_command_for(
+            &me,
+            std::env::var_os("APPDIR").as_deref(),
+            std::env::var_os("APPIMAGE").as_deref(),
+        ),
+        Err(_) => "spotcastd".to_string(),
+    }
+}
+
+/// `start_command` for a given program and AppImage variables.
+pub fn start_command_for(
+    me: &std::path::Path,
+    appdir: Option<&std::ffi::OsStr>,
+    appimage: Option<&std::ffi::OsStr>,
+) -> String {
+    let file = spotcast_platform::appimage::appimage_file(me, appdir, appimage);
+    spotcast_platform::appimage::engine_hint(file.as_deref())
+}
+
+#[cfg(test)]
+mod start_command_tests {
+    use super::*;
+
+    #[test]
+    fn outside_an_appimage_the_page_is_told_spotcastd() {
+        let down = StateEvent::down();
+        assert_eq!(down.command.as_deref(), Some("spotcastd"));
+        assert_eq!(down.message.as_deref(), Some(NOT_RUNNING));
+        assert!(!NOT_RUNNING.contains("spotcastd"));
+    }
+
+    #[test]
+    fn inside_an_appimage_the_page_is_told_the_file_and_engine() {
+        let dir = tempfile::tempdir().unwrap();
+        let mount = dir.path().join(".mount_Spotcast");
+        let me = mount.join("usr/bin/spotcast-launcher");
+        std::fs::create_dir_all(me.parent().unwrap()).unwrap();
+        std::fs::write(&me, b"x").unwrap();
+        let file = dir.path().join("Spotcast-0.1.0-x86_64.AppImage");
+        std::fs::write(&file, b"x").unwrap();
+        assert_eq!(
+            start_command_for(&me, Some(mount.as_os_str()), Some(file.as_os_str())),
+            "Spotcast-0.1.0-x86_64.AppImage engine"
+        );
+    }
+}
 
 /// Waits between attempts to connect: 250 ms, doubling up to 2 s.
 #[derive(Debug, Clone)]
@@ -135,6 +187,10 @@ pub struct StateEvent {
     pub starting: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// How to start the engine, shown when it is not running: `spotcastd`, or inside an
+    /// AppImage the file name with `engine`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
 }
 
 impl StateEvent {
@@ -143,6 +199,7 @@ impl StateEvent {
             connected: true,
             starting: false,
             message: None,
+            command: None,
         }
     }
 
@@ -151,6 +208,7 @@ impl StateEvent {
             connected: false,
             starting: false,
             message: Some(NOT_RUNNING.to_string()),
+            command: Some(start_command()),
         }
     }
 
@@ -159,6 +217,7 @@ impl StateEvent {
             connected: false,
             starting: true,
             message: Some(STARTING.to_string()),
+            command: None,
         }
     }
 }

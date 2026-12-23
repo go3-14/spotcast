@@ -12,6 +12,8 @@ export interface EngineState {
   /** Not connected, but an engine is there and will answer when it has checked its index. */
   starting?: boolean;
   message?: string;
+  /** How to start the engine, shown when it is not running. Defaults to `spotcastd`. */
+  command?: string;
 }
 
 export interface Backend {

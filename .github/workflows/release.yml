@@ -1,0 +1,255 @@
+name: Release
+
+# Builds the packages and tests them in clean systems. A tag makes a draft release only: a
+# person checks it and publishes it. Nothing is uploaded anywhere else.
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - "packaging/**"
+      - ".github/workflows/release.yml"
+      - "app/src-tauri/tauri.conf.json"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  appimage:
+    name: Build the AppImage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev \
+            libayatana-appindicator3-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev \
+            build-essential pkg-config binutils
+
+      - name: Set up Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: 26
+
+      - name: Install Rust toolchain
+        run: rustup toolchain install
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Test the AppImage wrapper
+        run: packaging/appimage/test_apprun.sh
+
+      - name: Build the AppImage
+        run: packaging/appimage/build.sh
+
+      - name: Upload the AppImage
+        uses: actions/upload-artifact@v7
+        with:
+          name: appimage
+          path: target/appimage/*
+          if-no-files-found: error
+
+  appimage-smoke:
+    name: Test the AppImage in a clean system
+    needs: appimage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # A plain Ubuntu 24.04 with none of the build packages. The job runs no checkout: the
+    # smoke script comes in the artifact.
+    container: ubuntu:24.04
+    steps:
+      - name: Download the AppImage
+        uses: actions/download-artifact@v8
+        with:
+          name: appimage
+          path: dist
+
+      - name: Check the checksums
+        working-directory: dist
+        run: sha256sum --check SHA256SUMS
+
+      - name: Make a user with an empty home folder
+        run: |
+          useradd --create-home --shell /bin/bash smoke
+          install -d -m 755 /tmp/smoke-bin
+          cp dist/smoke.sh /tmp/smoke-bin/smoke.sh
+          chmod 755 /tmp/smoke-bin/smoke.sh
+          app=$(ls "$PWD"/dist/Spotcast-*-x86_64.AppImage)
+          chmod 755 "$app"
+          # The AppImage runtime cannot mount FUSE in a container, so it extracts and runs.
+          # The two commands are wrappers that pass the words on to the AppImage.
+          printf '#!/bin/sh\nexec "%s" --appimage-extract-and-run "$@"\n' "$app" > /tmp/smoke-bin/spotcast
+          printf '#!/bin/sh\nexec "%s" --appimage-extract-and-run engine "$@"\n' "$app" > /tmp/smoke-bin/spotcastd
+          chmod 755 /tmp/smoke-bin/spotcast /tmp/smoke-bin/spotcastd
+          echo "APP_NAME=$(basename "$app")" >> "$GITHUB_ENV"
+
+      - name: Run the smoke test as the new user
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: |
+          mkdir -p /tmp/smoke-work && chown smoke /tmp/smoke-work
+          runuser -u smoke -- env -i HOME=/home/smoke USER=smoke LANG=C.UTF-8 \
+            PATH=/tmp/smoke-bin:/usr/local/bin:/usr/bin:/bin \
+            APPIMAGE_EXTRACT_AND_RUN=1 SMOKE_WORK=/tmp/smoke-work/run \
+            bash /tmp/smoke-bin/smoke.sh spotcast spotcastd "$APP_NAME\" \"engine"
+
+  aur-source:
+    name: Make the AUR source archive
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+
+      # The copy of the PKGBUILD points at an archive of this commit, because the tag the
+      # real PKGBUILD names does not exist until the release. The checksum is made here.
+      - name: Make the archive and the copy of the PKGBUILD
+        run: |
+          mkdir -p "$RUNNER_TEMP/aur"
+          git archive --format=tar.gz --prefix=spotcast-0.1.0/ HEAD \
+            -o "$RUNNER_TEMP/aur/spotcast-0.1.0.tar.gz"
+          sum=$(sha256sum "$RUNNER_TEMP/aur/spotcast-0.1.0.tar.gz" | cut -d' ' -f1)
+          sed -e 's|^source=.*|source=("spotcast-0.1.0.tar.gz")|' \
+            -e "s|^sha256sums=.*|sha256sums=('$sum')|" \
+            packaging/aur/PKGBUILD > "$RUNNER_TEMP/aur/PKGBUILD"
+          cp packaging/smoke.sh "$RUNNER_TEMP/aur/smoke.sh"
+
+      - name: Upload the source
+        uses: actions/upload-artifact@v7
+        with:
+          name: aur-source
+          path: ${{ runner.temp }}/aur/*
+          if-no-files-found: error
+
+  aur:
+    name: Build and test the AUR package
+    needs: aur-source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    # An Arch Linux container. The build user makes the package, root installs it, a new user
+    # runs the smoke test, and the package is removed again.
+    container: archlinux:base-devel
+    steps:
+      - name: Download the source
+        uses: actions/download-artifact@v8
+        with:
+          name: aur-source
+          path: aur
+
+      - name: Install the build tools
+        run: |
+          pacman -Syu --noconfirm --needed git rust nodejs npm namcap \
+            webkit2gtk-4.1 libayatana-appindicator librsvg libsoup3
+          useradd --create-home builder
+          useradd --create-home smoke
+
+      - name: Build the package as the build user
+        run: |
+          cp -r aur /home/builder/pkg
+          chown -R builder /home/builder/pkg
+          # A login shell, so that HOME is the build user's and cargo can write its cache there.
+          runuser -l builder -c 'cd /home/builder/pkg && makepkg --printsrcinfo > .SRCINFO && makepkg --noconfirm --cleanbuild'
+          cp /home/builder/pkg/spotcast-0.1.0-*.pkg.tar.zst aur/
+
+      - name: Check the package with namcap
+        run: |
+          # namcap prints one line per warning or error. Its exit status is not used: its
+          # output is printed here, and the job goes on.
+          namcap aur/PKGBUILD > aur/namcap-pkgbuild.txt 2>&1 || true
+          namcap aur/spotcast-0.1.0-*.pkg.tar.zst > aur/namcap-package.txt 2>&1 || true
+          for report in aur/namcap-pkgbuild.txt aur/namcap-package.txt; do
+            if [ -s "$report" ]; then
+              echo "namcap has warnings for $report:"
+              cat "$report"
+            else
+              echo "namcap has no warnings for $report."
+            fi
+          done
+          echo "Contents of the package:"
+          pacman -Qlp aur/spotcast-0.1.0-*.pkg.tar.zst
+
+      - name: Install the package as root
+        run: pacman -U --noconfirm aur/spotcast-0.1.0-*.pkg.tar.zst
+
+      - name: Run the smoke test as the new user
+        run: |
+          install -d -m 755 /tmp/smoke-run
+          cp aur/smoke.sh /tmp/smoke-run/smoke.sh
+          mkdir -p /tmp/smoke-work && chown smoke /tmp/smoke-work
+          runuser -u smoke -- env -i HOME=/home/smoke PATH=/usr/bin:/bin \
+            SMOKE_WORK=/tmp/smoke-work/run \
+            bash /tmp/smoke-run/smoke.sh spotcast spotcastd "/usr/bin/spotcastd\""
+
+      - name: Remove the package and check that nothing is left
+        run: |
+          pacman -R --noconfirm spotcast
+          left=$(ls -d /usr/bin/spotcast* /usr/share/spotcast /usr/share/doc/spotcast \
+            /usr/share/licenses/spotcast /usr/share/applications/spotcast.desktop \
+            /usr/share/icons/hicolor/*/apps/spotcast.png 2>/dev/null || true)
+          if pacman -Qq spotcast >/dev/null 2>&1 || [ -n "$left" ]; then
+            echo "Spotcast is left after removal:" >&2
+            pacman -Qq spotcast 2>/dev/null || true
+            echo "$left" >&2
+            exit 1
+          fi
+          echo "Nothing of Spotcast is left."
+
+  draft:
+    name: Draft the release
+    # Only a tag makes a draft. A person reads it and publishes it.
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [appimage-smoke, aur]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+
+      - name: Check the tag and the release notes
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "The tag must be v$version, the version in Cargo.toml, not $GITHUB_REF_NAME." >&2
+            exit 1
+          fi
+          notes="docs/releases/$GITHUB_REF_NAME.md"
+          if [ ! -f "$notes" ]; then
+            echo "The release notes $notes are missing." >&2
+            exit 1
+          fi
+          if grep -q "TO BE FILLED\|REPLACE-WITH" "$notes"; then
+            echo "$notes still has a placeholder (TO BE FILLED or REPLACE-WITH). Fill it in first." >&2
+            exit 1
+          fi
+
+      - name: Download the AppImage
+        uses: actions/download-artifact@v8
+        with:
+          name: appimage
+          path: dist
+
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Only the AppImage and its checksums. The smoke script stays in the CI artifact.
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
+            --title "Spotcast ${GITHUB_REF_NAME#v}" \
+            --notes-file "docs/releases/$GITHUB_REF_NAME.md" \
+            dist/Spotcast-*-x86_64.AppImage dist/SHA256SUMS

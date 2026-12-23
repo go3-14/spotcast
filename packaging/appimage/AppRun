@@ -1,0 +1,54 @@
+#!/bin/sh
+# The entry point of the Spotcast AppImage. It picks the program and starts it with exec. It
+# changes no environment variable: the AppImage ships no libraries.
+#
+#   no arguments          the launcher window
+#   engine [...]          the engine (spotcastd)
+#   anything else         the command line (spotcast), so `toggle` and `search words` work
+#
+# A link to this file named spotcast, spotcastd or spotcast-launcher runs that program.
+set -eu
+
+here=$(dirname "$(readlink -f "$0")")
+bin="$here/usr/bin"
+
+# The name this file was started under. The runtime sets ARGV0 to the name that was typed.
+called=$(basename -- "${ARGV0:-$0}")
+case "$called" in
+    spotcast | spotcastd | spotcast-launcher)
+        program=$called
+        ;;
+    *)
+        case "${1:-}" in
+            "")
+                program=spotcast-launcher
+                ;;
+            engine)
+                shift
+                program=spotcastd
+                ;;
+            *)
+                program=spotcast
+                ;;
+        esac
+        ;;
+esac
+
+# The launcher needs WebKitGTK, which the AppImage does not contain. Without it the window
+# would not open, and nothing would show from a key press, so say what is missing first.
+if [ "$program" = spotcast-launcher ]; then
+    missing=$(ldd "$bin/spotcast-launcher" 2>/dev/null | grep 'not found' | sed 's/^[[:space:]]*//; s/ =>.*//' || true)
+    if [ -n "$missing" ]; then
+        {
+            echo "Spotcast's window cannot start: these libraries are missing:"
+            echo "$missing" | sed 's/^/  /'
+            echo "Install WebKitGTK 4.1 with the package of your system:"
+            echo "  Ubuntu, Debian:  libwebkit2gtk-4.1-0"
+            echo "  Fedora:          webkit2gtk4.1"
+            echo "  Arch:            webkit2gtk-4.1"
+        } >&2
+        exit 1
+    fi
+fi
+
+exec "$bin/$program" "$@"

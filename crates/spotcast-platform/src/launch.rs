@@ -194,6 +194,9 @@ pub(crate) fn start_with_output(
             None => command.env_remove(name),
         };
     }
+    // Inside an AppImage the runtime's own variables are removed for the program, so it does
+    // not think it is inside the AppImage. Outside one this changes nothing.
+    crate::appimage::restore_env(&mut command);
     if let Some(dir) = working_dir.filter(|dir| dir.is_dir()) {
         command.current_dir(dir);
     }

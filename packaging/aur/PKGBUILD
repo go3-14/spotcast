@@ -1,0 +1,74 @@
+# Spotcast: file, folder and photo search for Linux, with a launcher window.
+#
+# The source is the archive of the v0.1.0 tag. Until that tag exists, the checksum below is a
+# placeholder, and the package cannot be built. packaging/README.md says how it is filled in at
+# release. Do not replace it with SKIP.
+
+pkgname=spotcast
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Find files, folders and photos on this computer, with a launcher window and a search engine'
+arch=('x86_64')
+url='https://github.com/go3-14/spotcast'
+license=('MIT')
+# The libraries the programs link to, as `readelf -d` and `ldd` list them on Arch.
+depends=(
+  'cairo'
+  'dbus'
+  'gcc-libs'
+  'gdk-pixbuf2'
+  'glib2'
+  'glibc'
+  'gtk3'
+  'libsoup3'
+  'webkit2gtk-4.1'
+)
+makedepends=(
+  'cargo'
+  'npm'
+  'nodejs'
+)
+# Link-time optimisation in the C flags of makepkg leaves aws-lc without its symbols, so the
+# build script of ort-sys fails to link. The Rust release profile already uses LTO. No debug
+# package is made: the package has one set of programs.
+options=('!lto' '!debug')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('REPLACE-WITH-THE-SHA256-OF-THE-V0.1.0-ARCHIVE-AT-RELEASE')
+
+prepare() {
+  cd "$pkgname-$pkgver"
+  cargo fetch --locked --target "$CARCH-unknown-linux-gnu"
+  cd app
+  npm ci
+}
+
+build() {
+  cd "$pkgname-$pkgver/app"
+  npm run build
+  cd ..
+  export CARGO_TARGET_DIR=target
+  cargo build --frozen --release -p spotcast-cli -p spotcast-engine -p spotcast-launcher
+}
+
+check() {
+  cd "$pkgname-$pkgver"
+  # Only the tests that need no download and no engine model run here.
+  cargo test --frozen -p spotcast-platform -p spotcast-proto
+}
+
+package() {
+  cd "$pkgname-$pkgver"
+  install -Dm755 target/release/spotcast "$pkgdir/usr/bin/spotcast"
+  install -Dm755 target/release/spotcastd "$pkgdir/usr/bin/spotcastd"
+  install -Dm755 target/release/spotcast-launcher "$pkgdir/usr/bin/spotcast-launcher"
+
+  install -Dm644 packaging/desktop/spotcast.desktop "$pkgdir/usr/share/applications/spotcast.desktop"
+  install -Dm644 app/src-tauri/icons/32x32.png "$pkgdir/usr/share/icons/hicolor/32x32/apps/spotcast.png"
+  install -Dm644 app/src-tauri/icons/128x128.png "$pkgdir/usr/share/icons/hicolor/128x128/apps/spotcast.png"
+
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+  install -Dm644 docs/INSTALL.md "$pkgdir/usr/share/doc/$pkgname/INSTALL.md"
+  install -Dm644 docs/ARCHITECTURE.md docs/ENGINE.md docs/LAUNCHER.md docs/DECISIONS.md \
+    -t "$pkgdir/usr/share/doc/$pkgname/"
+}

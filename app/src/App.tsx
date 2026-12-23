@@ -50,6 +50,7 @@ export function App({ backend, onActivate, onSelect }: Props) {
   stateRef.current = state;
   const [engineUp, setEngineUp] = useState(true);
   const [engineStarting, setEngineStarting] = useState(false);
+  const [engineCommand, setEngineCommand] = useState<string | undefined>(undefined);
   const [home, setHome] = useState<string | null>(null);
   const [announcement, setAnnouncement] = useState("");
   // Whether the window is shown, as far as the page knows: it gets no event when the program hides it.
@@ -188,6 +189,7 @@ export function App({ backend, onActivate, onSelect }: Props) {
     const engineIs = (s: EngineState) => {
       setEngineUp(s.connected);
       setEngineStarting(s.starting === true);
+      setEngineCommand(s.command);
     };
     keep(backend.onEngineState(engineIs));
     void backend.engineState().then((s) => !cancelled && engineIs(s));
@@ -391,6 +393,7 @@ export function App({ backend, onActivate, onSelect }: Props) {
             home={home}
             engineUp={engineUp}
             engineStarting={engineStarting}
+            engineCommand={engineCommand}
             columns={columns}
             session={shownCount}
             onSelect={onSelectRow}
