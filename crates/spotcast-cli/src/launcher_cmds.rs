@@ -7,8 +7,8 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
-use spotcast_platform::ipc::Stream;
 use spotcast_platform::paths;
+use spotcast_platform::{appimage, ipc::Stream};
 use spotcast_proto::encode_line;
 use spotcast_proto::launcher::{LauncherReply, LauncherRequest, parse_launcher_reply};
 
@@ -56,6 +56,28 @@ fn send(socket: &Path, request: LauncherRequest) -> Result<(), Failure> {
 
 fn start_launcher() -> Result<()> {
     let exe = std::env::current_exe().ok();
+    // Inside an AppImage the launcher needs the AppImage's own libraries, which this program
+    // does not have. So the AppImage file starts it, with the word `launcher`.
+    let appimage = exe.as_deref().and_then(|me| {
+        appimage::appimage_file(
+            me,
+            std::env::var_os("APPDIR").as_deref(),
+            std::env::var_os("APPIMAGE").as_deref(),
+        )
+    });
+    if let Some(file) = appimage {
+        let mut command = Command::new(&file);
+        command
+            .args(["launcher", "--show"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        detach(&mut command);
+        command
+            .spawn()
+            .with_context(|| format!("cannot start {}", file.display()))?;
+        return Ok(());
+    }
     let program = find_launcher(
         exe.as_deref().and_then(Path::parent),
         std::env::var_os("PATH"),

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
-use spotcast_platform::service;
+use spotcast_platform::{appimage, service};
 use spotcast_proto::{Body, DEFAULT_LIMIT, MAX_SEARCH_LIMIT, ReplyBody};
 
 use crate::client::Client;
@@ -442,8 +442,17 @@ pub fn retry() -> Result<()> {
     )])
 }
 
-fn engine_program() -> Result<PathBuf> {
+/// What the service runs: `spotcastd` next to this program, or inside an AppImage the AppImage
+/// file with `engine`. The mount folder of an AppImage is gone after it exits, so it is never used.
+fn engine_command() -> Result<(PathBuf, Vec<&'static str>)> {
     let me = std::env::current_exe().context("cannot find the spotcast program")?;
+    if let Some(file) = appimage::appimage_file(
+        &me,
+        std::env::var_os("APPDIR").as_deref(),
+        std::env::var_os("APPIMAGE").as_deref(),
+    ) {
+        return Ok((file, vec!["engine"]));
+    }
     let name = if cfg!(windows) {
         "spotcastd.exe"
     } else {
@@ -454,7 +463,7 @@ fn engine_program() -> Result<PathBuf> {
         .map(|dir| dir.join(name))
         .filter(|path| path.is_file())
         .context("cannot find `spotcastd` next to `spotcast`")?;
-    Ok(path)
+    Ok((path, Vec::new()))
 }
 
 fn unit_dir() -> Result<PathBuf> {
@@ -463,9 +472,13 @@ fn unit_dir() -> Result<PathBuf> {
 
 pub fn service(command: ServiceCommand) -> Result<()> {
     match command {
-        ServiceCommand::Print => say([service::unit_text(&engine_program()?)?]),
+        ServiceCommand::Print => {
+            let (program, args) = engine_command()?;
+            say([service::unit_text_with_args(&program, &args)?])
+        }
         ServiceCommand::Install => {
-            service::install(&service::SystemRunner, &unit_dir()?, &engine_program()?)?;
+            let (program, args) = engine_command()?;
+            service::install(&service::SystemRunner, &unit_dir()?, &program, &args)?;
             say(["The engine is installed, and will start at login. It is running now.".into()])
         }
         ServiceCommand::Uninstall => {
