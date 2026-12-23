@@ -30,6 +30,8 @@ interface Props {
   engineUp: boolean;
   /** While it is not up: it is there, and will answer soon. */
   engineStarting: boolean;
+  /** How to start the engine when it is not running. Defaults to `spotcastd`. */
+  engineCommand?: string;
   /** Tiles in a row of the photo grid, as drawn. */
   columns: number;
   /** Changes each time the launcher is shown; the grid is drawn again so pictures are asked afresh. */
@@ -66,7 +68,19 @@ function Header({ title, total, shown, view, onView }: {
 }
 
 /** The list. Sections come in a fixed order, so rows that are on screen do not move. */
-export function Results({ state, home, engineUp, engineStarting, columns, session, onSelect, onActivate, onMenu, onView }: Props) {
+export function Results({
+  state,
+  home,
+  engineUp,
+  engineStarting,
+  engineCommand,
+  columns,
+  session,
+  onSelect,
+  onActivate,
+  onMenu,
+  onView,
+}: Props) {
   const box = useRef<HTMLDivElement>(null);
   const v = visibleSections(state.sections, state.view);
   const total = state.sections;
@@ -113,7 +127,7 @@ export function Results({ state, home, engineUp, engineStarting, columns, sessio
             "The search engine is starting. After a crash it checks its index first."
           ) : (
             <>
-              The search engine is not running. Start it with <code>spotcastd</code>.
+              The search engine is not running. Start it with <code>{engineCommand ?? "spotcastd"}</code>.
             </>
           )}
         </p>

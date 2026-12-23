@@ -252,6 +252,14 @@ describe("results", () => {
     expect(screen.queryByText(/The search engine is/)).toBeNull();
   });
 
+  it("names the start command the engine sends, such as the AppImage file", async () => {
+    const f = await open();
+    await f.engineState({ connected: false, message: "x", command: "Spotcast-0.1.0-x86_64.AppImage engine" });
+    expect(screen.getByText("Spotcast-0.1.0-x86_64.AppImage engine").tagName).toBe("CODE");
+    expect(screen.queryByText("spotcastd")).toBeNull();
+    await f.engineState({ connected: true });
+  });
+
   it("says the engine is not running, and recovers", async () => {
     const f = await open();
     await f.engineState({ connected: false, message: "x" });
