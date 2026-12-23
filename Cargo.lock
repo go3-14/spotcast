@@ -3887,6 +3887,7 @@ dependencies = [
  "ort",
  "serde_json",
  "sha2",
+ "spotcast-platform",
  "tar",
  "tempfile",
  "thiserror 2.0.21",

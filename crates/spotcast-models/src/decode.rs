@@ -1,4 +1,3 @@
-use std::fs::File;
 use std::io::{Cursor, Read};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
@@ -8,16 +7,29 @@ use image::imageops::FilterType;
 use image::{DynamicImage, ImageDecoder, ImageEncoder, ImageFormat, ImageReader, Limits, RgbImage};
 
 use crate::error::{Error, Result};
+use spotcast_platform::regular::open_regular;
 
 /// JPEG quality of thumbnails.
 pub const THUMBNAIL_QUALITY: u8 = 80;
 
 /// Largest width or height accepted, in pixels.
 pub const MAX_DIMENSION: u32 = 30_000;
-/// Largest file read, in bytes.
-pub const MAX_FILE_BYTES: u64 = 512 << 20;
-/// Largest amount of memory the decoder may allocate, in bytes.
-pub const MAX_ALLOC: u64 = 1 << 30;
+/// Largest file read, in bytes. A phone photo is far smaller. Together with `MAX_ALLOC`
+/// this keeps one picture within 1 GiB of memory: the file bytes and the decoded picture
+/// are held at the same time, and nothing else large is.
+pub const MAX_FILE_BYTES: u64 = 256 << 20;
+/// Largest amount of memory the decoder may allocate for the picture, in bytes. A 200
+/// megapixel RGB picture is about 600 MB and fits.
+pub const MAX_ALLOC: u64 = 640 << 20;
+/// Most work a JPEG may ask for: the number of scans times its pixels. A progressive
+/// JPEG reads the whole picture once per scan. Measured here, a real 200 megapixel JPEG
+/// with 10 scans took about 1.6 s, so this allows about 8 s of work. A typical phone
+/// photo (10 scans) is far inside it.
+pub const MAX_JPEG_SCAN_WORK: u64 = 8_000_000_000;
+/// Largest progressive JPEG, in pixels. A progressive decoder keeps every coefficient of
+/// the picture, about six bytes a pixel: measured, a 200 megapixel progressive JPEG peaked
+/// at 1.2 GB, while the same picture as a baseline JPEG peaked at 0.65 GB.
+pub const MAX_PROGRESSIVE_PIXELS: u64 = 100_000_000;
 
 /// Reads a photo into 8-bit RGB.
 ///
@@ -36,7 +48,8 @@ pub fn read_photo(path: &Path) -> Result<Vec<u8>> {
         path: path.to_path_buf(),
         source,
     };
-    let file = File::open(path).map_err(io)?;
+    // A named pipe or a device under a picture's name must not block or fill memory.
+    let file = open_regular(path).map_err(io)?;
     let mut bytes = Vec::new();
     // `take` stops a huge file from being read into memory in full.
     file.take(MAX_FILE_BYTES + 1)
@@ -117,6 +130,14 @@ fn decode_inner(bytes: &[u8], path: &Path) -> Result<RgbImage> {
     if format == ImageFormat::Jpeg && !jpeg_is_complete(bytes) {
         return Err(image_err("the JPEG is truncated".to_string()));
     }
+    if format == ImageFormat::Jpeg
+        && let Some(reason) = jpeg_too_costly(bytes)
+    {
+        return Err(Error::ImageTooLarge {
+            path: path.to_path_buf(),
+            message: reason.to_string(),
+        });
+    }
     let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
 
     let mut limits = Limits::default();
@@ -163,23 +184,110 @@ fn decode_inner(bytes: &[u8], path: &Path) -> Result<RgbImage> {
     Ok(flatten_onto_white(img))
 }
 
-/// Composites transparency onto white and drops the alpha channel.
+/// Composites transparency onto white and drops the alpha channel. The pixels are
+/// written over the RGBA buffer itself, so that the picture is never held twice.
 fn flatten_onto_white(img: DynamicImage) -> RgbImage {
     if !img.color().has_alpha() {
         return img.into_rgb8();
     }
-    let rgba = img.into_rgba8();
-    let (w, h) = rgba.dimensions();
-    let mut out = RgbImage::new(w, h);
-    for (src, dst) in rgba.pixels().zip(out.pixels_mut()) {
-        let a = u32::from(src[3]);
+    let (w, h) = (img.width(), img.height());
+    let mut buf = img.into_rgba8().into_raw();
+    for px in 0..(w as usize * h as usize) {
+        let (src, dst) = (px * 4, px * 3);
+        let a = u32::from(buf[src + 3]);
         for c in 0..3 {
             // Rounded division by 255, as in Pillow's alpha_composite.
-            let v = u32::from(src[c]) * a + 255 * (255 - a);
-            dst[c] = ((v + 127) / 255) as u8;
+            let v = u32::from(buf[src + c]) * a + 255 * (255 - a);
+            buf[dst + c] = ((v + 127) / 255) as u8;
         }
     }
-    out
+    // Each pixel is read before its RGB bytes are written, and those bytes lie at or
+    // before the RGBA bytes of the same pixel, so the picture is kept in the front.
+    buf.truncate(w as usize * h as usize * 3);
+    RgbImage::from_raw(w, h, buf).expect("the buffer has three bytes per pixel")
+}
+
+/// Why a JPEG is too costly to decode in time or in memory, or None if it is not. The
+/// markers are walked without decoding anything.
+fn jpeg_too_costly(bytes: &[u8]) -> Option<&'static str> {
+    let walk = walk_jpeg(bytes);
+    if walk.progressive && walk.pixels > MAX_PROGRESSIVE_PIXELS {
+        return Some("the progressive JPEG is too large to decode safely");
+    }
+    if walk.scans.saturating_mul(walk.pixels.max(1)) > MAX_JPEG_SCAN_WORK {
+        return Some("the JPEG has too many scans to decode in time");
+    }
+    None
+}
+
+/// What the markers of a JPEG say: its scans, its largest picture in pixels, and whether
+/// it is progressive. A broken file counts as far as the walk got.
+struct JpegWalk {
+    scans: u64,
+    pixels: u64,
+    progressive: bool,
+}
+
+fn walk_jpeg(bytes: &[u8]) -> JpegWalk {
+    let mut scans = 0u64;
+    let mut pixels = 0u64;
+    let mut progressive = false;
+    let mut i = 2usize;
+    while i + 1 < bytes.len() {
+        if bytes[i] != 0xFF {
+            i += 1;
+            continue;
+        }
+        let marker = bytes[i + 1];
+        i += 2;
+        match marker {
+            // Fill bytes come before a marker, and stuffed bytes need no length.
+            0xFF => i -= 1,
+            0x00 | 0x01 | 0xD0..=0xD8 => {}
+            0xD9 => break,
+            _ => {
+                if i + 2 > bytes.len() {
+                    break;
+                }
+                let len = usize::from(u16::from_be_bytes([bytes[i], bytes[i + 1]]));
+                // A frame header: its height, then its width.
+                let is_frame =
+                    (0xC0..=0xCF).contains(&marker) && !matches!(marker, 0xC4 | 0xC8 | 0xCC);
+                if is_frame && i + 7 <= bytes.len() {
+                    let h = u64::from(u16::from_be_bytes([bytes[i + 3], bytes[i + 4]]));
+                    let w = u64::from(u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]));
+                    pixels = pixels.max(w * h);
+                    // Frames of the progressive kinds (SOF2, SOF6, SOF10, SOF14).
+                    progressive |= matches!(marker, 0xC2 | 0xC6 | 0xCA | 0xCE);
+                }
+                i += len.max(2);
+                if marker == 0xDA {
+                    scans += 1;
+                    i = skip_entropy_data(bytes, i);
+                }
+            }
+        }
+    }
+    JpegWalk {
+        scans,
+        pixels,
+        progressive,
+    }
+}
+
+/// The index of the next marker after the entropy-coded data that starts at `i`. A 0xFF
+/// byte inside the data is always followed by 0x00, a restart marker or another 0xFF.
+fn skip_entropy_data(bytes: &[u8], mut i: usize) -> usize {
+    while i + 1 < bytes.len() {
+        if bytes[i] == 0xFF {
+            let next = bytes[i + 1];
+            if next != 0x00 && !(0xD0..=0xD7).contains(&next) && next != 0xFF {
+                return i;
+            }
+        }
+        i += 1;
+    }
+    bytes.len()
 }
 
 /// True if an end-of-image marker follows the last start-of-scan marker.
