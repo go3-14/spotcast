@@ -67,7 +67,10 @@ impl World {
     }
 
     fn unplugged(&self) -> String {
-        self.dir.path().join("unplugged").display().to_string()
+        // Next to `docs` as it is stored, so that both sort the same way everywhere. The
+        // temporary folder can have a short name on Windows, such as RUNNER~1.
+        let beside = self.docs.with_file_name("unplugged");
+        beside.display().to_string()
     }
 
     fn root_page(&self, name: &str) -> u64 {
