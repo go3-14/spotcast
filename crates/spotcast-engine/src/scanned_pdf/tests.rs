@@ -11,7 +11,7 @@ use std::time::Duration;
 use sha2::Digest;
 use spotcast_core::documents;
 use spotcast_core::jobs::{self, JobKind};
-use spotcast_core::queue::{Queue, Step};
+use spotcast_core::queue::{Queue, Step, Stopping};
 use spotcast_core::scan::system_time_ns;
 use spotcast_core::scanned;
 use spotcast_core::{Database, PowerSource, SystemClock};
@@ -550,4 +550,41 @@ fn scanned_pages_follow_the_contents_setting_and_not_photos() {
         (status.waiting_scanned_pdf, status.waiting_image_text),
         (0, 0)
     );
+}
+
+#[test]
+fn a_stop_kills_a_slow_page_render_at_once_and_costs_no_attempt() {
+    let h = Harness::new(&[1]);
+    let path = h.child_dir.path().join("slow.sh");
+    let started = h.child_dir.path().join("started");
+    let body = format!("#!/bin/sh\n: > {}\nexec sleep 60\n", started.display());
+    fs::write(&path, body).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    let stop = Stopping::default();
+    let handler = h
+        .handler(path, true, Duration::from_secs(20))
+        .with_stop(stop.clone());
+    let queue = Arc::new(h.queue(handler));
+    let worker = queue.start().unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !started.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the reader never started"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let asked = std::time::Instant::now();
+    stop.set();
+    worker.stop();
+    assert!(
+        asked.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        asked.elapsed()
+    );
+    assert_eq!(
+        h.count("SELECT attempts + not_before FROM jobs WHERE kind = 'scanned_pdf'"),
+        0
+    );
+    assert_eq!(h.ocr_pages(), "");
 }

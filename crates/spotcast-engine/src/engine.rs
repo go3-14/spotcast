@@ -13,6 +13,7 @@ use spotcast_core::image_text as core_image_text;
 use spotcast_core::names::NameIndex;
 use spotcast_core::photos as core_photos;
 use spotcast_core::queue::JobHandler;
+use spotcast_core::queue::Stopping;
 use spotcast_core::scan::{ScanOutcome, ScanReport, Scanner};
 use spotcast_core::text::TextHandler;
 use spotcast_core::user_settings;
@@ -76,6 +77,7 @@ pub struct Engine {
     marker: std::path::PathBuf,
     /// Held to keep the lock until the engine is gone.
     lock_file: Option<std::fs::File>,
+    stop_jobs: Stopping,
 }
 
 struct SystemPower;
@@ -229,15 +231,20 @@ impl Engine {
         ]));
         let scanner = Arc::new(Scanner::new(db.clone(), sink.clone()));
         scanner.set_excluded(settings_api::excluded_paths(&user));
-        let photo_handler = PhotoHandler::new(db.clone(), models.clone(), photos::UNLOAD_AFTER);
+        // Set at stop, so that slow work gives up and the stop stays quick.
+        let stop_jobs = Stopping::default();
+        let photo_handler = PhotoHandler::new(db.clone(), models.clone(), photos::UNLOAD_AFTER)
+            .with_stop(stop_jobs.clone());
         let pdf_library: Arc<dyn LibrarySource> =
             Arc::new(StoreLibrary::new(config.models_dir.clone()));
-        let pdf_handler = PdfHandler::new(db.clone(), pdf_library.clone(), pdf_child.clone());
+        let pdf_handler = PdfHandler::new(db.clone(), pdf_library.clone(), pdf_child.clone())
+            .with_stop(stop_jobs.clone());
         let embed_handler = EmbedHandler::new(
             db.clone(),
             passage_models.clone(),
             crate::passage_embed::UNLOAD_AFTER,
-        );
+        )
+        .with_stop(stop_jobs.clone());
         // One reader for pictures and scanned pages, so there is one copy in memory.
         let ocr = Arc::new(SharedReader::new(
             text_reader.clone(),
@@ -245,7 +252,8 @@ impl Engine {
         ));
         let image_text_handler = ImageTextHandler::new(db.clone(), ocr.clone());
         let scanned_handler =
-            ScannedPdfHandler::new(db.clone(), pdf_library.clone(), ocr.clone(), pdf_child);
+            ScannedPdfHandler::new(db.clone(), pdf_library.clone(), ocr.clone(), pdf_child)
+                .with_stop(stop_jobs.clone());
         let queue = Arc::new(Queue::new(
             db.clone(),
             vec![
@@ -298,7 +306,8 @@ impl Engine {
         let listener = match Listener::bind(&config.socket_path) {
             Ok(listener) => listener,
             Err(e) => {
-                let mut engine = Engine::unbound(shared, &config, worker, lock_file, marker);
+                let mut engine =
+                    Engine::unbound(shared, &config, worker, lock_file, marker, stop_jobs);
                 engine.stop_inner();
                 return Err(e.into());
             }
@@ -306,7 +315,8 @@ impl Engine {
         let closer = match listener.closer() {
             Ok(closer) => closer,
             Err(e) => {
-                let mut engine = Engine::unbound(shared, &config, worker, lock_file, marker);
+                let mut engine =
+                    Engine::unbound(shared, &config, worker, lock_file, marker, stop_jobs);
                 engine.stop_inner();
                 return Err(e.into());
             }
@@ -315,6 +325,7 @@ impl Engine {
         eprintln!("spotcastd: started");
         Ok(Engine {
             marker,
+            stop_jobs,
             shared,
             socket_path: config.socket_path,
             accept: Some(accept),
@@ -330,9 +341,11 @@ impl Engine {
         worker: Worker,
         lock_file: std::fs::File,
         marker: std::path::PathBuf,
+        stop_jobs: Stopping,
     ) -> Self {
         Engine {
             marker,
+            stop_jobs,
             shared,
             socket_path: config.socket_path.clone(),
             accept: None,
@@ -370,6 +383,7 @@ impl Engine {
         // The watcher cancels a running scan when it is dropped.
         drop(lock(&self.shared.watcher).take());
         if let Some(worker) = self.worker.take() {
+            self.stop_jobs.set();
             worker.stop();
         }
         if spotcast_platform::ipc::is_socket(&self.socket_path) {

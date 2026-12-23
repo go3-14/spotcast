@@ -621,3 +621,61 @@ fn scanned_pages_wait_for_the_reader_and_follow_contents_not_photos() {
     });
     engine.stop();
 }
+
+#[test]
+fn stopping_the_engine_does_not_wait_for_a_slow_reader() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(models) = require_library("stopping_the_engine_does_not_wait_for_a_slow_reader")
+    else {
+        return;
+    };
+    let home = Home::new();
+    let folder = home.dir.path().join("docs");
+    write(&folder, "a.pdf", &three_pages());
+    let started = home.dir.path().join("started");
+    let script = home.dir.path().join("slow.sh");
+    let body = format!("#!/bin/sh\n: > {}\nexec sleep 60\n", started.display());
+    fs::write(&script, body).unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let config = Config {
+        data_dir: home.data(),
+        socket_path: home.socket(),
+        private_socket_dir: true,
+        models_dir: Some(models.clone()),
+        home_dir: None,
+    };
+    let text = Arc::new(SiglipTextSource::new(Some(models)));
+    let query = Arc::new(QueryModel::new(text, Duration::from_secs(600)));
+    let engine = Engine::start_with_pdf(
+        config,
+        ShutdownHandle::new(),
+        Box::new(spotcast_core::watch::system_backend),
+        Arc::new(Fake),
+        query,
+        spotcast_engine::apps::fixed_apps(Vec::new()),
+        |db| {
+            Arc::new(spotcast_core::text::TextHandler::new(db))
+                as Arc<dyn spotcast_core::queue::JobHandler>
+        },
+        Child {
+            exe: Some(script),
+            limits: Limits::default(),
+        },
+    )
+    .unwrap();
+    Client::connect(&home.socket()).add_folder(&folder);
+    wait_until("the reader is running", WAIT, || started.exists());
+    let asked = std::time::Instant::now();
+    engine.stop();
+    assert!(
+        asked.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        asked.elapsed()
+    );
+    let attempts: i64 = open_db(&home)
+        .query_row("SELECT attempts FROM jobs WHERE kind = 'pdf'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(attempts, 0);
+}

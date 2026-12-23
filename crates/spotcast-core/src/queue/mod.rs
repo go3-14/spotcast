@@ -54,6 +54,24 @@ pub enum JobError {
     /// The handler saved its progress and stopped early, to let other work run. The job
     /// is queued again at once, its attempt is not counted, and it is not a failure.
     Unfinished,
+    /// The engine is stopping and the handler gave up. The job is queued again at once
+    /// and its attempt is not counted.
+    Stopped,
+}
+
+/// Set when the engine is stopping. A handler with slow work looks at it, and gives up
+/// with `JobError::Stopped`.
+#[derive(Debug, Clone, Default)]
+pub struct Stopping(Arc<AtomicBool>);
+
+impl Stopping {
+    pub fn set(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    pub fn is_set(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
 }
 
 pub trait JobHandler: Send + Sync {
@@ -368,7 +386,7 @@ impl Queue {
         // Jobs that stopped early are not finished, so they do not count as done.
         let finished = results
             .iter()
-            .filter(|r| !matches!(r, Err(JobError::Unfinished)))
+            .filter(|r| !matches!(r, Err(JobError::Unfinished | JobError::Stopped)))
             .count();
         for (job, result) in batch.iter().zip(results) {
             if let Err(e) = self.finish(job, result, full) {
@@ -468,6 +486,7 @@ impl Queue {
             Err(JobError::Temporary(message)) => self.fail(job, false, &message),
             Err(JobError::Permanent(message)) => self.fail(job, true, &message),
             Err(JobError::Unfinished) => self.db.write(|tx| store::unfinished(tx, job)),
+            Err(JobError::Stopped) => self.db.write(|tx| store::release(tx, job, 0)),
         }
     }
 

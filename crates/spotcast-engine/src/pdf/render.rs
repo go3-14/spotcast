@@ -10,9 +10,10 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use spotcast_core::queue::Stopping;
 use spotcast_models::RgbImage;
 
-use super::process::{kill, read_line_capped, spawn, wait_until};
+use super::process::{GaveUp, kill, read_line_capped, receive, spawn, wait_until};
 use super::protocol::{ERR_LIBRARY, RENDER_FLAG, RenderHeader};
 
 /// Longest side of a rendered page, in pixels.
@@ -34,6 +35,8 @@ const LIBRARY_FAILED: &str = "the PDF library could not be loaded";
 pub enum RenderError {
     /// The library or the reader cannot be used now. Worth trying again later.
     Temporary(String),
+    /// The engine is stopping.
+    Stopped,
     /// This page cannot be drawn. The page has no text, and the job goes on.
     Page,
 }
@@ -48,6 +51,18 @@ pub fn render_page(
     pdf: &Path,
     page: u32,
     timeout: Duration,
+) -> Result<RgbImage, RenderError> {
+    render_page_until(exe, library, pdf, page, timeout, &Stopping::default())
+}
+
+/// `render_page`, giving up as soon as `stop` is set.
+pub fn render_page_until(
+    exe: &Path,
+    library: &Path,
+    pdf: &Path,
+    page: u32,
+    timeout: Duration,
+    stop: &Stopping,
 ) -> Result<RgbImage, RenderError> {
     let Some(pdf_text) = pdf.to_str() else {
         return Err(RenderError::Page);
@@ -68,21 +83,23 @@ pub fn render_page(
     let reader = thread::spawn(move || {
         let _ = tx.send(read_picture(stdout));
     });
-    let received = rx.recv_timeout(deadline.saturating_duration_since(Instant::now()));
-    let outcome = match received {
+    let outcome = match receive(&rx, deadline, stop) {
         Ok(Ok(img)) => match wait_until(&mut child, deadline) {
             Some(status) if status.success() => Ok(img),
             _ => Err(RenderError::Page),
         },
         Ok(Err(error)) => Err(error),
+        Err(GaveUp::Stopped) => Err(RenderError::Stopped),
         // Too slow, or the reader stopped without a picture.
-        Err(_) => Err(RenderError::Page),
+        Err(GaveUp::TooLate | GaveUp::Closed) => Err(RenderError::Page),
     };
     if outcome.is_err() {
         kill(&mut child);
     } else {
         let _ = child.wait();
     }
+    // Ends a reader that still has a picture to send.
+    drop(rx);
     // The pipe is closed once the child is gone, so the reader cannot be left waiting.
     let _ = reader.join();
     outcome

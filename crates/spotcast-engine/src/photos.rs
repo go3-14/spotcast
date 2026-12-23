@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 use spotcast_core::photos::{self, PhotoData};
+use spotcast_core::queue::Stopping;
 use spotcast_core::queue::{ClaimedJob, JobError, JobHandler, SaveFn};
 use spotcast_core::vectors::Quantized;
 use spotcast_core::{Database, JobKind};
@@ -127,9 +128,16 @@ pub struct PhotoHandler {
     source: Arc<dyn ImageModelSource>,
     unload_after: Duration,
     model: Mutex<Option<Box<dyn ImageModel>>>,
+    stop: Stopping,
 }
 
 impl PhotoHandler {
+    /// Makes the handler give up its slow work when `stop` is set.
+    pub fn with_stop(mut self, stop: Stopping) -> Self {
+        self.stop = stop;
+        self
+    }
+
     pub fn new(
         db: Arc<Database>,
         source: Arc<dyn ImageModelSource>,
@@ -140,6 +148,7 @@ impl PhotoHandler {
             source,
             unload_after,
             model: Mutex::new(None),
+            stop: Stopping::default(),
         }
     }
 
@@ -215,6 +224,12 @@ impl PhotoHandler {
             return fail_all(&inputs, temporary(LOAD_FAILED));
         };
         for group in inputs.chunks(preferred_batch_size(PHOTO_MODEL)) {
+            if self.stop.is_set() {
+                for (index, _) in group {
+                    out.insert(*index, Err(JobError::Stopped));
+                }
+                continue;
+            }
             let pictures: Vec<Vec<f32>> = group.iter().map(|(_, v)| v.clone()).collect();
             match model.embed(&pictures) {
                 Ok(vectors) if vectors.len() == group.len() => {

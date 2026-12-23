@@ -4,8 +4,11 @@
 use std::io::{self, BufRead, Write};
 use std::path::Path;
 use std::process::{Child as Process, Command, ExitStatus, Stdio};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
+
+use spotcast_core::queue::Stopping;
 
 /// Starts `exe` with `args`, writes `input` to its stdin and closes it. Its stdout is piped
 /// for the caller to read, and its stderr is discarded, so nothing from it reaches a log.
@@ -51,6 +54,36 @@ pub(super) fn read_line_capped(
         }
         line.extend_from_slice(available);
         reader.consume(n);
+    }
+}
+
+/// Why `receive` gave up.
+pub(super) enum GaveUp {
+    /// The engine is stopping.
+    Stopped,
+    /// The deadline passed.
+    TooLate,
+    /// The sender is gone.
+    Closed,
+}
+
+/// Waits for the next message until the deadline, and looks for a stop meanwhile.
+pub(super) fn receive<T>(
+    rx: &Receiver<T>,
+    deadline: Instant,
+    stop: &Stopping,
+) -> Result<T, GaveUp> {
+    loop {
+        if stop.is_set() {
+            return Err(GaveUp::Stopped);
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(remaining.min(Duration::from_millis(50))) {
+            Ok(message) => return Ok(message),
+            Err(RecvTimeoutError::Timeout) if Instant::now() < deadline => {}
+            Err(RecvTimeoutError::Timeout) => return Err(GaveUp::TooLate),
+            Err(RecvTimeoutError::Disconnected) => return Err(GaveUp::Closed),
+        }
     }
 }
 

@@ -52,7 +52,7 @@ Notes:
 
 Being killed loses nothing that was reported as done (rule 4, and WAL). This section covers what is left: jobs in work, a clean stop, and a database damaged by something else.
 
-**Stopping.** A clean stop (SIGTERM or SIGINT) lets the batch in work finish, so it uses up no attempt. `systemctl stop` and Ctrl-C also signal the PDF child programs; they catch the signal and go on. A batch that takes longer than the service manager's 20 seconds is killed, and counts like a crash.
+**Stopping.** A clean stop (SIGTERM or SIGINT) takes a few seconds at most and uses up no attempt. The PDF readers (text and page pictures) are killed by the engine, and their job is queued again with no wait and without counting the try. Embedding stops between slices and photos between groups, keeping what was saved. Other work, such as reading the text of one picture, is finished first. `systemctl stop` and Ctrl-C also signal the PDF child programs; they catch the signal and go on, so the signal alone never looks like a broken file. Work that takes longer than the service manager's 20 seconds is killed, and counts like a crash.
 
 **Kills and attempts.** A job in work during four kills is marked failed although its file may be fine. It takes four kills that each land in the same job, after waits of 10 seconds, 1 minute and 10 minutes, so the likely case is a long one: a large scanned PDF or a very long document, whose attempts are not reset between the pages or slices it saves. `spotcast retry` or a change to the file queues it again.
 
