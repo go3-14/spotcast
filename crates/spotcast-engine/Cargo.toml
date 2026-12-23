@@ -31,6 +31,8 @@ spotcast-proto = { path = "../spotcast-proto" }
 signal-hook.workspace = true
 
 [dev-dependencies]
+# Only to make compressed stream bombs for the PDF tests. Already in the lock file.
+flate2 = "1"
 tempfile.workspace = true
 
 [lints]
