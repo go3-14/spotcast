@@ -1,0 +1,89 @@
+{
+  "provisional": true,
+  "rows": {
+    "start_empty_s": {
+      "max": 0.08,
+      "basis": "value * 1.5, provisional, with a floor"
+    },
+    "idle_memory_empty_mb": {
+      "max": 300,
+      "target": "idle engine memory under 300 MB, excluding index data"
+    },
+    "names_per_s": {
+      "min": 32313.07,
+      "basis": "value / 1.5, provisional"
+    },
+    "text_per_s": {
+      "min": 446.73,
+      "basis": "value / 1.5, provisional"
+    },
+    "start_full_s": {
+      "max": 0.26,
+      "basis": "value * 1.5, provisional, with a floor"
+    },
+    "idle_memory_full_mb": {
+      "max": 152.4,
+      "basis": "value * 1.5, provisional, with a floor"
+    },
+    "first_search_cold_ms": {
+      "max": 2523.95,
+      "basis": "value * 1.5, provisional, with a floor"
+    },
+    "name_first_median_ms": {
+      "max": 8.14,
+      "basis": "value * 1.5, provisional, with a floor"
+    },
+    "name_first_p95_ms": {
+      "max": 50,
+      "target": "name and keyword results under 50 ms"
+    },
+    "name_first_worst_ms": {
+      "max": 9.72,
+      "basis": "value * 1.5, provisional, with a floor"
+    },
+    "keywords_first_median_ms": {
+      "max": 5.0,
+      "basis": "value * 1.5, provisional, with a floor"
+    },
+    "keywords_first_p95_ms": {
+      "max": 50,
+      "target": "name and keyword results under 50 ms"
+    },
+    "keywords_first_worst_ms": {
+      "max": 6.06,
+      "basis": "value * 1.5, provisional, with a floor"
+    },
+    "meaning_first_median_ms": {
+      "max": 5.43,
+      "basis": "value * 1.5, provisional, with a floor"
+    },
+    "meaning_first_p95_ms": {
+      "max": 200,
+      "target": "meaning and photo results under 200 ms"
+    },
+    "meaning_first_worst_ms": {
+      "max": 6.2,
+      "basis": "value * 1.5, provisional, with a floor"
+    },
+    "photos_first_median_ms": {
+      "max": 5.35,
+      "basis": "value * 1.5, provisional, with a floor"
+    },
+    "photos_first_p95_ms": {
+      "max": 200,
+      "target": "meaning and photo results under 200 ms"
+    },
+    "photos_first_worst_ms": {
+      "max": 6.21,
+      "basis": "value * 1.5, provisional, with a floor"
+    },
+    "memory_after_search_mb": {
+      "max": 872.7,
+      "basis": "value * 1.5, provisional, with a floor"
+    },
+    "idle_cpu_30s_s": {
+      "max": 0.5,
+      "basis": "value * 1.5, provisional, with a floor"
+    }
+  }
+}
