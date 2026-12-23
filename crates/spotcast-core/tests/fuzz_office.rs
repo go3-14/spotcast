@@ -169,10 +169,9 @@ fn hostile_xml(rng: &mut Rng) -> Vec<u8> {
         .into_bytes(),
         3 => format!("<w:t>{}</w:t>", "&amp;&lt;&#x41;".repeat(n)).into_bytes(),
         4 => b"<w:t>&#xFFFFFFFF;&undefined;</w:t>".to_vec(),
-        5 => format!(
-            "<!DOCTYPE w:document [<!ENTITY a \"aa\"><!ENTITY b \"&a;&a;&a;\">]><w:t>&b;</w:t>"
-        )
-        .into_bytes(),
+        5 => "<!DOCTYPE w:document [<!ENTITY a \"aa\"><!ENTITY b \"&a;&a;&a;\">]><w:t>&b;</w:t>"
+            .to_string()
+            .into_bytes(),
         6 => format!("<w:t><![CDATA[{}]]></w:t>", "cdata ".repeat(n)).into_bytes(),
         7 => format!("<w:p><w:r><w:t>{}", "truncated ".repeat(n)).into_bytes(),
         _ => format!("<w:t>{}</w:t>", words(rng).repeat(1 + rng.below(50))).into_bytes(),

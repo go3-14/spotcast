@@ -247,6 +247,36 @@ So with no keyword hits a mistyped name stays on top, and weak names never push 
 - At most 2,000 rows per kind. When a record makes more, the lowest current scores are dropped.
 - Usage is loaded at start and kept in memory, and each record is written to the database at once.
 
+## Broken and hostile files
+
+Every reader of a file has limits, and a file that breaks one is refused. For a document, its old text is removed and its job fails, as for a damaged file. No reader blocks, and no reader keeps more than the limits allow. The fuzz harnesses (`fuzz_office`, `fuzz_pictures`, `fuzz_pdfs`) and the hand-made files (`hostile_office`, `hostile_pictures`, `hostile_pdfs`, `hostile_folders`) check this, with seeds that repeat (`SPOTCAST_FUZZ_SEED`, `SPOTCAST_FUZZ_CASES`, `SPOTCAST_FUZZ_START`).
+
+| Reader | Limit | Value | When it is reached |
+|---|---|---|---|
+| Plain text | File size read | 2 MiB (`MAX_TEXT_BYTES`) | Not read; old text removed |
+| Plain text | Section | 32 KiB (`SECTION_BYTES`) | Cut at a line end or a space |
+| DOCX, PPTX | Zip entries | 20,000 | Refused as too large |
+| DOCX, PPTX | Decompressed bytes | 32 MiB a part, 128 MiB a document | Refused as too large |
+| DOCX, PPTX | Text read | 32 MiB | Refused as too large |
+| DOCX, PPTX | XML nesting | 256 | Refused as damaged |
+| Pictures and previews | File size read | 256 MiB (`MAX_FILE_BYTES`) | Refused as too large |
+| Pictures and previews | Decoded picture | 640 MiB (`MAX_ALLOC`), at most 30,000 px a side | Refused before it is allocated |
+| Pictures and previews | JPEG work | scans times pixels, at most 8 x 10^9 | Refused: too many scans |
+| Pictures and previews | Progressive JPEG | at most 100 megapixels | Refused: too large |
+| PDF child | Time for one file | 120 s | Child killed; file fails |
+| PDF child | Time for one page render | 30 s | Child killed; page has no text |
+| PDF child | Memory (address space) | 1 GiB, set by the child first thing (Linux) | Allocation fails; child dies, file fails |
+| PDF child | Output line | 8 MiB | Child killed |
+| PDF child | Text of one file | 32 MiB | Child killed |
+
+Named pipes, sockets and devices are never read. The files are opened without blocking (`spotcast-platform`, `regular::open_regular`), and the open file must be a regular file. This matters when a file is replaced after the scan.
+
+**Budget for one picture.** The file bytes and the decoded picture are held together: at most 256 MiB and 640 MiB, so about 0.9 GiB. Measured on the development laptop (release): a 200 megapixel baseline JPEG from a phone took 0.58 s with a peak of 0.64 GB; a 100 megapixel RGBA PNG took 0.30 s with a peak of 0.38 GB. A progressive JPEG keeps every coefficient, so a 200 megapixel one peaked at 1.2 GB; that is why progressive JPEGs over 100 megapixels are refused.
+
+**Fuzz results** (release, seed 0x5EED2026, one run): 100,000 cases each for plain text, DOCX and PPTX, and for pictures; 5,000 PDFs. The worst case took 42 ms for text, 32 ms for PPTX, 19 ms for DOCX and 8 ms for pictures. No case aborted, hung or was slower than 10 s. Of the first 3,000 picture cases, about 28% decoded. PDFs: 3,506 read, 1,494 refused, none crashed or hung; the worst child took 0.16 s.
+
+**Known gap.** A `.gitignore` that is a named pipe blocks the scan, because the ignore rules of the walker open it with a plain open. The test `a_gitignore_that_is_a_named_pipe_does_not_block_the_scan` in `hostile_folders` shows it (it is ignored until the walker is fixed). A `.gitignore` of any size is read whole by the same walker; 2 MB with 200,000 rules scanned in 0.6 s.
+
 ## Messages
 
 One JSON object per line over a local socket that only the current user can open.

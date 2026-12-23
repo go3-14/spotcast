@@ -244,9 +244,8 @@ fn a_header_that_claims_a_huge_size_does_not_stop_a_small_part() {
 #[test]
 fn a_shared_string_of_enormous_length_is_split_into_sections() {
     let text = "word ".repeat(5 << 20);
-    let mut slide = format!(
-        r#"<?xml version="1.0"?><p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>"#
-    )
+    let mut slide = r#"<?xml version="1.0"?><p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>"#
+    .to_string()
     .into_bytes();
     slide.extend_from_slice(text.as_bytes());
     slide.extend_from_slice(b"</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>");
