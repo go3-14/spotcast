@@ -50,6 +50,9 @@ jobs:
       - name: Cache Rust build
         uses: Swatinem/rust-cache@v2
 
+      - name: Test the AppImage wrapper
+        run: packaging/appimage/test_apprun.sh
+
       - name: Build the AppImage
         run: packaging/appimage/build.sh
 
@@ -164,9 +167,19 @@ jobs:
 
       - name: Check the package with namcap
         run: |
-          namcap aur/PKGBUILD || true
-          namcap aur/spotcast-0.1.0-*.pkg.tar.zst | tee aur/namcap-package.txt || true
-          echo "Contents:"
+          # namcap prints one line per warning or error. Its exit status is not used: its
+          # output is printed here, and the job goes on.
+          namcap aur/PKGBUILD > aur/namcap-pkgbuild.txt 2>&1 || true
+          namcap aur/spotcast-0.1.0-*.pkg.tar.zst > aur/namcap-package.txt 2>&1 || true
+          for report in aur/namcap-pkgbuild.txt aur/namcap-package.txt; do
+            if [ -s "$report" ]; then
+              echo "namcap has warnings for $report:"
+              cat "$report"
+            else
+              echo "namcap has no warnings for $report."
+            fi
+          done
+          echo "Contents of the package:"
           pacman -Qlp aur/spotcast-0.1.0-*.pkg.tar.zst
 
       - name: Install the package as root
@@ -181,13 +194,19 @@ jobs:
             SMOKE_WORK=/tmp/smoke-work/run \
             bash /tmp/smoke-run/smoke.sh spotcast spotcastd "/usr/bin/spotcastd\""
 
-      - name: Remove the package and list what is left
+      - name: Remove the package and check that nothing is left
         run: |
           pacman -R --noconfirm spotcast
-          echo "Left after removal (should be empty):"
-          pacman -Qs spotcast || true
-          ls -la /usr/bin | grep -i spotcast || true
-          ls -d /usr/share/spotcast /usr/share/doc/spotcast /usr/share/licenses/spotcast 2>/dev/null || true
+          left=$(ls -d /usr/bin/spotcast* /usr/share/spotcast /usr/share/doc/spotcast \
+            /usr/share/licenses/spotcast /usr/share/applications/spotcast.desktop \
+            /usr/share/icons/hicolor/*/apps/spotcast.png 2>/dev/null || true)
+          if pacman -Qq spotcast >/dev/null 2>&1 || [ -n "$left" ]; then
+            echo "Spotcast is left after removal:" >&2
+            pacman -Qq spotcast 2>/dev/null || true
+            echo "$left" >&2
+            exit 1
+          fi
+          echo "Nothing of Spotcast is left."
 
   draft:
     name: Draft the release
@@ -202,6 +221,23 @@ jobs:
       - name: Check out
         uses: actions/checkout@v7
 
+      - name: Check the tag and the release notes
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "The tag must be v$version, the version in Cargo.toml, not $GITHUB_REF_NAME." >&2
+            exit 1
+          fi
+          notes="docs/releases/$GITHUB_REF_NAME.md"
+          if [ ! -f "$notes" ]; then
+            echo "The release notes $notes are missing." >&2
+            exit 1
+          fi
+          if grep -q "TO BE FILLED\|REPLACE-WITH" "$notes"; then
+            echo "$notes still has a placeholder (TO BE FILLED or REPLACE-WITH). Fill it in first." >&2
+            exit 1
+          fi
+
       - name: Download the AppImage
         uses: actions/download-artifact@v8
         with:
@@ -212,7 +248,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # Only the AppImage and its checksums. The smoke script stays in the CI artifact.
           gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
             --title "Spotcast ${GITHUB_REF_NAME#v}" \
             --notes-file "docs/releases/$GITHUB_REF_NAME.md" \
-            dist/Spotcast-*-x86_64.AppImage dist/SHA256SUMS dist/smoke.sh
+            dist/Spotcast-*-x86_64.AppImage dist/SHA256SUMS
