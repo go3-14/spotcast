@@ -1,0 +1,25 @@
+pkgbase = spotcast
+	pkgdesc = Find files, folders and photos on this computer, with a launcher window and a search engine
+	pkgver = 0.1.0
+	pkgrel = 1
+	url = https://github.com/go3-14/spotcast
+	arch = x86_64
+	license = MIT
+	makedepends = cargo
+	makedepends = npm
+	makedepends = nodejs
+	depends = cairo
+	depends = dbus
+	depends = gcc-libs
+	depends = gdk-pixbuf2
+	depends = glib2
+	depends = glibc
+	depends = gtk3
+	depends = libsoup3
+	depends = webkit2gtk-4.1
+	options = !lto
+	options = !debug
+	source = spotcast-0.1.0.tar.gz::https://github.com/go3-14/spotcast/archive/refs/tags/v0.1.0.tar.gz
+	sha256sums = REPLACE-WITH-THE-SHA256-OF-THE-V0.1.0-ARCHIVE-AT-RELEASE
+
+pkgname = spotcast
