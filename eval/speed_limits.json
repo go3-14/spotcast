@@ -1,77 +1,85 @@
 {
-  "provisional": true,
+  "provisional": false,
   "rows": {
     "start_empty_s": {
       "max": 0.5,
-      "basis": "value * 1.5, provisional, with a floor"
+      "basis": "value * 1.5, with a floor"
     },
     "idle_memory_empty_mb": {
       "max": 300,
       "target": "idle engine memory under 300 MB with an empty index"
     },
     "names_per_s": {
-      "min": 28501.8,
-      "basis": "value / 1.5, provisional"
+      "min": 33634.8,
+      "basis": "value / 1.5"
     },
     "text_per_s": {
-      "min": 479.87,
-      "basis": "value / 1.5, provisional"
+      "min": 506.8,
+      "basis": "value / 1.5"
     },
     "meaning_per_s": {
-      "min": 6.97,
-      "basis": "value / 1.5, provisional"
+      "min": 9.27,
+      "basis": "value / 1.5"
+    },
+    "photos_per_s": {
+      "min": 5.89,
+      "basis": "value / 1.5"
     },
     "start_full_s": {
       "max": 0.5,
-      "basis": "value * 1.5, provisional, with a floor"
+      "basis": "value * 1.5, with a floor"
     },
     "idle_memory_full_mb": {
-      "max": 159.9,
-      "basis": "value * 1.5, provisional, with a floor"
+      "max": 149.7,
+      "basis": "value * 1.5, with a floor"
     },
     "cold_search_complete_ms": {
-      "max": 3392.62,
-      "basis": "value * 1.5, provisional, with a floor"
+      "max": 2561.43,
+      "basis": "value * 1.5, with a floor"
     },
     "name_first_median_ms": {
       "max": 10.0,
-      "basis": "value * 1.5, provisional, with a floor"
+      "basis": "value * 1.5, with a floor"
     },
     "name_first_p95_ms": {
       "max": 50,
       "target": "name matches under 50 ms (first reply, 95th percentile)"
     },
     "keywords_contents_median_ms": {
-      "max": 13.12,
-      "basis": "value * 1.5, provisional, with a floor"
+      "max": 12.09,
+      "basis": "value * 1.5, with a floor"
     },
     "keywords_contents_p95_ms": {
       "max": 50,
       "target": "names and keywords under 50 ms (the reply that first has matches inside files, 95th percentile)"
     },
     "meaning_complete_median_ms": {
-      "max": 49.02,
-      "basis": "value * 1.5, provisional, with a floor"
+      "max": 42.44,
+      "basis": "value * 1.5, with a floor"
     },
     "meaning_complete_p95_ms": {
       "max": 200,
       "target": "meaning under 200 ms (complete reply, 95th percentile)"
     },
     "photos_complete_median_ms": {
-      "max": 52.41,
-      "basis": "value * 1.5, provisional, with a floor"
+      "max": 40.48,
+      "basis": "value * 1.5, with a floor"
     },
     "photos_complete_p95_ms": {
       "max": 200,
       "target": "photos under 200 ms (complete reply, 95th percentile)"
     },
     "memory_after_search_mb": {
-      "max": 881.4,
-      "basis": "value * 1.5, provisional, with a floor"
+      "max": 870.9,
+      "basis": "value * 1.5, with a floor"
     },
     "idle_cpu_30s_s": {
       "max": 0.5,
-      "basis": "value * 1.5, provisional, with a floor"
+      "basis": "value * 1.5, with a floor"
+    },
+    "memory_after_unload_mb": {
+      "max": 93.3,
+      "basis": "value * 1.5, with a floor"
     },
     "hotkey_to_visible_ms": {
       "max": 100,

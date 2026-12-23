@@ -58,7 +58,7 @@ Being killed loses nothing that was reported as done (rule 4, and WAL). This sec
 
 **Running marker.** `engine.running` is made in the data folder after the lock is taken and removed at the end of a clean stop. Finding it at start means the last run did not end cleanly.
 
-**Check.** Only after an unclean end: `PRAGMA quick_check`, `PRAGMA foreign_key_check`, and FTS5's integrity check with the comparison against the stored text. If only the keyword index is wrong it is built again (`'rebuild'`) and everything is checked again. These checks cannot see bytes changed inside a stored vector or thumbnail: there are no checksums. On a database of 1 GB (80,000 files) they took 6.5 s in a release build, and the engine does not answer during them (measured while other builds ran, so provisional). A start after a clean stop does none of this.
+**Check.** Only after an unclean end: `PRAGMA quick_check`, `PRAGMA foreign_key_check`, and FTS5's integrity check with the comparison against the stored text. If only the keyword index is wrong it is built again (`'rebuild'`) and everything is checked again. These checks cannot see bytes changed inside a stored vector or thumbnail: there are no checksums. On a database of 1 GB (80,000 files) they took 6.0 s in a release build, and the engine does not answer during them. A start after a clean stop does none of this.
 
 **Clients during the check.** The engine listens before it opens the index, so `spotcast search`, `status` and the other commands wait for the check to end and then answer. A second `spotcastd` says that Spotcast is already running. The launcher gives a `hello` 2 seconds, so it then says that the engine is starting, tries again, and connects by itself when the check ends.
 
