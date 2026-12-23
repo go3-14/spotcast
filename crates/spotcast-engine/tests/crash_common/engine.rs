@@ -22,7 +22,7 @@ use spotcast_models::ModelStore;
 use spotcast_models::image::RgbImage;
 use spotcast_proto::Body;
 
-use crate::common::{Client, wait_until};
+use crate::common::Client;
 
 const DATA_VAR: &str = "SPOTCAST_CRASH_HELPER_DATA";
 /// Milliseconds each fake model call takes, so that kills land in the middle of work.
@@ -366,8 +366,9 @@ pub fn index_all(data: &Data, client: &mut Client, docs: &Path) {
     });
     let db = rusqlite::Connection::open(data.db()).unwrap();
     db.busy_timeout(Duration::from_secs(5)).unwrap();
+    let start = Instant::now();
     let mut quiet_since = None;
-    wait_until("every job to be done", WAIT, || {
+    loop {
         let busy: i64 = db
             .query_row(
                 "SELECT count(*) FROM jobs WHERE state <> 'failed'",
@@ -377,8 +378,32 @@ pub fn index_all(data: &Data, client: &mut Client, docs: &Path) {
             .unwrap();
         if busy > 0 || client.status().scanning {
             quiet_since = None;
-            return false;
+        } else if quiet_since.get_or_insert_with(Instant::now).elapsed()
+            > Duration::from_millis(400)
+        {
+            return;
         }
-        quiet_since.get_or_insert_with(Instant::now).elapsed() > Duration::from_millis(400)
-    });
+        assert!(
+            start.elapsed() < WAIT,
+            "jobs are still not done: {:?}, scanning {}",
+            waiting_jobs(&db),
+            client.status().scanning
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+/// What a run that does not finish is stuck on. No file names.
+fn waiting_jobs(db: &rusqlite::Connection) -> Vec<String> {
+    let mut stmt = db
+        .prepare(
+            "SELECT kind || ' ' || state || ' attempts ' || attempts || ' due in ' || \
+             (not_before - unixepoch()) || ' ' || coalesce(last_error, '-') \
+             FROM jobs WHERE state <> 'failed' LIMIT 8",
+        )
+        .unwrap();
+    stmt.query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
 }

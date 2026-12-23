@@ -125,7 +125,9 @@ impl Tree {
             Make::Docx => "docx",
             Make::Pptx => "pptx",
             Make::Picture | Make::Icon => *rng.pick(&["png", "jpg"]),
-            Make::Broken => *rng.pick(&["docx", "pptx", "png", "pdf"]),
+            // Without the library a PDF waits for ever, broken or not.
+            Make::Broken if self.pdfs => *rng.pick(&["docx", "pptx", "png", "pdf"]),
+            Make::Broken => *rng.pick(&["docx", "pptx", "png"]),
             Make::Pdf => "pdf",
         };
         let path = dir.join(format!("file{}.{extension}", self.next));

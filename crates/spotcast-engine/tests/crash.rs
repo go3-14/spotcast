@@ -264,6 +264,8 @@ fn searches(client: &mut common::Client) -> Vec<Vec<String>> {
         "compass type:pdf",
     ]
     .iter()
+    // Without the library the tree has no PDF.
+    .filter(|query| pdf_library().is_some() || !query.ends_with("type:pdf"))
     .map(|query| {
         let mut names: Vec<String> = client
             .search_limited(query, 200)
