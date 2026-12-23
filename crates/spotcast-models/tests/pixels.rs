@@ -43,19 +43,19 @@ fn preprocessed_pixels_match_the_reference() {
             let name = name.as_str().unwrap();
             let expected = &section["images"][name];
             let sample = floats(&expected["sample"]);
-            let img = decode_photo(&fixture(name)).unwrap();
+            let decoded = decode_photo(&fixture(name)).unwrap();
             assert_eq!(
-                img.dimensions().0 as u64,
+                decoded.width as u64,
                 expected["size"][0].as_u64().unwrap(),
                 "{name}: decoded width differs from the reference (orientation?)"
             );
             assert_eq!(
-                img.dimensions().1 as u64,
+                decoded.height as u64,
                 expected["size"][1].as_u64().unwrap(),
                 "{name}"
             );
 
-            let pixels = preprocess_image(model, &img).unwrap();
+            let pixels = preprocess_image(model, &decoded.image).unwrap();
             let side = INPUT_SIZE as usize;
             assert_eq!(pixels.len(), 3 * side * side);
 
