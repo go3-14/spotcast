@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Spotcast
+GenericName=File and photo search
+Comment=Find files, folders and photos on this computer
+Exec=spotcast-launcher
+Icon=spotcast
+Terminal=false
+Categories=Utility;FileTools;
+Keywords=search;files;photos;find;
+StartupNotify=false
