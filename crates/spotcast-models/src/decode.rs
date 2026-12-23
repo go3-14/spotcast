@@ -49,7 +49,16 @@ pub fn read_photo(path: &Path) -> Result<Vec<u8>> {
         source,
     };
     // A named pipe or a device under a picture's name must not block or fill memory.
-    let file = open_regular(path).map_err(io)?;
+    let file = open_regular(path).map_err(|source| {
+        if source.kind() == std::io::ErrorKind::InvalidInput {
+            Error::Image {
+                path: path.to_path_buf(),
+                message: "not a regular file".to_string(),
+            }
+        } else {
+            io(source)
+        }
+    })?;
     let mut bytes = Vec::new();
     // `take` stops a huge file from being read into memory in full.
     file.take(MAX_FILE_BYTES + 1)

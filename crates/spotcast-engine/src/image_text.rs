@@ -311,7 +311,8 @@ fn read_failure(id: i64, e: &ModelError) -> Result<SaveFn, JobError> {
             }
             kind => Err(temporary(&format!("the file could not be read ({kind:?})"))),
         },
-        ModelError::ImageTooLarge { .. } => Ok(clear_text(id)),
+        // Too large, or no longer a picture: the old text does not belong to the file.
+        ModelError::ImageTooLarge { .. } | ModelError::Image { .. } => Ok(clear_text(id)),
         _ => Err(permanent("the file cannot be read")),
     }
 }

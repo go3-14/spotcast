@@ -309,6 +309,11 @@ fn read_one(db: &Database, conn: &rusqlite::Connection, job: &ClaimedJob) -> Out
     let path = Path::new(&job.file.path);
     let bytes = match read_photo(path) {
         Ok(bytes) => bytes,
+        // A file that is no longer a picture, or is too large, loses its old data.
+        Err(ModelError::Image { .. } | ModelError::ImageTooLarge { .. }) => {
+            let _ = db.write(|tx| photos::clear(tx, id));
+            return Outcome::Failed(permanent("the file cannot be read"));
+        }
         Err(e) => return read_failure(&e),
     };
     let hash = Sha256::digest(&bytes).to_vec();
@@ -631,6 +636,72 @@ mod tests {
         assert_eq!(h.count("SELECT count(*) FROM images"), 1);
         assert_eq!(h.count("SELECT count(*) FROM image_vectors"), 0);
         assert_eq!(h.count("SELECT count(*) FROM thumbnails"), 0);
+    }
+
+    /// A picture is replaced by a named pipe after it was indexed, before its job runs. The
+    /// job must end without waiting for a writer, its old data must go, and the next picture
+    /// must still be read.
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_that_replaced_a_picture_ends_its_job_and_the_next_is_read() {
+        let mut h = Harness::new();
+        let fake = Fake::new();
+        let photo = handler(&h.db, &fake, UNLOAD_AFTER);
+        let queue = h.queue(photo);
+        let old = h.picture(200, 150);
+        assert_eq!(h.ran(&queue), 1);
+        assert_eq!(h.count("SELECT count(*) FROM image_vectors"), 1);
+        let path = h.dir.path().join("p1.png");
+        std::fs::remove_file(&path).unwrap();
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        h.db.write(|tx| jobs::enqueue(tx, old, JobKind::Image, photos::JOB_PRIORITY))
+            .unwrap();
+        let next = h.picture(200, 150);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let db = h.db.clone();
+        std::thread::spawn(move || {
+            let queue = Queue::new(
+                db.clone(),
+                vec![handler(&db, &fake, UNLOAD_AFTER) as Arc<dyn JobHandler>],
+                Arc::new(NoBattery),
+                Arc::new(SystemClock),
+            )
+            .unwrap();
+            while let Ok(Step::Ran { .. }) = queue.run_once() {}
+            let _ = tx.send(());
+        });
+        rx.recv_timeout(Duration::from_secs(20))
+            .expect("the job waited for the pipe");
+        assert_eq!(
+            h.count(&format!(
+                "SELECT count(*) FROM image_vectors WHERE file_id = {old}"
+            )),
+            0
+        );
+        assert_eq!(
+            h.count(&format!(
+                "SELECT count(*) FROM image_vectors WHERE file_id = {next}"
+            )),
+            1
+        );
+        // The old picture's job failed for good (its file is no longer a picture), and the
+        // next picture's job is done.
+        assert_eq!(
+            h.count(&format!(
+                "SELECT count(*) FROM jobs WHERE file_id = {old} AND state = 'failed'"
+            )),
+            1
+        );
+        assert_eq!(
+            h.count(&format!("SELECT count(*) FROM jobs WHERE file_id = {next}")),
+            0
+        );
     }
 
     #[test]
