@@ -50,12 +50,15 @@ pub fn result_lines(item: &ResultItem, home: Option<&Path>, bold: bool) -> Vec<S
         parts_text(&item.name_parts, bold),
         format!("  {}", escape_control(&shorten_home(&folder, home))),
     ];
+    if let Some(words) = picture_labels(item) {
+        lines.push(format!("  {words}"));
+    }
     if !item.snippet_parts.is_empty() {
         let mut place = match item.line {
             Some(line) => format!("{line}: "),
             None => place_label(item),
         };
-        if item.reason == Reason::Meaning {
+        if item.reason == Reason::Meaning && picture_labels(item).is_none() {
             // Nothing is highlighted, so the row says why it is here.
             place = format!("Similar meaning · {place}");
         }
@@ -65,6 +68,45 @@ pub fn result_lines(item: &ResultItem, home: Option<&Path>, bold: bool) -> Vec<S
         ));
     }
     lines
+}
+
+/// The words for a picture: its usual label first (contents is "Text in picture" for a
+/// picture), then "looks like it" when it also looks like the query. "Looks like it" has a
+/// capital when it stands alone. None when there is nothing to say: a plain name match, or a
+/// photo that is only a look. The same rules as the launcher.
+pub fn picture_labels(item: &ResultItem) -> Option<String> {
+    if item.kind != "image" {
+        return None;
+    }
+    let usual = |way: Reason| match way {
+        Reason::Contents => Some("Text in picture"),
+        Reason::Meaning => Some("Similar meaning"),
+        Reason::SimilarName => Some("Similar name"),
+        Reason::Spelling => Some("Spelling"),
+        Reason::Path => Some("Path"),
+        _ => None,
+    };
+    // Found by its text: "Similar meaning" is left out, to keep the label short. `also` keeps every reason.
+    let by_text = std::iter::once(item.reason)
+        .chain(item.also.iter().copied())
+        .any(|way| way == Reason::Contents);
+    let mut words: Vec<&str> = Vec::new();
+    for way in std::iter::once(item.reason).chain(item.also.iter().copied()) {
+        if way == Reason::LooksLike || (by_text && way == Reason::Meaning) {
+            continue;
+        }
+        if let Some(word) = usual(way).filter(|w| !words.contains(w)) {
+            words.push(word);
+        }
+    }
+    if item.also.contains(&Reason::LooksLike) {
+        words.push(if words.is_empty() {
+            "Looks like it"
+        } else {
+            "looks like it"
+        });
+    }
+    (!words.is_empty()).then(|| words.join(", "))
 }
 
 /// Where a hit is in a document, as "slide 3 · Results", "page 2", or the heading alone,
@@ -415,6 +457,7 @@ mod tests {
             heading: None,
             reason: Reason::Contents,
             score: None,
+            also: Vec::new(),
         }
     }
 
@@ -432,7 +475,62 @@ mod tests {
             heading: None,
             reason: Reason::LooksLike,
             score: Some(0.2),
+            also: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_picture_says_how_it_was_found_once() {
+        let mut picture = photo("trip.jpg");
+        picture.reason = Reason::Contents;
+        picture.snippet_parts = vec![Part::hit("gate")];
+        picture.also = vec![Reason::LooksLike];
+        let lines = result_lines(&picture, None, false);
+        assert_eq!(lines[2], "  Text in picture, looks like it");
+        assert_eq!(lines[3], "  gate");
+        picture.also.clear();
+        assert_eq!(picture_labels(&picture).as_deref(), Some("Text in picture"));
+        let mut by_meaning = photo("trip.jpg");
+        by_meaning.reason = Reason::Meaning;
+        by_meaning.also = vec![Reason::LooksLike];
+        assert_eq!(
+            picture_labels(&by_meaning).as_deref(),
+            Some("Similar meaning, looks like it")
+        );
+        // Found by its text too: "Similar meaning" is left out, `also` keeps it.
+        let mut text_and_meaning = photo("trip.jpg");
+        text_and_meaning.reason = Reason::Meaning;
+        text_and_meaning.also = vec![Reason::Contents, Reason::LooksLike];
+        assert_eq!(
+            picture_labels(&text_and_meaning).as_deref(),
+            Some("Text in picture, looks like it")
+        );
+        assert_eq!(
+            text_and_meaning.also,
+            vec![Reason::Contents, Reason::LooksLike]
+        );
+        text_and_meaning.also = vec![Reason::Contents];
+        assert_eq!(
+            picture_labels(&text_and_meaning).as_deref(),
+            Some("Text in picture")
+        );
+        let mut by_name = photo("trip.jpg");
+        by_name.reason = Reason::Name;
+        by_name.also = vec![Reason::LooksLike];
+        assert_eq!(picture_labels(&by_name).as_deref(), Some("Looks like it"));
+        by_name.reason = Reason::Path;
+        by_name.also = Vec::new();
+        assert_eq!(picture_labels(&by_name).as_deref(), Some("Path"));
+        by_name.reason = Reason::SimilarName;
+        by_name.also = vec![Reason::LooksLike];
+        assert_eq!(
+            picture_labels(&by_name).as_deref(),
+            Some("Similar name, looks like it")
+        );
+        // A photo that is only a look, and a text file, keep their lines.
+        let only_look = photo("trip.jpg");
+        assert_eq!(result_lines(&only_look, None, false).len(), 2);
+        assert_eq!(picture_labels(&item()), None);
     }
 
     #[test]

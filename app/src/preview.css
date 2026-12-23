@@ -188,3 +188,8 @@
   font-size: 12px;
   color: var(--muted);
 }
+
+.preview-found,
+.preview-snippet {
+  margin: 4px 0;
+}

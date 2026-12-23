@@ -151,9 +151,14 @@ pub struct ResultItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heading: Option<String>,
     pub reason: Reason,
-    /// How well a photo matches, from 0 to 1. Only for `looks_like`.
+    /// How well a photo matches, from 0 to 1. For `looks_like`, and for a picture found by
+    /// its text that also looks like the query.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub score: Option<f32>,
+    /// The other ways a picture was found, when it also looks like the query: `looks_like`
+    /// last. Left out when there are none, so older clients and engines still parse it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also: Vec<Reason>,
 }
 
 /// An application that starts with the user's search.
@@ -362,6 +367,7 @@ mod tests {
                     heading: None,
                     reason: Reason::Filter,
                     score: None,
+                    also: Vec::new(),
                 }],
                 photos: vec![],
                 apps: vec![],
@@ -401,6 +407,7 @@ mod tests {
                     heading: None,
                     reason: Reason::Contents,
                     score: None,
+                    also: Vec::new(),
                 }],
                 photos: vec![],
                 apps: vec![],
@@ -425,6 +432,7 @@ mod tests {
                     heading: None,
                     reason: Reason::LooksLike,
                     score: Some(0.125),
+                    also: Vec::new(),
                 }],
                 apps: vec![],
             },
@@ -582,5 +590,36 @@ mod tests {
             ReplyBody::Done { count: None },
             r#"{"id":6,"type":"done"}"#,
         );
+    }
+
+    #[test]
+    fn also_is_left_out_when_empty_and_read_when_old_or_unknown() {
+        let mut item = ResultItem {
+            id: 7,
+            path: "/d/a.png".into(),
+            name: "a.png".into(),
+            kind: "image".into(),
+            modified: 0,
+            name_parts: vec![Part::plain("a.png")],
+            snippet_parts: Vec::new(),
+            line: None,
+            page: None,
+            heading: None,
+            reason: Reason::Contents,
+            score: None,
+            also: Vec::new(),
+        };
+        let line = serde_json::to_string(&item).unwrap();
+        assert!(!line.contains("also"), "{line}");
+        // An older engine sends no `also`: it reads as empty.
+        let old: ResultItem = serde_json::from_str(&line).unwrap();
+        assert!(old.also.is_empty());
+        // A newer engine may send a reason this client does not know: it reads as unknown.
+        item.also = vec![Reason::LooksLike];
+        let text = serde_json::to_string(&item).unwrap();
+        assert!(text.contains(r#""also":["looks_like"]"#), "{text}");
+        let future = text.replace(r#""looks_like""#, r#""sound_like""#);
+        let parsed: ResultItem = serde_json::from_str(&future).unwrap();
+        assert_eq!(parsed.also, [Reason::Unknown]);
     }
 }

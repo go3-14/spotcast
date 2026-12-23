@@ -1,6 +1,14 @@
 import { memo, useState } from "react";
 import { appIconUrl } from "../actions";
-import { extensionMark, folderLabel, plainText, reasonLabel, shortenMiddle, type Part } from "../format";
+import {
+  extensionMark,
+  folderLabel,
+  pictureLabel,
+  plainText,
+  reasonLabel,
+  shortenMiddle,
+  type Part,
+} from "../format";
 import { type AppItem, type Item, placeLabel } from "../results";
 
 interface Props {
@@ -71,7 +79,7 @@ export const Row = memo(function Row({ item, id, selected, home, onSelect, onAct
     secondText = item.comment;
     second = item.comment;
   } else {
-    reason = reasonLabel(item.reason);
+    reason = pictureLabel(item.reason, item.also, item.fileKind === "image") ?? reasonLabel(item.reason);
     if ((item.reason === "contents" || item.reason === "meaning") && item.snippetParts.length > 0) {
       second = <Marked parts={item.snippetParts} />;
       secondText = plainText(item.snippetParts);
@@ -87,7 +95,7 @@ export const Row = memo(function Row({ item, id, selected, home, onSelect, onAct
       id={id}
       role="option"
       aria-selected={selected}
-      aria-label={[item.name, secondText, where].filter(Boolean).join(", ")}
+      aria-label={[item.name, secondText, where, reason].filter(Boolean).join(", ")}
       className="row"
       data-selected={selected || undefined}
       onMouseDown={(e) => e.preventDefault()}

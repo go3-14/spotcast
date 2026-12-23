@@ -19,12 +19,35 @@ use crate::vectors::Quantized;
 /// Priority of embed jobs: below text (0) and photos (-1), so meaning search comes last.
 pub const JOB_PRIORITY: i64 = -2;
 
-/// One section of a file, as the embed job reads it.
+/// Words of at least this many letters that a section read by OCR needs before it gets
+/// passages for meaning search. Text read from a picture (or a scanned page) is often a few
+/// stray labels such as "A" or "8037 8037", which a text model matches to any query. Over
+/// 943 short queries on 1,000 COCO pictures, a picture with 0 to 1 such words was right
+/// 2% of the time (chance is 1.4%), 2 words 4%, 3 words 6%, 4 words 13%. Keyword search is
+/// not affected: it reads the section text itself.
+pub const OCR_MIN_WORDS: usize = 3;
+
+/// Letters a word needs to count toward `OCR_MIN_WORDS`.
+pub const OCR_MIN_LETTERS: usize = 3;
+
+/// Whether OCR text has enough words to be embedded for meaning search. Words are runs of
+/// Unicode letters; a run counts when it has at least `OCR_MIN_LETTERS` letters.
+pub fn enough_ocr_words(text: &str) -> bool {
+    text.split(|c: char| !c.is_alphabetic())
+        .filter(|word| word.chars().count() >= OCR_MIN_LETTERS)
+        .take(OCR_MIN_WORDS)
+        .count()
+        == OCR_MIN_WORDS
+}
+
+/// One section of a file, as the embed job reads it. `read_by_ocr` is true for text read
+/// from a picture or a scanned page.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SectionText {
     pub id: i64,
     pub heading: Option<String>,
     pub text: String,
+    pub read_by_ocr: bool,
 }
 
 /// A stored vector of a passage, as read from the database.
@@ -84,13 +107,17 @@ pub fn cut_state(conn: &Connection, file_id: i64) -> Result<Option<(String, bool
 
 /// The sections of a file, in order.
 pub fn sections_of(conn: &Connection, file_id: i64) -> Result<Vec<SectionText>> {
-    let mut stmt = conn
-        .prepare_cached("SELECT id, heading, text FROM sections WHERE file_id = ?1 ORDER BY ord")?;
+    let mut stmt = conn.prepare_cached(
+        "SELECT s.id, s.heading, s.text, s.ocr OR f.kind = 'image' \
+         FROM sections s JOIN files f ON f.id = s.file_id \
+         WHERE s.file_id = ?1 ORDER BY s.ord",
+    )?;
     let rows = stmt.query_map([file_id], |row| {
         Ok(SectionText {
             id: row.get(0)?,
             heading: row.get(1)?,
             text: row.get(2)?,
+            read_by_ocr: row.get(3)?,
         })
     })?;
     Ok(rows.collect::<std::result::Result<_, _>>()?)

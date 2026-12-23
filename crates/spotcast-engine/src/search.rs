@@ -16,7 +16,7 @@ use spotcast_core::usage::Usage;
 use spotcast_core::{Error, Result};
 use spotcast_proto::{AppItem, Part, Reason, ResultItem};
 
-use crate::merge::{MeaningHit, Merged, merge, parts, to_item};
+use crate::merge::{MeaningHit, Merged, Visual, merge, merge_with_visual, parts, to_item};
 use crate::passage_index::{PassageHit, PassageIndex};
 use crate::photo_index::{PhotoHit, PhotoIndex};
 use crate::photo_query::is_description;
@@ -189,6 +189,8 @@ fn filter_only(
                 keyword: None,
                 meaning: None,
                 reason: Reason::Filter,
+                visual: None,
+                also: Vec::new(),
             })
         })
         .collect();
@@ -283,20 +285,52 @@ fn run_with(
             None => return Ok(Outcome::Cancelled),
         }
     }
-    let items = items(merge(name_hits, keyword_hits, meaning_hits, limit));
     let Some(photos) = photos else {
+        let items = items(merge(name_hits, keyword_hits, meaning_hits, limit));
         return Ok(Outcome::Done(Found {
             items,
             photos: Vec::new(),
             apps,
         }));
     };
-    // Names and contents are shown now. Photos come when the model has answered.
-    partial(items.clone(), apps.clone());
-    let Some(photos) = search_photos(photos, conn, query, limit, only.as_ref(), filter, cancelled)
+    // Names and contents are shown now, as they were before pictures were looked at. Photos
+    // come when the model has answered.
+    partial(
+        items(merge(
+            name_hits.clone(),
+            keyword_hits.clone(),
+            meaning_hits.clone(),
+            limit,
+        )),
+        apps.clone(),
+    );
+    let Some(hits) = search_photos(photos, conn, query, limit, only.as_ref(), filter, cancelled)
     else {
         return Ok(Outcome::Cancelled);
     };
+    // The visual list is taken as it is here, before anything is removed from it.
+    let visual: Vec<Visual> = hits
+        .iter()
+        .map(|hit| Visual {
+            id: hit.file.id,
+            score: hit.score,
+        })
+        .collect();
+    let items = items(merge_with_visual(
+        name_hits,
+        keyword_hits,
+        meaning_hits,
+        &visual,
+        limit,
+    ));
+    // A picture in the results is not shown again as a photo. One cut from the results by
+    // `limit` is still a photo.
+    let shown: HashSet<i64> = items.iter().map(|item| item.id).collect();
+    let photos = hits
+        .iter()
+        .filter(|hit| !shown.contains(&hit.file.id))
+        .map(photo_item)
+        .collect();
     Ok(Outcome::Done(Found {
         items,
         photos,
@@ -454,7 +488,7 @@ fn search_photos(
     only: Option<&HashSet<i64>>,
     filter: Option<&Prepared>,
     cancelled: &(dyn Fn() -> bool + Sync),
-) -> Option<Vec<ResultItem>> {
+) -> Option<Vec<PhotoHit>> {
     let vector = match photos.model.embed(&photo_text(query), cancelled) {
         Ok(Some(vector)) => {
             photos.failed.store(false, Ordering::Relaxed);
@@ -478,11 +512,7 @@ fn search_photos(
                     // The file may have moved since the names were read.
                     hits.retain(|h| filter.matches(&h.file.path, h.file.kind, h.file.mtime_ns));
                 }
-                return if cancelled() {
-                    None
-                } else {
-                    Some(hits.iter().map(photo_item).collect())
-                };
+                return if cancelled() { None } else { Some(hits) };
             }
             // An interrupt meant for an older search can land here. If this search is
             // still the newest, it is tried again.
@@ -507,6 +537,7 @@ pub(crate) fn photo_item(hit: &PhotoHit) -> ResultItem {
         heading: None,
         reason: Reason::LooksLike,
         score: Some(hit.score),
+        also: Vec::new(),
     }
 }
 
@@ -519,6 +550,7 @@ mod eval;
 
 #[cfg(test)]
 pub(crate) mod tests {
+    mod blend;
     mod meaning;
 
     use super::*;

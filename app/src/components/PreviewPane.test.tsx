@@ -272,3 +272,44 @@ describe("PreviewPane", () => {
     expect(ask).not.toHaveBeenCalled();
   });
 });
+
+describe("how a picture was found, in the preview", () => {
+  const picture = (id: number, extra: Partial<WireFile>) =>
+    fileItem({ id, path: `/home/u/pics/p${id}.png`, name: `p${id}.png`, kind: "image", reason: "name", ...extra }, "file");
+
+  it("says nothing new for a text file", () => {
+    const { backend } = fakeBackend();
+    const { container } = render(
+      <PreviewPane backend={backend} item={item(1, "n1.md", { reason: "contents", snippet_parts: [{ text: "hello" }] })} home="/home/u" />,
+    );
+    expect(container.querySelector(".preview-found")).toBeNull();
+    expect(container.querySelector(".preview-snippet")).toBeNull();
+    expect(screen.queryByText("Text in picture")).toBeNull();
+  });
+
+  it("gives a picture found by its text both reasons and the snippet with its marked words", () => {
+    const { backend } = fakeBackend();
+    const { container } = render(
+      <PreviewPane
+        backend={backend}
+        item={picture(2, { reason: "contents", also: ["looks_like"], snippet_parts: [{ text: "the " }, { text: "gate", hit: true }] })}
+        home="/home/u"
+      />,
+    );
+    expect(screen.getByText("Text in picture, looks like it")).toBeTruthy();
+    expect(container.querySelector(".preview-snippet")?.textContent).toContain("gate");
+  });
+
+  it("gives a picture that only looks like the query no words, as its row", () => {
+    const { backend } = fakeBackend();
+    const { container } = render(<PreviewPane backend={backend} item={picture(3, { reason: "looks_like" })} home="/home/u" />);
+    expect(container.querySelector(".preview-found")).toBeNull();
+    expect(container.querySelector(".preview-snippet")).toBeNull();
+  });
+
+  it("gives a picture found by its name and its look the words of its row", () => {
+    const { backend } = fakeBackend();
+    render(<PreviewPane backend={backend} item={picture(4, { reason: "name", also: ["looks_like"] })} home="/home/u" />);
+    expect(screen.getByText("Looks like it")).toBeTruthy();
+  });
+});

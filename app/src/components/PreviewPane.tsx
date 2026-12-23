@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import type { Backend } from "../backend";
-import { folderLabel, plainText, shortenMiddle } from "../format";
+import { folderLabel, pictureLabel, plainText, shortenMiddle } from "../format";
 import type { Item } from "../results";
+import { Marked } from "./Row";
 import {
   PREVIEW_DELAY_MS,
   formatBytes,
@@ -74,6 +75,14 @@ export function PreviewPane({ backend, item, home }: Props) {
     );
   }
 
+  // A picture says how it was found, with the same words as its row. A picture found by its text
+  // also shows the snippet, with its marked words. Other files show nothing new.
+  const file = "fileKind" in target ? target : null;
+  const picture = file !== null && file.fileKind === "image";
+  const words = file !== null && picture ? pictureLabel(file.reason, file.also, true) : null;
+  const byText = file !== null && (file.reason === "contents" || file.also.includes("contents"));
+  const snippetOf = file !== null && picture && byText && file.snippetParts.length > 0;
+
   // Only an answer for the current selection is shown.
   const current = answer !== null && answer.key === key ? answer : null;
   const folder = plainText(shortenMiddle([{ text: folderLabel(target.path, home, 500), hit: false }], 48));
@@ -83,6 +92,12 @@ export function PreviewPane({ backend, item, home }: Props) {
       <div className="preview-folder" title={folderLabel(target.path, home, 500)}>
         {folder}
       </div>
+      {words !== null && <p className="preview-found">{words}</p>}
+      {snippetOf && file !== null && (
+        <p className="preview-snippet">
+          <Marked parts={file.snippetParts} />
+        </p>
+      )}
       {current === null && <p className="preview-quiet">Loading preview…</p>}
       {current !== null && "error" in current && <p className="preview-note" role="status">{current.error}</p>}
       {current !== null && "preview" in current && (

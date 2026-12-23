@@ -258,6 +258,10 @@ fn cut_section(
     model: &dyn PassageModel,
     section: &SectionText,
 ) -> Result<Vec<Range<usize>>, JobError> {
+    // OCR text with too few words gets no passages: it is done with nothing to embed.
+    if section.read_by_ocr && !embed::enough_ocr_words(&section.text) {
+        return Ok(Vec::new());
+    }
     let heading = heading_of(section);
     let prefix = model.prefix_tokens() + heading.map_or(0, |_| HEADING_TOKENS + LINE_END_TOKENS);
     let mut out = Vec::new();
