@@ -7,8 +7,8 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
+use spotcast_platform::ipc::Stream;
 use spotcast_platform::paths;
-use spotcast_platform::{appimage, ipc::Stream};
 use spotcast_proto::encode_line;
 use spotcast_proto::launcher::{LauncherReply, LauncherRequest, parse_launcher_reply};
 
@@ -54,30 +54,11 @@ fn send(socket: &Path, request: LauncherRequest) -> Result<(), Failure> {
     }
 }
 
+/// How long `toggle` waits for a launcher that it has just started to fail.
+const EARLY_EXIT_WAIT: Duration = Duration::from_millis(500);
+
 fn start_launcher() -> Result<()> {
     let exe = std::env::current_exe().ok();
-    // Inside an AppImage the launcher needs the AppImage's own libraries, which this program
-    // does not have. So the AppImage file starts it, with the word `launcher`.
-    let appimage = exe.as_deref().and_then(|me| {
-        appimage::appimage_file(
-            me,
-            std::env::var_os("APPDIR").as_deref(),
-            std::env::var_os("APPIMAGE").as_deref(),
-        )
-    });
-    if let Some(file) = appimage {
-        let mut command = Command::new(&file);
-        command
-            .args(["launcher", "--show"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        detach(&mut command);
-        command
-            .spawn()
-            .with_context(|| format!("cannot start {}", file.display()))?;
-        return Ok(());
-    }
     let program = find_launcher(
         exe.as_deref().and_then(Path::parent),
         std::env::var_os("PATH"),
@@ -89,17 +70,42 @@ fn start_launcher() -> Result<()> {
              `cargo build --release -p {LAUNCHER}`, see docs/LAUNCHER.md"
         )
     })?;
-    let mut command = Command::new(&program);
+    start_and_check(&program, &["--show"], EARLY_EXIT_WAIT)
+}
+
+/// Starts `program` and waits up to `wait` for it to end. If it ends with an error, that is
+/// reported, with how to see why. A launcher that is still running after `wait` is left alone.
+fn start_and_check(program: &Path, args: &[&str], wait: Duration) -> Result<()> {
+    let mut command = Command::new(program);
     command
-        .arg("--show")
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     detach(&mut command);
-    command
+    let mut child = command
         .spawn()
         .with_context(|| format!("cannot start {}", program.display()))?;
-    Ok(())
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        if let Some(status) = child.try_wait().context("cannot check the launcher")? {
+            if status.success() {
+                return Ok(());
+            }
+            return Err(anyhow!(
+                "The launcher stopped at once ({status}), so the window did not open. \
+                 To see why, run `{LAUNCHER} --show` in a terminal."
+            ));
+        }
+        if std::time::Instant::now() >= deadline {
+            // Still running: it is the launcher. Its exit is not waited for here.
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// Puts the new program in its own process group, so that closing the terminal does not
@@ -137,6 +143,27 @@ mod tests {
     use super::*;
     use spotcast_platform::ipc::Listener;
     use spotcast_proto::{Line, read_line};
+
+    #[cfg(unix)]
+    #[test]
+    fn a_launcher_that_stops_at_once_with_an_error_is_reported() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let failing = dir.path().join("failing-launcher");
+        std::fs::write(&failing, "#!/bin/sh\nexit 3\n").unwrap();
+        std::fs::set_permissions(&failing, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let err = start_and_check(&failing, &["--show"], EARLY_EXIT_WAIT).unwrap_err();
+        let text = format!("{err:#}");
+        assert!(text.contains("stopped at once"), "{text}");
+        assert!(text.contains("spotcast-launcher"), "{text}");
+
+        let running = dir.path().join("running-launcher");
+        std::fs::write(&running, "#!/bin/sh\nsleep 5\n").unwrap();
+        std::fs::set_permissions(&running, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let started = std::time::Instant::now();
+        start_and_check(&running, &["--show"], EARLY_EXIT_WAIT).unwrap();
+        assert!(started.elapsed() < Duration::from_secs(3));
+    }
 
     #[test]
     fn the_launcher_is_found_next_to_us_first_then_on_the_path() {
