@@ -466,7 +466,14 @@ fn open_index(
     // Whatever was reported so far has been repaired.
     check::forget_damage();
     index.rebuilt = rebuilt;
-    index.folders_lost = folders_lost;
+    index.folders_lost = match check::drop_damaged_copy(&index.db, &path, rebuilt) {
+        Ok(kept) => kept,
+        // Tried again at the next start.
+        Err(_) => {
+            eprintln!("spotcastd: the damaged copy of the database could not be removed");
+            folders_lost
+        }
+    };
     Ok(index)
 }
 

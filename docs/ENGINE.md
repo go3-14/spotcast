@@ -64,8 +64,10 @@ Being killed loses nothing that was reported as done (rule 4, and WAL). This sec
 
 1. The folders (path and the picture text switch), settings and usage are read from the damaged file, each table on its own, and checked as if the user had just given them. A chosen folder that cannot be seen now, such as an unplugged drive, is kept.
 2. They are written to `spotcast-new.db`. When it is complete it is renamed to `spotcast-rebuilt.db`.
-3. The damaged files move to `spotcast-damaged.db` (one copy, an older one is replaced), and the new one takes the name `spotcast.db`. A start that finds `spotcast-rebuilt.db` finishes this step, so a kill at any point loses nothing.
+3. The damaged files move to `spotcast-damaged.db`, and the new one takes the name `spotcast.db`. A start that finds `spotcast-rebuilt.db` finishes this step, so a kill at any point loses nothing.
 4. The normal scan builds the index again. Until the next start `status` says that the index was damaged, or that not all folders could be read from it.
+
+**The damaged copy** holds the text of the user's files and may be gigabytes, so it is removed, with its `-wal` and `-shm`, as soon as the new database is in use. The exception is a repair that could not read all the folders: then it is kept and `status` names it. It is removed at the next start that has a chosen folder; with none, it stays until there is one. This is looked at on every start, so a kill at any point cannot leave it behind.
 
 Never repaired: a database from a newer version, a file that is not ours, and any failure that is not damage (a full disk, a locked file, permissions). A file whose first 100 bytes are destroyed cannot be told from a foreign one, so it is refused with a message that names it and says to move it away.
 

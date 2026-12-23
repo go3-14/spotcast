@@ -28,6 +28,14 @@ fn helper_process() {
     crash_common::engine::run_if_helper();
 }
 
+impl Data {
+    fn has_damaged_copy(&self) -> bool {
+        ["", "-wal", "-shm"]
+            .iter()
+            .any(|end| self.dir.join(format!("spotcast-damaged.db{end}")).exists())
+    }
+}
+
 /// An indexed tree, and the database an engine left behind when it stopped.
 struct Indexed {
     _dir: tempfile::TempDir,
@@ -108,6 +116,8 @@ impl Indexed {
         assert!(!client.search("harbour").is_empty(), "{context}");
         helper.stop();
         data.assert_no_panic();
+        // The damaged file holds the text of the user's files, so it does not stay.
+        assert!(!data.has_damaged_copy(), "{context}");
         assert_sound(&data.db());
         assert_same(&dump(&data.db()), &self.expected, context);
     }
@@ -334,5 +344,46 @@ fn a_rebuilt_index_is_said_until_the_next_start() {
     let mut helper = data.spawn();
     let mut client = helper.client(&data.socket()).expect("the engine ended");
     assert!(!problems(&mut client).contains(&REBUILT.to_string()));
+    helper.stop();
+}
+
+#[test]
+fn a_copy_left_by_a_stopped_repair_is_removed_at_start() {
+    let indexed = Indexed::new(1);
+    let data = indexed.copy("leftover");
+    for name in ["spotcast-damaged.db", "spotcast-damaged.db-wal"] {
+        fs::write(data.dir.join(name), "old text").unwrap();
+    }
+    indexed.must_recover(&data, "a copy left behind");
+}
+
+#[test]
+fn the_damaged_file_is_kept_while_the_folders_are_lost() {
+    let indexed = Indexed::new(1);
+    let data = indexed.copy("lost");
+    // The list of the tables, so that not even the folders can be read.
+    overwrite(&data.db(), 100, &[0x5a; 3996]);
+    let lost = |client: &mut common::Client| {
+        problems(client)
+            .iter()
+            .any(|p| p.contains("spotcast-damaged.db"))
+    };
+    // Twice: the second start has no folders either.
+    for _ in 0..2 {
+        let mut helper = data.spawn();
+        let mut client = helper.client(&data.socket()).expect("the engine ended");
+        assert!(lost(&mut client));
+        helper.stop();
+        assert!(data.has_damaged_copy());
+    }
+    let mut helper = data.spawn();
+    let mut client = helper.client(&data.socket()).expect("the engine ended");
+    choose_folder(&mut client, &indexed.docs);
+    index_all(&data, &mut client, &indexed.docs);
+    helper.stop();
+    let mut helper = data.spawn();
+    let mut client = helper.client(&data.socket()).expect("the engine ended");
+    assert!(!lost(&mut client));
+    assert!(!data.has_damaged_copy());
     helper.stop();
 }

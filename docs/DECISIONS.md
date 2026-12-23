@@ -194,7 +194,7 @@ The 50 text queries give the same tables as before the blend. See [the report](.
 
 ## 19. A damaged database is made again, and checked only after an unclean end
 
-**Decision.** A marker file says whether the last run ended cleanly. Only after one that did not is the database checked. A damaged database is replaced by a new one that keeps the folders, settings and usage that can still be read; the index is built again by the normal scan. The damaged file is kept, one copy.
+**Decision.** A marker file says whether the last run ended cleanly. Only after one that did not is the database checked. A damaged database is replaced by a new one that keeps the folders, settings and usage that can still be read; the index is built again by the normal scan. The damaged file is removed once the new one is in use, since it holds the text of the user's files; it is kept only while chosen folders are lost.
 
 **Why.** The index can be made again from the files; the chosen folders, settings and usage cannot. Before this, a damaged database stopped the engine from starting for ever. Checking at every start would slow the common one down for a rare fault.
 

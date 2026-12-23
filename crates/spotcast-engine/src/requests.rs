@@ -463,7 +463,8 @@ fn status(shared: &Shared) -> Reply {
 const DAMAGED_PROBLEM: &str = "The index is damaged. Restart Spotcast to rebuild it.";
 const REBUILT_PROBLEM: &str = "The index was damaged and is being rebuilt.";
 const FOLDERS_LOST_PROBLEM: &str = "The index was damaged and not all of your folders could be \
-     read from it. Run `spotcast folders list` and add any that are missing.";
+     read from it. Run `spotcast folders list` and add any that are missing. The damaged file \
+     is kept as spotcast-damaged.db in the data folder until the next start.";
 const DISK_FULL_PROBLEM: &str = "The disk is full, so indexing is waiting. Free some space.";
 
 const IMAGE_TEXT_PROBLEM: &str = "Text in pictures and scans is switched on for a folder, but its \

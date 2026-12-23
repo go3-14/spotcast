@@ -17,6 +17,8 @@ use crate::{folders, policy, settings, usage};
 
 /// The most rows of one table that are copied out of a damaged database.
 const SALVAGE_LIMIT: usize = 100_000;
+/// Set in a new database when the damaged one did not give up all of the chosen folders.
+const LOST_KEY: &str = "folders_lost";
 /// Files SQLite keeps next to a database. The database itself comes last, so that it is the
 /// last to move.
 const SUFFIXES: [&str; 3] = ["-wal", "-shm", ""];
@@ -169,7 +171,8 @@ pub fn open(path: &Path, unclean: bool) -> Result<Opened> {
 
 /// Makes the database again, keeping the chosen folders, the settings and the usage that
 /// can still be read. The new one is complete before the old one moves, so a stop at any
-/// point loses nothing. The old one is kept as `spotcast-damaged.db`.
+/// point loses nothing. The old one is left as `spotcast-damaged.db`, which
+/// `drop_damaged_copy` removes.
 pub fn rebuild(path: &Path) -> Result<Opened> {
     refuse_newer(path)?;
     let kept = salvage(path);
@@ -193,6 +196,27 @@ pub fn rebuild(path: &Path) -> Result<Opened> {
         rebuilt: true,
         folders_lost: kept.folders_lost,
     })
+}
+
+/// Removes the damaged file, which holds the text of the user's files and may be large.
+/// It is kept, and true returned, only while folders are lost: in the run that lost them,
+/// and after that as long as none is chosen. Called at every start, once the database is
+/// in use, so a stop at any point cannot leave the copy behind.
+pub fn drop_damaged_copy(db: &Database, path: &Path, rebuilt: bool) -> Result<bool> {
+    let conn = db.reader()?;
+    let lost = settings::get(&conn, LOST_KEY)?.is_some();
+    if lost && (rebuilt || folders::list(&conn)?.is_empty()) {
+        return Ok(true);
+    }
+    drop(conn);
+    remove(&sibling(path, "damaged"))?;
+    if lost {
+        db.write(|tx| {
+            tx.execute("DELETE FROM settings WHERE key = ?1", [LOST_KEY])?;
+            Ok(())
+        })?;
+    }
+    Ok(false)
 }
 
 /// Puts a finished new database in the place of the damaged one. Also run at every start,
@@ -369,6 +393,9 @@ fn restore(tx: &Transaction<'_>, kept: &Salvaged) -> Result<()> {
         )?;
         chosen.push(path.clone());
     }
+    if kept.folders_lost {
+        settings::set(tx, LOST_KEY, "1")?;
+    }
     for (key, value) in &kept.settings {
         let switch = matches!(value.as_str(), "0" | "1");
         let good = match key.as_str() {
@@ -425,4 +452,49 @@ fn restore_folder(tx: &Transaction<'_>, path: &str, chosen: &[String]) -> Result
         [path],
     )?;
     Ok(Some(tx.last_insert_rowid()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::test_support::temp_db;
+
+    fn rows(db: &Database) -> Vec<(String, String)> {
+        let conn = db.reader().unwrap();
+        let mut stmt = conn
+            .prepare("SELECT key, value FROM settings ORDER BY key")
+            .unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
+    }
+
+    /// The struct is written out in full, so a new setting does not compile until it is
+    /// added here, and then fails unless `restore` keeps what `save` writes for it. Give
+    /// it a value that is not the default.
+    #[test]
+    fn a_repair_keeps_every_setting_of_the_user() {
+        let (dir, db) = temp_db();
+        let chosen = dir.path().canonicalize().unwrap().join("chosen");
+        std::fs::create_dir_all(chosen.join("out")).unwrap();
+        let chosen = chosen.to_str().unwrap().to_string();
+        let settings = user_settings::UserSettings {
+            contents: false,
+            photos: false,
+            battery: Battery::Pause,
+            excluded: vec![format!("{chosen}{}out", std::path::MAIN_SEPARATOR)],
+        };
+        db.write(|tx| settings.save(tx)).unwrap();
+        let written = rows(&db);
+        let kept = Salvaged {
+            folders: vec![(chosen, false)],
+            folders_lost: false,
+            settings: written.clone(),
+            usage: Vec::new(),
+        };
+        let (_other, new) = temp_db();
+        new.write(|tx| restore(tx, &kept)).unwrap();
+        assert_eq!(rows(&new), written);
+    }
 }
