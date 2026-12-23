@@ -2,7 +2,7 @@
 
 Spotcast is a fast, private launcher that finds files by name or by what is inside them, and finds photos by description.
 
-> **Status:** early development. The launcher works on Linux when built from source; there are no packages yet. Progress is tracked in the [milestones](https://github.com/go3-14/spotcast/milestones).
+> **Status:** early development. The launcher works on Linux when built from source. Packages are being prepared, and none is out yet. Progress is tracked in the [milestones](https://github.com/go3-14/spotcast/milestones).
 
 ## Planned features
 
@@ -19,6 +19,12 @@ Everything runs on your own computer. Files are never modified.
 
 - Linux first.
 - Windows second.
+
+## Install
+
+Packages are being prepared: an AppImage for most Linux systems, and an AUR package for Arch.
+None is out yet. [docs/INSTALL.md](docs/INSTALL.md) describes both, the first run, the optional
+downloads, start at login, updates and how to uninstall. Until then, build from source.
 
 ## Build from source
 
