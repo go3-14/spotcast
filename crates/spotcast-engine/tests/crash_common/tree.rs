@@ -153,8 +153,9 @@ impl Tree {
     /// Changes one thing: edit, rename, move, delete or add a file, or delete a folder.
     pub fn change(&mut self, rng: &mut Rng) {
         let files = self.files();
-        if files.len() < 50 {
-            for _ in 0..10 {
+        // Deleted folders take many files with them; a long run must not run out.
+        if files.len() < 120 {
+            for _ in 0..20 {
                 self.add(rng);
             }
             return;

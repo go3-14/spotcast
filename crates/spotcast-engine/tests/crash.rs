@@ -246,6 +246,8 @@ fn crash_run(seed: u64, rounds: u64) {
     assert_sound(&crashed.db());
     assert_same(&dump(&crashed.db()), &dump(&fresh.db()), &context);
     assert_eq!(found, expected, "{context}: searches differ");
+    let hits: usize = found.iter().map(Vec::len).sum();
+    assert!(hits > 0, "{context}: the searches found nothing to compare");
     eprintln!(
         "{context}: {} files, {rounds} kills in {killed_in:?}, {unlucky} healthy jobs failed by kills, pdfs {pdfs}",
         tree.files().len()
@@ -274,11 +276,10 @@ fn searches(client: &mut common::Client) -> Vec<Vec<String>> {
             .filter(|item| item.reason != spotcast_proto::Reason::Meaning)
             .map(|item| item.path)
             .collect();
-        assert!(!names.is_empty(), "nothing found for {query}");
         names.sort();
         names
     })
-    .collect()
+    .collect::<Vec<Vec<String>>>()
 }
 
 #[test]

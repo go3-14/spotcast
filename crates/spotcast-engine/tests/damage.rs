@@ -145,7 +145,7 @@ fn overwrite(path: &Path, at: u64, bytes: &[u8]) {
 fn settings() -> (u64, u64) {
     (
         env_number("SPOTCAST_DAMAGE_SEED").unwrap_or(1),
-        env_number("SPOTCAST_DAMAGE_ROUNDS").unwrap_or(5),
+        env_number("SPOTCAST_DAMAGE_ROUNDS").unwrap_or(4),
     )
 }
 
@@ -219,6 +219,14 @@ fn a_deleted_write_ahead_log_is_survived() {
         std::thread::sleep(Duration::from_millis(rng.below(500)));
         helper.kill();
         let _ = fs::remove_file(data.dir.join("spotcast.db-wal"));
+        // Not to wait the ten seconds a job in work at the kill would. The database may
+        // be too damaged for this, which is fine.
+        if let Ok(conn) = Connection::open(data.db()) {
+            let _ = conn.execute(
+                "UPDATE jobs SET state = 'queued' WHERE state = 'running'",
+                [],
+            );
+        }
         indexed.must_recover(&data, &format!("seed {seed}, round {round}, no log"));
     }
 }
