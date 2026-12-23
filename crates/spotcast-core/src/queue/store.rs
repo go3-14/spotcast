@@ -137,11 +137,13 @@ pub(super) fn delete(tx: &Transaction<'_>, id: i64) -> Result<()> {
     Ok(())
 }
 
-/// Queues the job again at once. The attempt that stopped early is not counted, so a file
-/// that needs many runs does not run out of attempts. Guarded by the generation.
+/// Queues the job again at once, with no attempts counted. A run stops early only after it
+/// saved something, so the job got further, and crashes far apart in a long job do not add
+/// up. Work that kills the engine each time saves nothing and still runs out. Guarded by
+/// the generation.
 pub(super) fn unfinished(tx: &Transaction<'_>, job: &ClaimedJob) -> Result<()> {
     tx.execute(
-        "UPDATE jobs SET state = 'queued', attempts = attempts - 1, not_before = 0, last_error = NULL \
+        "UPDATE jobs SET state = 'queued', attempts = 0, not_before = 0, last_error = NULL \
          WHERE id = ?1 AND generation = ?2",
         params![job.id, job.generation],
     )?;

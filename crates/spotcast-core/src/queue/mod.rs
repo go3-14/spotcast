@@ -52,7 +52,8 @@ pub enum JobError {
     /// Trying again would not help.
     Permanent(String),
     /// The handler saved its progress and stopped early, to let other work run. The job
-    /// is queued again at once, its attempt is not counted, and it is not a failure.
+    /// is queued again at once with no attempts counted, and it is not a failure. Return it
+    /// only after something was saved.
     Unfinished,
     /// The engine is stopping and the handler gave up. The job is queued again at once
     /// and its attempt is not counted.
