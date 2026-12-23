@@ -5,6 +5,8 @@
 #![cfg(unix)]
 
 mod common;
+#[path = "../../../test-support/script.rs"]
+mod test_script;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -626,7 +628,6 @@ fn scanned_pages_wait_for_the_reader_and_follow_contents_not_photos() {
 
 #[test]
 fn stopping_the_engine_does_not_wait_for_a_slow_reader() {
-    use std::os::unix::fs::PermissionsExt;
     let Some(models) = require_library("stopping_the_engine_does_not_wait_for_a_slow_reader")
     else {
         return;
@@ -637,8 +638,7 @@ fn stopping_the_engine_does_not_wait_for_a_slow_reader() {
     let started = home.dir.path().join("started");
     let script = home.dir.path().join("slow.sh");
     let body = format!("#!/bin/sh\n: > {}\nexec sleep 60\n", started.display());
-    fs::write(&script, body).unwrap();
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    test_script::write_program(&script, &body);
     let config = Config {
         data_dir: home.data(),
         socket_path: home.socket(),

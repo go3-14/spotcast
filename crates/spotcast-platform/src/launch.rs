@@ -374,9 +374,7 @@ mod tests {
     }
 
     fn make_program(path: &Path, body: &str) {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::write(path, format!("#!/bin/sh\n{body}")).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_script::write_program(path, &format!("#!/bin/sh\n{body}"));
     }
 
     fn wait_for_file(path: &Path) {

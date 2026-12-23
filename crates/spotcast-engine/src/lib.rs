@@ -25,6 +25,9 @@ mod search;
 mod settings_api;
 mod shared;
 mod similar;
+#[cfg(all(test, unix))]
+#[path = "../../../test-support/script.rs"]
+mod test_script;
 
 use std::fmt;
 use std::path::PathBuf;

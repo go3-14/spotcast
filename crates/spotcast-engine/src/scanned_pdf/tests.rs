@@ -2,7 +2,6 @@
 //! fake reader. The reader's answer says which page it was given, from the first pixel.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -106,8 +105,7 @@ fn script(dir: &Path, body: &str) -> PathBuf {
         "#!/bin/sh\nread PAGE\nOCT=$(printf '%03o' \"$PAGE\")\n{body}\n\
          printf '{{\"width\":1,\"height\":1}}\\n'\nprintf \"\\\\$OCT\\\\000\\\\000\"\n"
     );
-    fs::write(&path, text).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    crate::test_script::write_program(&path, &text);
     path
 }
 
@@ -558,8 +556,7 @@ fn a_stop_kills_a_slow_page_render_at_once_and_costs_no_attempt() {
     let path = h.child_dir.path().join("slow.sh");
     let started = h.child_dir.path().join("started");
     let body = format!("#!/bin/sh\n: > {}\nexec sleep 60\n", started.display());
-    fs::write(&path, body).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    crate::test_script::write_program(&path, &body);
     let stop = Stopping::default();
     let handler = h
         .handler(path, true, Duration::from_secs(20))
