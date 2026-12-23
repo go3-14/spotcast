@@ -9,6 +9,8 @@ import type { WirePreview } from "./preview";
 
 export interface EngineState {
   connected: boolean;
+  /** Not connected, but an engine is there and will answer when it has checked its index. */
+  starting?: boolean;
   message?: string;
 }
 

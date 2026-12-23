@@ -243,6 +243,15 @@ describe("results", () => {
     expect(screen.getByText(/Nothing of this kind/)).toBeTruthy();
   });
 
+  it("says the engine is starting while it does not answer yet, and recovers", async () => {
+    const f = await open();
+    await f.engineState({ connected: false, starting: true, message: "x" });
+    expect(screen.getByText(/The search engine is starting/)).toBeTruthy();
+    expect(screen.queryByText(/not running/)).toBeNull();
+    await f.engineState({ connected: true, starting: false });
+    expect(screen.queryByText(/The search engine is/)).toBeNull();
+  });
+
   it("says the engine is not running, and recovers", async () => {
     const f = await open();
     await f.engineState({ connected: false, message: "x" });

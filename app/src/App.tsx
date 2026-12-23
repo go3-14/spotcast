@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
-import type { Backend } from "./backend";
+import type { Backend, EngineState } from "./backend";
 import { ActionMenu } from "./components/ActionMenu";
 import { Footer } from "./components/Footer";
 import { PreviewPane } from "./components/PreviewPane";
@@ -49,6 +49,7 @@ export function App({ backend, onActivate, onSelect }: Props) {
   const stateRef = useRef(state);
   stateRef.current = state;
   const [engineUp, setEngineUp] = useState(true);
+  const [engineStarting, setEngineStarting] = useState(false);
   const [home, setHome] = useState<string | null>(null);
   const [announcement, setAnnouncement] = useState("");
   // Whether the window is shown, as far as the page knows: it gets no event when the program hides it.
@@ -184,8 +185,12 @@ export function App({ backend, onActivate, onSelect }: Props) {
     const keep = (promise: Promise<() => void>) =>
       void promise.then((unlisten) => (cancelled ? unlisten() : stops.push(unlisten)));
     keep(backend.onResults((reply) => dispatch({ type: "reply", reply })));
-    keep(backend.onEngineState((s) => setEngineUp(s.connected)));
-    void backend.engineState().then((s) => !cancelled && setEngineUp(s.connected));
+    const engineIs = (s: EngineState) => {
+      setEngineUp(s.connected);
+      setEngineStarting(s.starting === true);
+    };
+    keep(backend.onEngineState(engineIs));
+    void backend.engineState().then((s) => !cancelled && engineIs(s));
     void backend.home().then((h) => !cancelled && setHome(h));
     // The most used apps are there before the first key.
     search(input.current?.value ?? "");
@@ -385,6 +390,7 @@ export function App({ backend, onActivate, onSelect }: Props) {
             state={state}
             home={home}
             engineUp={engineUp}
+            engineStarting={engineStarting}
             columns={columns}
             session={shownCount}
             onSelect={onSelectRow}

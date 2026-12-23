@@ -9,7 +9,7 @@
 //! Slow requests (open, preview, settings) use `request`, which has a connection of its own,
 //! so they can never delay a search.
 
-use std::io::{BufReader, Write};
+use std::io::{BufReader, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -36,6 +36,10 @@ pub const MAX_REPLY_BYTES: usize = 8 * 1024 * 1024;
 const SEARCH_LIMIT: u32 = spotcast_proto::MAX_SEARCH_LIMIT;
 
 pub const NOT_RUNNING: &str = "The search engine is not running. Start it with `spotcastd`.";
+/// An engine that takes connections but does not answer yet: it listens before it checks its
+/// index after a crash. See "Clients during the check" in `docs/ENGINE.md`.
+pub const STARTING: &str =
+    "The search engine is starting. After a crash it checks its index first.";
 
 /// Waits between attempts to connect: 250 ms, doubling up to 2 s.
 #[derive(Debug, Clone)]
@@ -127,6 +131,8 @@ pub struct ResultsEvent {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StateEvent {
     pub connected: bool,
+    /// Not connected, but there is an engine that will answer later.
+    pub starting: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
 }
@@ -135,6 +141,7 @@ impl StateEvent {
     fn up() -> Self {
         Self {
             connected: true,
+            starting: false,
             message: None,
         }
     }
@@ -142,7 +149,16 @@ impl StateEvent {
     fn down() -> Self {
         Self {
             connected: false,
+            starting: false,
             message: Some(NOT_RUNNING.to_string()),
+        }
+    }
+
+    fn starting() -> Self {
+        Self {
+            connected: false,
+            starting: true,
+            message: Some(STARTING.to_string()),
         }
     }
 }
@@ -265,9 +281,8 @@ impl Link {
                     }
                     self.publish(StateEvent::down());
                 }
-                Err(_) => {
-                    self.publish(StateEvent::down());
-                }
+                Err(NoHello::Silent) => self.publish(StateEvent::starting()),
+                Err(NoHello::Failed) => self.publish(StateEvent::down()),
             }
             if self.wait(rx, backoff.next_delay()) {
                 return;
@@ -302,7 +317,7 @@ impl Link {
     }
 
     /// Connects, says hello, and starts the reader of this connection.
-    fn connect(&self, number: u64) -> Result<Connection, String> {
+    fn connect(&self, number: u64) -> Result<Connection, NoHello> {
         let Greeted { writer, reader } = hello(&self.socket)?;
         let current = self.current.clone();
         let sink = self.sink.clone();
@@ -313,7 +328,7 @@ impl Link {
                 read_replies(reader, &current, sink.as_ref());
                 let _ = tx.send(Msg::Closed(number));
             })
-            .map_err(|e| e.to_string())?;
+            .map_err(|_| NoHello::Failed)?;
         Ok(Connection { number, writer })
     }
 
@@ -368,42 +383,47 @@ pub struct Greeted {
     pub reader: BufReader<Stream>,
 }
 
+/// Why `hello` gave no connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoHello {
+    /// Something listens, but it did not answer in time.
+    Silent,
+    /// Nothing listens, or what does is not our engine.
+    Failed,
+}
+
 /// Connects to the engine at `socket` and says hello. Shared by the search link and the
 /// media pool, so both speak the same protocol the same way.
-pub fn hello(socket: &Path) -> Result<Greeted, String> {
-    let mut stream = Stream::connect(socket).map_err(|e| e.to_string())?;
-    stream
-        .set_write_timeout(Some(WRITE_TIME))
-        .map_err(|e| e.to_string())?;
-    stream
-        .set_read_timeout(Some(HELLO_TIME))
-        .map_err(|e| e.to_string())?;
+pub fn hello(socket: &Path) -> Result<Greeted, NoHello> {
+    let failed = |_| NoHello::Failed;
+    let mut stream = Stream::connect(socket).map_err(failed)?;
+    stream.set_write_timeout(Some(WRITE_TIME)).map_err(failed)?;
+    stream.set_read_timeout(Some(HELLO_TIME)).map_err(failed)?;
     let hello = Request {
         id: 0,
         body: Body::Hello { protocol: PROTOCOL },
     };
-    stream
-        .write_all(&encode_line(&hello))
-        .map_err(|e| e.to_string())?;
-    let writer = stream.try_clone().map_err(|e| e.to_string())?;
+    stream.write_all(&encode_line(&hello)).map_err(failed)?;
+    let writer = stream.try_clone().map_err(failed)?;
     let mut reader = BufReader::new(stream);
     let mut buf = Vec::new();
     match read_line(&mut reader, &mut buf, MAX_REPLY_BYTES) {
         Ok(Line::Data) => {}
-        _ => return Err("the engine did not say hello".into()),
+        // Which of the two a read that ran out of time gives depends on the system.
+        Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+            return Err(NoHello::Silent);
+        }
+        _ => return Err(NoHello::Failed),
     }
     match parse_reply(&buf) {
         Ok(Reply {
             body: ReplyBody::Hello { .. },
             ..
         }) => {}
-        _ => return Err("the engine did not say hello".into()),
+        _ => return Err(NoHello::Failed),
     }
     // From here on the reader waits as long as it takes.
-    reader
-        .get_ref()
-        .set_read_timeout(None)
-        .map_err(|e| e.to_string())?;
+    reader.get_ref().set_read_timeout(None).map_err(failed)?;
     Ok(Greeted { writer, reader })
 }
 
@@ -789,6 +809,27 @@ mod tests {
         }
         // A show also asks the engine to warm up.
         assert_eq!(peer.read().body, Body::WarmUp);
+    }
+
+    /// An engine that checks its index listens, but answers only when it is done.
+    #[test]
+    fn an_engine_that_listens_but_does_not_answer_yet_is_starting() {
+        let (_dir, path) = fake_socket();
+        let listener = UnixListener::bind(&path).unwrap();
+        let (sink, rx) = collector();
+        let engine = Engine::start(path, sink);
+        let silent = accept(&listener);
+        match next(&rx) {
+            Seen::State(state) => {
+                assert!(!state.connected && state.starting);
+                assert_eq!(state.message.as_deref(), Some(STARTING));
+            }
+            other => panic!("{other:?}"),
+        }
+        drop(silent);
+        accept(&listener).greet();
+        assert!(matches!(next(&rx), Seen::State(s) if s.connected && !s.starting));
+        drop(engine);
     }
 
     #[test]
