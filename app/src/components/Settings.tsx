@@ -512,7 +512,7 @@ export function Settings({ api, home, live, onClose }: Props) {
             type="text"
             inputMode="numeric"
             value={typedLimit}
-            placeholder="2000"
+            placeholder="e.g. 2000"
             spellCheck={false}
             autoComplete="off"
             onChange={(e) => setTypedLimit(e.target.value)}

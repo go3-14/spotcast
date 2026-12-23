@@ -46,6 +46,7 @@ windowrule = match:class ^spotcast-launcher$, center on
 windowrule = match:class ^spotcast-launcher$, no_anim on
 windowrule = match:class ^spotcast-launcher$, no_shadow on
 windowrule = match:class ^spotcast-launcher$, border_size 0
+monitor = , 1600x1000, auto, 1
 CONF
 
 # Stops every process started here: found by the private data folder in its environment,
@@ -57,7 +58,7 @@ stop_ours() {
             kill "$pid" 2>/dev/null || true
         fi
     done
-    for pid in ${LAUNCHER_PID:-} ${FOOT_PID:-} ${EVENTS_PID:-} ${HYPR_PID:-}; do
+    for pid in ${ENGINE_PID:-} ${LAUNCHER_PID:-} ${FOOT_PID:-} ${EVENTS_PID:-} ${HYPR_PID:-}; do
         kill "$pid" 2>/dev/null || true
     done
 }
@@ -97,6 +98,42 @@ export SPOTCAST_LAUNCHER_TIMING=1
 export SPOTCAST_DATA_DIR="$R/data" SPOTCAST_SOCKET="$R/data/run/engine.sock"
 export SPOTCAST_MODELS_DIR="$R/models"
 mkdir -p "$SPOTCAST_MODELS_DIR"
+
+# Starts spotcastd in the nested environment and waits until its socket answers `spotcast status`.
+start_engine() {
+    "$BIN/spotcastd" >"$R/engine.log" 2>&1 &
+    ENGINE_PID=$!
+    for _ in $(seq 1 1200); do
+        if "$BIN/spotcast" status >/dev/null 2>&1; then
+            return 0
+        fi
+        if ! kill -0 "$ENGINE_PID" 2>/dev/null; then
+            echo "run_launcher_speed: spotcastd exited. See $R/engine.log" >&2
+            exit 1
+        fi
+        sleep 0.1
+    done
+    echo "run_launcher_speed: spotcastd did not answer in time" >&2
+    exit 1
+}
+stop_engine() {
+    kill "$ENGINE_PID" 2>/dev/null || true
+    for _ in $(seq 1 100); do
+        kill -0 "$ENGINE_PID" 2>/dev/null || break
+        sleep 0.1
+    done
+    ENGINE_PID=""
+}
+
+# A small folder of made-up files, so the index has a real size.
+mkdir -p "$R/notes"
+for n in 1 2 3 4; do
+    printf 'Sample note %s. Plans for the garden, a list of tools, and the dates of the next visit.
+' "$n" \
+        >"$R/notes/note-$n.txt"
+done
+start_engine
+"$BIN/spotcast" folders add "$R/notes" >/dev/null
 
 # Keys go only to the nested display. Refuses if the variable points anywhere else.
 check_nested() {
@@ -167,16 +204,46 @@ for pair in $(seq 1 "$PAIRS"); do
     sleep 0.3
 done
 
-# A screenshot of the settings page, with the Index size section, on the nested display.
-# The launcher is opened again, Ctrl+, shows the settings, and Escape closes the launcher.
-check_nested
-"$BIN/spotcast" toggle >/dev/null 2>&1 || true
-sleep 1.5
-check_nested
-wtype -M ctrl -k comma -m ctrl || true
-sleep 1.5
-grim "$UI_DIR/launcher-settings-nested.png" || echo "run_launcher_speed: the screenshot failed" >&2
-wtype -k Escape || true
+# Two screenshots of the Index size section: with no limit, then with a 100 MB limit and an index
+# that is full. The launcher opens, Ctrl+, shows the settings, and Tab moves to the section. The
+# number of Tabs is SETTINGS_TABS; the section is looked at in the pictures before it is kept.
+SETTINGS_TABS=${SETTINGS_TABS:-14}
+shot_index() {
+    check_nested
+    "$BIN/spotcast" toggle >/dev/null 2>&1 || true
+    sleep 1.5
+    check_nested
+    wtype -M ctrl -k comma -m ctrl || true
+    sleep 1.5
+    for _ in $(seq 1 "$SETTINGS_TABS"); do
+        wtype -k Tab
+        sleep 0.05
+    done
+    sleep 0.8
+    grim "$UI_DIR/$1" || echo "run_launcher_speed: the screenshot $1 failed" >&2
+    wtype -k Escape || true
+    sleep 0.5
+    wtype -k Escape || true
+    sleep 0.8
+}
+shot_index index-size-no-limit.png
+
+"$BIN/spotcast" settings set max-index 100 >/dev/null
+stop_engine
+python3 - "$R/data/spotcast.db" <<'PY'
+import sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+db.execute("CREATE TABLE IF NOT EXISTS padding (x BLOB)")
+db.execute("INSERT INTO padding (x) VALUES (zeroblob(?))", (101 * 1024 * 1024,))
+db.commit()
+db.close()
+PY
+start_engine
+sleep 3
+if ! "$BIN/spotcast" status | grep -q 'Index full'; then
+    echo "run_launcher_speed: the index is not full; the second picture shows the limit only" >&2
+fi
+shot_index index-size-limit-full.png
 
 # The stats and the limits check. Times are in milliseconds from the toggle.
 python3 - "$OUT_DIR/launcher-raw.txt" "$OUT_DIR/launcher.json" "$OUT_DIR/launcher.md" "$ROOT/eval/speed_limits.json" <<'PY'

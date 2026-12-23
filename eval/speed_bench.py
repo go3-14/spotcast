@@ -722,6 +722,8 @@ def baseline_from(rows, existing):
     """Limits for a run: 1.5 times the value (a fraction for indexing rates), with floors, and
     the targets of the architecture where a row has one. Worst rows get no limit."""
     out = {"provisional": True, "rows": {}}
+    if "note" in existing:
+        out["note"] = existing["note"]
     for key, value in rows.items():
         if key.endswith(REPORT_ONLY_SUFFIX):
             continue
@@ -741,9 +743,10 @@ def baseline_from(rows, existing):
             floor = max(floor, 0.5)
         limit = max(value * 1.5, floor)
         out["rows"][key] = {"max": round(limit, 2), "basis": "value * 1.5, provisional, with a floor"}
-    # Targets that this run does not measure, such as the launcher's hotkey, are kept.
+    # Rows this run did not measure, such as the launcher's hotkey or a skipped picture rate,
+    # keep their existing rule, so an update never drops a row that belongs to another script.
     for key, rule in existing.get("rows", {}).items():
-        if "target" in rule and key not in out["rows"]:
+        if key not in out["rows"]:
             out["rows"][key] = dict(rule)
     return out
 

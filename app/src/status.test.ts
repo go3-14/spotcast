@@ -116,7 +116,7 @@ describe("the index size", () => {
 
   it("says the index is full in the footer, with no time left and no work claimed", () => {
     const full = makeStatus({ index: { bytes: 1, limit: 100 * 1048576, full: true }, failed: 0 });
-    expect(statusText(full)).toBe("Index full: new files are found by name only");
+    expect(statusText(full)).toBe("Index full: new files, by name only");
     const open = makeStatus({ index: { bytes: 1, limit: 100 * 1048576, full: false } });
     expect(statusText(open)).toBe("");
   });

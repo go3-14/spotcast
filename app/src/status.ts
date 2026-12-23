@@ -92,7 +92,7 @@ export function statusText(status: StatusInfo, settings?: Settings | null): stri
   if (status.scanning) return "Looking through folders…";
   if (status.paused) return "Paused";
   // Held work is not counted as left, so no time is given while the index is full.
-  if (status.index?.full) return "Index full: new files are found by name only";
+  if (status.index?.full) return "Index full: new files, by name only";
   if (status.on_battery && settings?.battery === "pause" && left > 0) return "Paused on battery";
   if (left > 0) {
     const seconds = secondsLeft(status);
