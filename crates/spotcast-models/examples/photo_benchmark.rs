@@ -153,7 +153,9 @@ fn list_photos(dir: &Path) -> Res<Vec<String>> {
 /// so no home or data folder path ends up in the results.
 fn decode_named(dir: &Path, name: &str) -> Result<RgbImage, String> {
     let full = dir.join(name);
-    decode_photo(&full).map_err(|e| e.to_string().replace(&full.display().to_string(), name))
+    decode_photo(&full)
+        .map(|decoded| decoded.image)
+        .map_err(|e| e.to_string().replace(&full.display().to_string(), name))
 }
 
 /// Reads `(image file name, query text)` rows from the queries JSON.

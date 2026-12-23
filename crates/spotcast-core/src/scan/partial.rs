@@ -18,9 +18,9 @@ use rusqlite::{Connection, OptionalExtension};
 use super::scope::Scope;
 use super::write::Writer;
 use super::{
-    Found, KNOWN_COLUMNS, Known, ScanOptions, ScanOutcome, ScanReport, Scanner, Walk,
-    excluded_exists, folder_ids, is_folder, is_under, known_from_row, parent_path, plan,
-    record_error, take_entry, walk_builder,
+    Found, KNOWN_COLUMNS, Known, ScanOptions, ScanOutcome, ScanReport, Scanner, Walk, blocks_walk,
+    excluded_exists, folder_ids, is_folder, is_under, keep_blocked, known_from_row, parent_path,
+    plan, record_error, record_path_error, skip_blocked, take_entry, walk_builder,
 };
 use crate::error::Result;
 use crate::files::FileKind;
@@ -282,8 +282,15 @@ fn walk_scope(
     };
     let mut walk = Walk::default();
     let mut visited = HashSet::new();
+    if blocks_walk(root) {
+        record_path_error(&mut walk, root, root);
+        return (walk, Vec::new(), visited);
+    }
+    let blocked = Arc::new(Mutex::new(Vec::new()));
     let mut builder = walk_builder(root, options);
-    builder.filter_entry(filter);
+    let blocked_in = blocked.clone();
+    builder
+        .filter_entry(move |entry: &DirEntry| filter(entry) && !skip_blocked(entry, &blocked_in));
     for result in builder.build() {
         if cancel.load(Ordering::Relaxed) {
             walk.cancelled = true;
@@ -304,6 +311,7 @@ fn walk_scope(
             Err(err) => record_error(&mut walk, root, &err),
         }
     }
+    keep_blocked(&mut walk, root, &blocked);
     let pruned = std::mem::take(&mut state.lock().unwrap_or_else(PoisonError::into_inner).pruned);
     (walk, pruned, visited)
 }

@@ -17,6 +17,7 @@ use crate::error::Result;
 use crate::jobs::{self, JobKind};
 use crate::office::{self, Limits, OfficeError};
 use crate::queue::{ClaimedJob, JobError, JobHandler, SaveFn};
+use spotcast_platform::regular::open_regular;
 
 /// Larger files are not read. Their old sections are removed.
 pub const MAX_TEXT_BYTES: u64 = 2 * 1024 * 1024;
@@ -67,8 +68,12 @@ impl TextHandler {
         if !meta.is_file() {
             return Ok(saved(id, None, Vec::new()));
         }
-        let mut file = match File::open(path) {
+        // A pipe that replaced the file must not block the open.
+        let mut file = match open_regular(path) {
             Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::InvalidInput => {
+                return Ok(saved(id, None, Vec::new()));
+            }
             Err(e) => return io_outcome(&e).map(|_| nothing()),
         };
         let hash = match hash_stream(&mut file) {
@@ -209,8 +214,9 @@ fn load(path: &Path) -> std::result::Result<Content, JobError> {
     if meta.len() > MAX_TEXT_BYTES {
         return Ok(Content::TooBig);
     }
-    let file = match File::open(path) {
+    let file = match open_regular(path) {
         Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::InvalidInput => return Ok(Content::NotRegular),
         Err(e) => return io_outcome(&e),
     };
     let mut bytes = Vec::new();
@@ -300,6 +306,12 @@ pub fn clear(tx: &Transaction<'_>, file_id: i64) -> Result<()> {
         [file_id],
     )?;
     Ok(())
+}
+
+/// The sections that the text reader makes of the bytes of a file. Empty if they are not
+/// text. It is the reader that the engine runs, without the database, for tests and tools.
+pub fn sections_of_bytes(bytes: &[u8]) -> Vec<Section> {
+    parse_bytes(bytes).sections
 }
 
 /// The text of the bytes, or `None` if they do not look like text.

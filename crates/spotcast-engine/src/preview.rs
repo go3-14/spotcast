@@ -2,7 +2,7 @@
 //! the file is never read for it. A photo is decoded from disk, at most two at a time. See
 //! "Messages" in `docs/ENGINE.md`.
 
-use std::fs::{self, File};
+use std::fs;
 use std::io::Read;
 use std::path::Path;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
@@ -365,12 +365,11 @@ fn image(jpeg: &[u8], width: u32, height: u32) -> PreviewContent {
 fn decode_fresh(path: &Path, max_px: u32) -> Result<(Vec<u8>, u32, u32), &'static str> {
     let _slot = DECODES.enter();
     let bytes = read_plain_file(path)?;
-    let img = decode_photo_bytes(&bytes, path).map_err(|_| CANNOT_SHOW)?;
+    let decoded = decode_photo_bytes(&bytes, path).map_err(|_| CANNOT_SHOW)?;
     drop(bytes);
-    let (width, height) = img.dimensions();
-    // Never enlarged: `make_thumbnail` only shrinks.
-    let jpeg = make_thumbnail(&img, max_px).map_err(|_| CANNOT_SHOW)?;
-    Ok((jpeg, width, height))
+    // Never enlarged: `make_thumbnail` only shrinks. The size is the original's.
+    let jpeg = make_thumbnail(&decoded.image, max_px).map_err(|_| CANNOT_SHOW)?;
+    Ok((jpeg, decoded.width, decoded.height))
 }
 
 /// Reads a regular file. A link that replaced the file after it was indexed is not
@@ -380,7 +379,12 @@ fn read_plain_file(path: &Path) -> Result<Vec<u8>, &'static str> {
     if !before.is_file() {
         return Err(REPLACED);
     }
-    let file = File::open(path).map_err(|_| CANNOT_SHOW)?;
+    // Opening a pipe that replaced the file would wait for a writer, so the open is checked.
+    let file = match spotcast_platform::regular::open_regular(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => return Err(REPLACED),
+        Err(_) => return Err(CANNOT_SHOW),
+    };
     let opened = file.metadata().map_err(|_| CANNOT_SHOW)?;
     if !opened.is_file() || !same_file(&before, &opened) {
         return Err(REPLACED);

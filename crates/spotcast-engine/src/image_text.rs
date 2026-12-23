@@ -215,19 +215,18 @@ impl ImageTextHandler {
         if done {
             return Ok(nothing());
         }
-        let img = match decode_photo_bytes(&bytes, path) {
-            Ok(img) => img,
+        let decoded = match decode_photo_bytes(&bytes, path) {
+            Ok(decoded) => decoded,
             // Too large to decode safely: the old text does not fit the file any more.
             Err(ModelError::ImageTooLarge { .. }) => return Ok(clear_text(id)),
             Err(_) => return Ok(store_text(id, key, hash, Vec::new())),
         };
         drop(bytes);
-        let (width, height) = img.dimensions();
-        if width.max(height) < MIN_SIDE {
+        if decoded.width.max(decoded.height) < MIN_SIDE {
             // An icon has no text worth reading, but it still counts as done.
             return Ok(store_text(id, key, hash, Vec::new()));
         }
-        let text = self.read_text(&img, id)?;
+        let text = self.read_text(&decoded.image, id)?;
         let sections = document_sections(None, None, &text);
         Ok(store_text(id, key, hash, sections))
     }
@@ -311,7 +310,8 @@ fn read_failure(id: i64, e: &ModelError) -> Result<SaveFn, JobError> {
             }
             kind => Err(temporary(&format!("the file could not be read ({kind:?})"))),
         },
-        ModelError::ImageTooLarge { .. } => Ok(clear_text(id)),
+        // Too large, or no longer a picture: the old text does not belong to the file.
+        ModelError::ImageTooLarge { .. } | ModelError::Image { .. } => Ok(clear_text(id)),
         _ => Err(permanent("the file cannot be read")),
     }
 }

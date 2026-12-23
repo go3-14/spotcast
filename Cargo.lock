@@ -3838,6 +3838,7 @@ dependencies = [
  "quick-xml",
  "rusqlite",
  "sha2",
+ "spotcast-platform",
  "tempfile",
  "thiserror 2.0.21",
  "zip",
@@ -3848,6 +3849,7 @@ name = "spotcast-engine"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "flate2",
  "pdfium-render",
  "rusqlite",
  "serde",
@@ -3887,6 +3889,7 @@ dependencies = [
  "ort",
  "serde_json",
  "sha2",
+ "spotcast-platform",
  "tar",
  "tempfile",
  "thiserror 2.0.21",
