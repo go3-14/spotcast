@@ -93,7 +93,7 @@ Run by hand before a release, never in CI: CI machines are too uneven for timing
   own runtime folder, so the real session is not touched. It writes `eval/data/speed/launcher.md`.
 - `eval/speed_limits.json` holds the limits. Rows with a target come from `docs/ARCHITECTURE.md`. The other
   rows are 1.5 times the first good measurement (or a value / 1.5 for indexing rates). The values in this
-  file are provisional until they are fixed on a quiet machine. The script ends with an error and names the
+  file were fixed on a quiet machine on 2026-12-23; `--update-limits` marks new ones as provisional again. The script ends with an error and names the
   rows that are over their limit.
 
 The corpus is made up: 100,000 file rows (20,000 with text, 10,000 pictures), and 100,000 passage vectors.

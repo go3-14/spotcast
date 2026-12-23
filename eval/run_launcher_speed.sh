@@ -54,7 +54,7 @@ CONF
 stop_ours() {
     for env in /proc/[0-9]*/environ; do
         pid=${env#/proc/}; pid=${pid%/environ}
-        if tr '\0' '\n' <"$env" 2>/dev/null | grep -q "^SPOTCAST_DATA_DIR=$R/data\$"; then
+        if { tr '\0' '\n' <"$env"; } 2>/dev/null | grep -q "^SPOTCAST_DATA_DIR=$R/data\$"; then
             kill "$pid" 2>/dev/null || true
         fi
     done
