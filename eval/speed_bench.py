@@ -35,9 +35,6 @@ CLOCK_TICKS = os.sysconf("SC_CLK_TCK")
 HERE = os.path.dirname(os.path.abspath(__file__))
 LIMITS_FILE = os.path.join(HERE, "speed_limits.json")
 
-# The smallest limit given to a row whose measured value is zero.
-FLOORS = {"idle_cpu_30s_s": 0.5}
-
 NAME_QUERIES = 30
 WORD_QUERIES = 30
 MEANING_QUERIES = [
@@ -250,19 +247,27 @@ class Engine:
     def add_folder(self, path):
         self.call({"type": "add_folder", "path": path})
 
-    def search(self, query):
-        """Runs one search. Returns (seconds to the first reply, seconds to the last)."""
+    def search(self, query, photos=True):
+        """Runs one search. Returns the seconds to the first reply, to the first reply that
+        carries a match inside a file (None if there is none), and to the last reply."""
         began = time.perf_counter()
-        request_id = self.send({"type": "search", "query": query, "limit": 50, "photos": True, "apps": False})
-        first = None
+        request_id = self.send(
+            {"type": "search", "query": query, "limit": 50, "photos": photos, "apps": False}
+        )
+        first = contents = None
         while True:
             reply = self.read()
             if reply.get("id") != request_id:
                 continue
+            now = time.perf_counter() - began
             if first is None:
-                first = time.perf_counter() - began
+                first = now
+            if contents is None and reply.get("type") == "results":
+                items = reply.get("items", [])
+                if any(item.get("reason") == "contents" for item in items):
+                    contents = now
             if reply.get("type") == "results" and reply.get("complete"):
-                return first, time.perf_counter() - began
+                return {"first": first, "contents": contents, "complete": now}
             if reply.get("type") == "error":
                 raise RuntimeError(f"search failed: {reply.get('message')}")
 
@@ -479,6 +484,8 @@ def run_measurements(args):
     docs = os.path.join(args.work, "docs")
     os.makedirs(docs, exist_ok=True)
     binary = os.path.join(args.bin_dir, "spotcastd")
+    # The load is read before anything runs, and again at the end.
+    details["machine"] = machine()
 
     # 1. An empty index: start time, idle memory, and indexing of names and text.
     engine = Engine(binary, args.work, args.models)
@@ -510,11 +517,17 @@ def run_measurements(args):
     details["scan_s"] = round(scan_s, 2)
     details["text_s"] = round(text_s, 2)
     details["text_done_after_scan_s"] = round(text_done - scan_done, 2)
-    # Meaning jobs of the same files run alongside the text jobs, as they do in real use. Their
-    # rate is not measured here: the real passage model over 100,000 passages takes far longer
-    # than a run.
-    details["meaning_jobs_left_when_text_done"] = engine.status()["meaning"]["waiting"]
     details["text_note"] = "Text indexing ran next to the meaning jobs of the same files, as in real use."
+
+    # Meaning indexing: the embed jobs run the real passage model for a fixed 20 seconds, and
+    # the jobs that finish in that time are counted. The model is loaded by the first of them.
+    before = engine.status()["meaning"]["waiting"]
+    time.sleep(20)
+    after = engine.status()["meaning"]["waiting"]
+    finished = before - after
+    rows["meaning_per_s"] = round(finished / 20.0, 2)
+    details["meaning_jobs_queued_at_start_of_window"] = before
+    details["meaning_jobs_finished_in_20s"] = finished
 
     # Real pictures, if a folder of them was given. Each is read with the picture model.
     if args.photos_real:
@@ -534,14 +547,14 @@ def run_measurements(args):
         details["real_photos"] = count
         engine.settings(photos=False)
     else:
-        details["photos_per_s"] = "not measured: give --photos DIR with real JPEG files"
+        details["photos_per_s"] = "not measured: give --photos-real DIR (or PHOTOS_DIR) with real JPEG files"
 
     engine.stop()
 
     # 2. Made-up picture and passage vectors, written while the engine is stopped.
     print("writing the made-up vectors ...", flush=True)
     photo_paths = make_photos(docs, args.photos)
-    counts = seed_database(os.path.join(args.data_db_dir(), "spotcast.db"), docs, photo_paths, rng)
+    counts = seed_database(os.path.join(args.work, "data", "spotcast.db"), docs, photo_paths, rng)
     details["seeded"] = counts
 
     # 3. The full index: start time, idle memory, and the searches.
@@ -559,35 +572,54 @@ def run_measurements(args):
         "meaning_waiting": status["meaning"]["waiting"],
     }
 
-    # Warm-up: loads the query models, which the first search of each kind needs.
-    rows["first_search_cold_ms"] = round(engine.search("doc-000001")[1] * 1000, 2)
+    # The first search after start is a complete reply with the models loading, so it is
+    # measured on its own. Then one search of each kind loads the rest.
+    rows["cold_search_complete_ms"] = round(engine.search("doc-000001")["complete"] * 1000, 2)
     engine.search(MEANING_QUERIES[0])
     engine.search(PHOTO_QUERIES[0])
-    cold = {}
-    for label, queries in [
-        ("name", [f"doc-{rng.r.randrange(70000):06d}" for _ in range(NAME_QUERIES)]),
-        ("keywords", [f"uniquetoken{rng.r.randrange(args.texts)}" for _ in range(WORD_QUERIES)]),
+
+    name_queries = [f"doc-{rng.r.randrange(70000):06d}" for _ in range(NAME_QUERIES)]
+    word_queries = [f"uniquetoken{rng.r.randrange(args.texts)}" for _ in range(WORD_QUERIES)]
+    kinds = [
+        ("name", name_queries),
+        ("keywords", word_queries),
         ("meaning", MEANING_QUERIES),
         ("photos", PHOTO_QUERIES),
-    ]:
-        firsts = []
-        lasts = []
-        for query in queries:
-            first, last = engine.search(query)
-            firsts.append(first)
-            lasts.append(last)
-        cold[label] = stats(firsts)
-        details[f"{label}_complete"] = stats(lasts)
-        rows[f"{label}_first_median_ms"] = cold[label]["median_ms"]
-        rows[f"{label}_first_p95_ms"] = cold[label]["p95_ms"]
-        rows[f"{label}_first_worst_ms"] = cold[label]["worst_ms"]
+    ]
+    for label, queries in kinds:
+        samples = [engine.search(q) for q in queries]
+        details[f"{label}_complete_photos_on_ms"] = stats([s["complete"] for s in samples])
+        if label == "name":
+            name_first = stats([s["first"] for s in samples])
+            details["name_complete_ms"] = stats([s["complete"] for s in samples])
+            rows["name_first_median_ms"] = name_first["median_ms"]
+            rows["name_first_p95_ms"] = name_first["p95_ms"]
+            rows["name_first_worst_ms"] = name_first["worst_ms"]
+        elif label == "keywords":
+            contents = [s["contents"] for s in samples]
+            if any(c is None for c in contents):
+                raise RuntimeError("a keyword query found no match inside a file")
+            kw = stats(contents)
+            rows["keywords_contents_median_ms"] = kw["median_ms"]
+            rows["keywords_contents_p95_ms"] = kw["p95_ms"]
+            rows["keywords_contents_worst_ms"] = kw["worst_ms"]
+        else:
+            done = stats([s["complete"] for s in samples])
+            rows[f"{label}_complete_median_ms"] = done["median_ms"]
+            rows[f"{label}_complete_p95_ms"] = done["p95_ms"]
+            rows[f"{label}_complete_worst_ms"] = done["worst_ms"]
+
+    # Where the time goes: the same queries with photos switched off in the search. If the
+    # final reply drops to a few milliseconds, the picture text model is what takes the time.
+    for label, queries in kinds:
+        off = [engine.search(q, photos=False)["complete"] for q in queries]
+        details[f"{label}_complete_photos_off_ms"] = stats(off)
     rows["memory_after_search_mb"] = round(rss_mb(engine.proc.pid), 1)
 
     # Idle CPU: the engine does nothing for 30 seconds, and the CPU it uses is counted.
-    before = cpu_seconds(engine.proc.pid)
+    before_cpu = cpu_seconds(engine.proc.pid)
     time.sleep(30)
-    used = cpu_seconds(engine.proc.pid) - before
-    rows["idle_cpu_30s_s"] = round(used, 2)
+    rows["idle_cpu_30s_s"] = round(cpu_seconds(engine.proc.pid) - before_cpu, 2)
 
     if args.wait_unload:
         print("waiting for the models to unload (about 11 minutes) ...", flush=True)
@@ -597,40 +629,41 @@ def run_measurements(args):
         details["memory_after_unload_mb"] = "not measured: the models unload after 10 minutes idle; give --wait-unload"
 
     engine.stop()
-    machine_info = machine()
-    machine_info["load_1min_after"] = os.getloadavg()[0]
-    machine_info["power_after"] = power_state()
-    details["machine"] = machine_info
+    details["machine"]["load_1min_after"] = os.getloadavg()[0]
+    details["machine"]["power_after"] = power_state()
     return results
+
+
+# Rows that are only reported, with no limit: the worst of a few samples is too noisy.
+REPORT_ONLY_SUFFIX = "_worst_ms"
 
 
 def markdown(results, limits_check):
     rows = results["rows"]
-    lines = [
-        "| Measure | Result |",
-        "|---|---|",
-    ]
+    details = results["details"]
+    lines = ["| Measure | Result |", "|---|---|"]
     order = [
         ("start_empty_s", "Start with an empty index, until it answers (s)"),
         ("idle_memory_empty_mb", "Idle memory at start, empty index (MB, RSS)"),
         ("names_per_s", "Indexing: names (files a second)"),
-        ("text_per_s", "Indexing: text (files a second)"),
+        ("text_per_s", "Indexing: text (files a second, with meaning jobs alongside)"),
+        ("meaning_per_s", "Indexing: meaning (files a second, 20 s window)"),
         ("photos_per_s", "Indexing: pictures (pictures a second)"),
         ("start_full_s", "Start with the full index, until it answers (s)"),
         ("idle_memory_full_mb", "Idle memory at start, full index (MB, RSS)"),
-        ("first_search_cold_ms", "First search after start, models loaded by it (ms)"),
-        ("name_first_median_ms", "Name results, first reply: median (ms)"),
-        ("name_first_p95_ms", "Name results, first reply: p95 (ms)"),
-        ("name_first_worst_ms", "Name results, first reply: worst (ms)"),
-        ("keywords_first_median_ms", "Names and keywords, first reply: median (ms)"),
-        ("keywords_first_p95_ms", "Names and keywords, first reply: p95 (ms)"),
-        ("keywords_first_worst_ms", "Names and keywords, first reply: worst (ms)"),
-        ("meaning_first_median_ms", "Meaning, first reply: median (ms)"),
-        ("meaning_first_p95_ms", "Meaning, first reply: p95 (ms)"),
-        ("meaning_first_worst_ms", "Meaning, first reply: worst (ms)"),
-        ("photos_first_median_ms", "Photos, first reply: median (ms)"),
-        ("photos_first_p95_ms", "Photos, first reply: p95 (ms)"),
-        ("photos_first_worst_ms", "Photos, first reply: worst (ms)"),
+        ("cold_search_complete_ms", "First search after start, complete reply, models loading (ms)"),
+        ("name_first_median_ms", "Name matches, first reply: median (ms)"),
+        ("name_first_p95_ms", "Name matches, first reply: p95 (ms)"),
+        ("name_first_worst_ms", "Name matches, first reply: worst (ms)"),
+        ("keywords_contents_median_ms", "Matches inside files (keywords), reply with them: median (ms)"),
+        ("keywords_contents_p95_ms", "Matches inside files (keywords), reply with them: p95 (ms)"),
+        ("keywords_contents_worst_ms", "Matches inside files (keywords), reply with them: worst (ms)"),
+        ("meaning_complete_median_ms", "Meaning, complete reply: median (ms)"),
+        ("meaning_complete_p95_ms", "Meaning, complete reply: p95 (ms)"),
+        ("meaning_complete_worst_ms", "Meaning, complete reply: worst (ms)"),
+        ("photos_complete_median_ms", "Photos, complete reply: median (ms)"),
+        ("photos_complete_p95_ms", "Photos, complete reply: p95 (ms)"),
+        ("photos_complete_worst_ms", "Photos, complete reply: worst (ms)"),
         ("memory_after_search_mb", "Memory after the searches (MB, RSS)"),
         ("memory_after_unload_mb", "Memory after the models unload (MB, RSS)"),
         ("idle_cpu_30s_s", "CPU used while idle for 30 s (s)"),
@@ -639,19 +672,22 @@ def markdown(results, limits_check):
         if key in rows:
             lines.append(f"| {label} | {rows[key]} |")
         else:
-            note = results["details"].get(key, "not measured")
-            lines.append(f"| {label} | {note} |")
+            lines.append(f"| {label} | {details.get(key, 'not measured')} |")
     lines.append("")
-    lines.append("| Last reply of each search (all results) | Median | p95 | Worst |")
-    lines.append("|---|---|---|---|")
+    lines.append("Complete reply of each search, with photos on and off in the search (ms, median / p95):")
+    lines.append("")
+    lines.append("| Kind | Photos on | Photos off |")
+    lines.append("|---|---|---|")
     for label in ["name", "keywords", "meaning", "photos"]:
-        done = results["details"].get(f"{label}_complete")
-        if done:
-            lines.append(f"| {label} | {done['median_ms']} ms | {done['p95_ms']} ms | {done['worst_ms']} ms |")
+        on = details.get(f"{label}_complete_photos_on_ms")
+        off = details.get(f"{label}_complete_photos_off_ms")
+        if on and off:
+            lines.append(
+                f"| {label} | {on['median_ms']} / {on['p95_ms']} | {off['median_ms']} / {off['p95_ms']} |"
+            )
     lines.append("")
-    for key in ["text_note"]:
-        if key in results["details"]:
-            lines.append(results["details"][key])
+    if "text_note" in details:
+        lines.append(details["text_note"])
     lines.append("")
     if limits_check["over"]:
         lines.append("Rows over their limit: " + ", ".join(limits_check["over"]))
@@ -676,20 +712,39 @@ def check_limits(rows, limits):
     return {"checked": checked, "over": over}
 
 
+# The smallest limit given to a time row whose measured value is small. A few milliseconds
+# would fail by chance, so time rows get at least 10 ms, and seconds rows at least 0.5 s.
+MS_FLOOR = 10.0
+SECONDS_FLOOR = 0.5
+
+
 def baseline_from(rows, existing):
-    """Limits for a first run: 1.5 times the value, or the target that the architecture sets."""
+    """Limits for a run: 1.5 times the value (a fraction for indexing rates), with floors, and
+    the targets of the architecture where a row has one. Worst rows get no limit."""
     out = {"provisional": True, "rows": {}}
     for key, value in rows.items():
+        if key.endswith(REPORT_ONLY_SUFFIX):
+            continue
         if key in existing.get("rows", {}) and "target" in existing["rows"][key]:
             out["rows"][key] = dict(existing["rows"][key])
             continue
         if key.endswith("_per_s"):
             out["rows"][key] = {"min": round(value / 1.5, 2), "basis": "value / 1.5, provisional"}
+            continue
+        if key.endswith("_ms"):
+            floor = MS_FLOOR
+        elif key.endswith("_s"):
+            floor = SECONDS_FLOOR
         else:
-            # A value of 0 (no CPU time at all, say) would make any real use a failure, so a
-            # floor keeps the limit meaningful.
-            limit = max(value * 1.5, FLOORS.get(key, 0))
-            out["rows"][key] = {"max": round(limit, 2), "basis": "value * 1.5, provisional, with a floor"}
+            floor = 0.0
+        if key == "idle_cpu_30s_s":
+            floor = max(floor, 0.5)
+        limit = max(value * 1.5, floor)
+        out["rows"][key] = {"max": round(limit, 2), "basis": "value * 1.5, provisional, with a floor"}
+    # Targets that this run does not measure, such as the launcher's hotkey, are kept.
+    for key, rule in existing.get("rows", {}).items():
+        if "target" in rule and key not in out["rows"]:
+            out["rows"][key] = dict(rule)
     return out
 
 
