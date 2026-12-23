@@ -75,7 +75,8 @@ if command -v cc >/dev/null 2>&1; then
     printf 'int webkit_probe(void) { return 0; }\n' > "$work/lib.c"
     printf 'int main(void) { return 0; }\n' > "$work/main.c"
     cc -shared -o "$libdir/libspotcast-test-missing.so.1" "$work/lib.c"
-    cc -o "$appdir/usr/bin/spotcast-launcher" "$work/main.c" -L"$libdir" \
+    # Ubuntu's linker leaves out a library that is not used, unless told to keep it.
+    cc -o "$appdir/usr/bin/spotcast-launcher" "$work/main.c" -Wl,--no-as-needed -L"$libdir" \
         -l:libspotcast-test-missing.so.1 -Wl,-rpath,"$libdir"
     rm -r "$libdir"
     set +e

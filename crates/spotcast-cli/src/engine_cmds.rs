@@ -520,7 +520,9 @@ mod engine_command_tests {
         let dir = tempfile::tempdir().unwrap();
         let me = dir.path().join("spotcast");
         std::fs::write(&me, b"x").unwrap();
-        let engine = dir.path().join("spotcastd");
+        let engine = dir
+            .path()
+            .join(format!("spotcastd{}", std::env::consts::EXE_SUFFIX));
         std::fs::write(&engine, b"x").unwrap();
         let (program, args) = engine_command_for(&me, None, None).unwrap();
         assert_eq!(program, engine);
