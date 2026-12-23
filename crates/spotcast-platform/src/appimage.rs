@@ -79,9 +79,27 @@ pub fn engine_hint(appimage: Option<&Path>) -> String {
     }
 }
 
+/// The command line's name, for a message that also has [`engine_hint`]: `spotcast`, or inside an
+/// AppImage the name of its file, so that both commands in the message work without the links.
+pub fn command_hint(appimage: Option<&Path>) -> String {
+    match appimage {
+        Some(file) => file_name(file),
+        None => "spotcast".to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_hints_name_the_appimage_file_inside_one() {
+        let file = Path::new("/apps/Spotcast.AppImage");
+        assert_eq!(engine_hint(Some(file)), "Spotcast.AppImage engine");
+        assert_eq!(command_hint(Some(file)), "Spotcast.AppImage");
+        assert_eq!(engine_hint(None), "spotcastd");
+        assert_eq!(command_hint(None), "spotcast");
+    }
 
     #[test]
     fn a_program_inside_appdir_is_in_the_appimage() {

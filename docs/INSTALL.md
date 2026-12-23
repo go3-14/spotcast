@@ -172,4 +172,5 @@ The socket, in `$XDG_RUNTIME_DIR/spotcast`, goes away when you log out. Nothing 
 **What is kept if you skip a step:** without step 1, the service file stays in
 `~/.config/systemd/user/spotcast.service` and the engine tries to start at login. Without step 2,
 the program stays. Without step 3, the index and the models (up to about 750 MB) stay in
-`~/.local/share/spotcast`, and so do the window's web files. Step 4 is never done for you.
+`~/.local/share/spotcast`, and the window's web files in `~/.local/share/io.github.go3-14.spotcast`.
+Step 4 is never done for you.

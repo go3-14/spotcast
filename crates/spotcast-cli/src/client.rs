@@ -11,8 +11,8 @@ use spotcast_proto::{Body, PROTOCOL, ReplyBody, Request, encode_line, parse_repl
 #[derive(Debug)]
 pub struct NotRunning;
 
-/// What to tell the user when the engine is not running. Inside an AppImage the start command
-/// names the AppImage file, because `spotcastd` is not on the user's search path there.
+/// What to tell the user when the engine is not running. Inside an AppImage both commands
+/// name the AppImage file, because the programs in it are not on the user's search path.
 pub fn not_running_message() -> String {
     let me = std::env::current_exe().ok();
     let appimage = me.as_deref().and_then(|me| {
@@ -23,8 +23,9 @@ pub fn not_running_message() -> String {
         )
     });
     format!(
-        "The engine is not running. Start it with `{}`, or run `spotcast service install` to start it at login.",
-        appimage::engine_hint(appimage.as_deref())
+        "The engine is not running. Start it with `{}`, or run `{} service install` to start it at login.",
+        appimage::engine_hint(appimage.as_deref()),
+        appimage::command_hint(appimage.as_deref())
     )
 }
 
