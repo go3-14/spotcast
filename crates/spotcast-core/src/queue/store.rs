@@ -6,7 +6,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use super::{ClaimedJob, FailedJob, QueueStatus};
 use crate::error::Result;
 use crate::files::FileEntry;
-use crate::jobs::JobKind;
+use crate::jobs::{JobKind, MISSING_LONG, MISSING_ONCE, MISSING_TWICE, PARKED_BELOW};
 
 /// Seconds to wait after the first, second and third failure.
 pub(super) const RETRY_DELAYS: [i64; 3] = [10, 60, 600];
@@ -71,6 +71,15 @@ fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
     })
 }
 
+/// The next job to run. Jobs of unreachable folders are below the range it reads.
+fn first_sql(kinds: &[JobKind]) -> String {
+    format!(
+        "{SELECT_JOB} WHERE j.state = 'queued' AND j.priority > {PARKED_BELOW} \
+         AND j.not_before <= ?1 AND j.kind IN ({}) ORDER BY j.priority DESC, j.id LIMIT 1",
+        kind_list(kinds)
+    )
+}
+
 /// Picks the next batch and marks it running. `max_batch` gives the batch size for a kind.
 pub(super) fn claim(
     tx: &Transaction<'_>,
@@ -78,11 +87,7 @@ pub(super) fn claim(
     kinds: &[JobKind],
     max_batch: impl Fn(JobKind) -> usize,
 ) -> Result<Vec<ClaimedJob>> {
-    let sql = format!(
-        "{SELECT_JOB} WHERE j.state = 'queued' AND j.not_before <= ?1 AND j.kind IN ({}) \
-         ORDER BY j.priority DESC, j.id LIMIT 1",
-        kind_list(kinds)
-    );
+    let sql = first_sql(kinds);
     let Some(first) = tx.query_row(&sql, [now], read_row).optional()? else {
         return Ok(Vec::new());
     };
@@ -163,6 +168,28 @@ pub(super) fn release_running(tx: &Transaction<'_>, until: i64) -> Result<()> {
     Ok(())
 }
 
+/// `release` for a job whose file is not at its path. The wait grows with each look,
+/// from one minute to ten and then an hour.
+pub(super) fn release_missing(tx: &Transaction<'_>, job: &ClaimedJob, now: i64) -> Result<()> {
+    tx.execute(
+        "UPDATE jobs SET state = 'queued', attempts = attempts - 1, \
+         not_before = ?1 + CASE WHEN last_error = ?4 THEN 600 \
+           WHEN last_error IN (?5, ?6) THEN 3600 ELSE 60 END, \
+         last_error = CASE WHEN last_error = ?4 THEN ?5 \
+           WHEN last_error IN (?5, ?6) THEN ?6 ELSE ?4 END \
+         WHERE id = ?2 AND generation = ?3",
+        params![
+            now,
+            job.id,
+            job.generation,
+            MISSING_ONCE,
+            MISSING_TWICE,
+            MISSING_LONG
+        ],
+    )?;
+    Ok(())
+}
+
 /// Queues the job again after a delay, or marks it failed. Does nothing if the job
 /// was queued again or removed in the meantime.
 pub(super) fn mark_failed(
@@ -212,16 +239,21 @@ pub(super) fn recover(tx: &Transaction<'_>, now: i64) -> Result<usize> {
 /// The earliest time a queued job with a handler becomes due.
 pub(super) fn next_due(conn: &Connection, kinds: &[JobKind]) -> Result<Option<i64>> {
     let sql = format!(
-        "SELECT min(not_before) FROM jobs WHERE state = 'queued' AND kind IN ({})",
+        "SELECT min(not_before) FROM jobs \
+         WHERE state = 'queued' AND priority > {PARKED_BELOW} AND kind IN ({})",
         kind_list(kinds)
     );
     Ok(conn.query_row(&sql, [], |row| row.get(0))?)
 }
 
-/// Jobs of one kind that are queued or running, blocked or not.
+/// Jobs of one kind that are queued or running, blocked or not. Those of unreachable
+/// folders do not count.
 pub(super) fn left(conn: &Connection, kind: JobKind) -> Result<u64> {
     let n: i64 = conn.query_row(
-        "SELECT count(*) FROM jobs WHERE kind = ?1 AND state IN ('queued', 'running')",
+        &format!(
+            "SELECT count(*) FROM jobs WHERE kind = ?1 AND state IN ('queued', 'running') \
+             AND priority > {PARKED_BELOW}"
+        ),
         [kind.as_str()],
         |row| row.get(0),
     )?;
@@ -230,8 +262,10 @@ pub(super) fn left(conn: &Connection, kind: JobKind) -> Result<u64> {
 
 /// One pass over the table. The count of jobs is small next to the work each one does.
 pub(super) fn counts(conn: &Connection, not_ready: &[JobKind]) -> Result<QueueStatus> {
-    let mut stmt = conn
-        .prepare_cached("SELECT state, attempts > 0, kind, count(*) FROM jobs GROUP BY 1, 2, 3")?;
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT state, attempts > 0, kind, count(*), priority <= {PARKED_BELOW} \
+         FROM jobs GROUP BY 1, 2, 3, 5"
+    ))?;
     let mut rows = stmt.query([])?;
     let mut status = QueueStatus::default();
     while let Some(row) = rows.next()? {
@@ -240,6 +274,10 @@ pub(super) fn counts(conn: &Connection, not_ready: &[JobKind]) -> Result<QueueSt
         let kind: String = row.get(2)?;
         let count = u64::try_from(row.get::<_, i64>(3)?).unwrap_or(0);
         let kind = kind.parse::<JobKind>().ok();
+        if row.get(4)? && state == "queued" {
+            status.blocked += count;
+            continue;
+        }
         if kind == Some(JobKind::Embed) {
             // Meaning jobs have their own count, and a failed one is not a failed file.
             match state.as_str() {
@@ -315,4 +353,41 @@ pub(super) fn retry_failed(tx: &Transaction<'_>) -> Result<u64> {
         [],
     )?;
     Ok(n as u64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::test_support::temp_db;
+
+    /// The claim must walk the index in order, however many jobs there are.
+    #[test]
+    fn the_claim_reads_the_index_in_order_and_never_sorts() {
+        let (_dir, db) = temp_db();
+        db.write(|tx| {
+            tx.execute_batch(
+                "INSERT INTO folders (path, added_at) VALUES ('/f', 0); \
+                 WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100000) \
+                 INSERT INTO files (folder_id, path, name, kind, size, mtime_ns) \
+                 SELECT 1, '/f/' || i, i, 'text', 1, 1 FROM n; \
+                 INSERT INTO jobs (file_id, kind) SELECT id, 'text' FROM files;",
+            )?;
+            crate::jobs::park(tx, 1, true)?;
+            Ok(())
+        })
+        .unwrap();
+        let conn = db.reader().unwrap();
+        let sql = format!("EXPLAIN QUERY PLAN {}", first_sql(&[JobKind::Text]));
+        let mut stmt = conn.prepare(&sql).unwrap();
+        let plan: Vec<String> = stmt
+            .query_map([0], |r| r.get(3))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert!(
+            plan[0].contains("jobs_next (state=? AND priority>?)"),
+            "{plan:?}"
+        );
+        assert!(!plan.iter().any(|l| l.contains("TEMP B-TREE")), "{plan:?}");
+    }
 }

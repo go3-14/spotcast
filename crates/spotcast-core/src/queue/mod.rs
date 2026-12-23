@@ -24,7 +24,6 @@ use speed::Meters;
 pub use worker::Worker;
 
 /// How long a job waits for the scanner to see where its file went.
-const MISSING_FILE_WAIT: i64 = 60;
 /// How long a job waits before it tries again to write to a full disk.
 const FULL_DISK_WAIT: i64 = 30;
 const PAUSED_KEY: &str = "indexing_paused";
@@ -459,9 +458,7 @@ impl Queue {
     ) -> Result<()> {
         let now = self.clock.now();
         if self.is_waiting_for_scan(job) {
-            return self
-                .db
-                .write(|tx| store::release(tx, job, now + MISSING_FILE_WAIT));
+            return self.db.write(|tx| store::release_missing(tx, job, now));
         }
         match result {
             Err(JobError::Temporary(_)) if check::full_disks() != full => self

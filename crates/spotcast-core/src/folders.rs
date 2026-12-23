@@ -150,6 +150,10 @@ pub fn set_state(tx: &Transaction<'_>, id: i64, state: FolderState) -> Result<bo
         "UPDATE folders SET state = ?2 WHERE id = ?1 AND state != ?2",
         (id, state.as_str()),
     )?;
+    if changed > 0 {
+        let parked = matches!(state, FolderState::Unavailable | FolderState::Emptied);
+        crate::jobs::park(tx, id, parked)?;
+    }
     Ok(changed > 0)
 }
 
