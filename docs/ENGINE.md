@@ -260,22 +260,37 @@ Every reader of a file has limits, and a file that breaks one is refused. For a 
 | DOCX, PPTX | Text read | 32 MiB | Refused as too large |
 | DOCX, PPTX | XML nesting | 256 | Refused as damaged |
 | Pictures and previews | File size read | 256 MiB (`MAX_FILE_BYTES`) | Refused as too large |
-| Pictures and previews | Decoded picture | 640 MiB (`MAX_ALLOC`), at most 30,000 px a side | Refused before it is allocated |
+| Pictures and previews | Decoded picture, with its 8-bit copy | 640 MiB (`MAX_ALLOC`), at most 30,000 px a side | Refused before it is allocated, if the picture or its conversion would not fit |
+| Pictures and previews | Quarter turn (EXIF 5 to 8) | a second copy must fit in the 640 MiB | Otherwise the picture is halved (2 x 2 average) first; the size shown is still the original's |
 | Pictures and previews | JPEG work | scans times pixels, at most 8 x 10^9 | Refused: too many scans |
 | Pictures and previews | Progressive JPEG | at most 100 megapixels | Refused: too large |
 | PDF child | Time for one file | 120 s | Child killed; file fails |
 | PDF child | Time for one page render | 30 s | Child killed; page has no text |
 | PDF child | Memory (address space) | 1 GiB, set by the child first thing (Linux) | Allocation fails; child dies, file fails |
+| PDF child | Core dump | none: the child is made not dumpable first (Linux) | A crash leaves no dump of the file's contents |
 | PDF child | Output line | 8 MiB | Child killed |
 | PDF child | Text of one file | 32 MiB | Child killed |
 
-Named pipes, sockets and devices are never read. The files are opened without blocking (`spotcast-platform`, `regular::open_regular`), and the open file must be a regular file. This matters when a file is replaced after the scan.
+Named pipes, sockets and devices are never read. The files are opened without blocking (`spotcast-platform`, `regular::open_regular`), and the open file must be a regular file. This matters when a file is replaced after the scan. The jobs are tested end to end for this: a text file, a PDF and a picture replaced by a pipe after the scan end their jobs, lose their old text, and the next file is read.
 
-**Budget for one picture.** The file bytes and the decoded picture are held together: at most 256 MiB and 640 MiB, so about 0.9 GiB. Measured on the development laptop (release): a 200 megapixel baseline JPEG from a phone took 0.58 s with a peak of 0.64 GB; a 100 megapixel RGBA PNG took 0.30 s with a peak of 0.38 GB. A progressive JPEG keeps every coefficient, so a 200 megapixel one peaked at 1.2 GB; that is why progressive JPEGs over 100 megapixels are refused.
+A folder whose `.gitignore`, `.ignore` or `.git/info/exclude` is not a regular file (and not a folder) is not entered by the scan. Its entries, and the entries below it, are kept as they were. A `.gitignore` that is a folder is ignored as before.
+
+**Budget for one picture.** The file bytes and the decoded picture are held together: at most 256 MiB and 640 MiB, so under 1 GiB. The picture is decoded into its own format, then converted to 8-bit RGB, which needs a copy while the original is held; so a 16-bit picture is refused before decoding when its picture and its 8-bit copy would not fit together in 640 MiB (about 74 megapixels for RGB16, 55 for RGBA16). Stored and shown sizes are always the original's, after rotation, and the pixels may be half-size only when a quarter turn would need a second copy that does not fit.
+
+Measured (release, one process per row, so that each peak is its own; "peak rise" is the rise of the process's peak memory over the memory before the decode, including the file bytes; from a run on the development laptop):
+
+| Picture (each in its own process) | Size reported | Time | Peak rise |
+|---|---|---|---|
+| 200 MP baseline JPEG, orientation 1 (25 MB file) | 17320 x 11547 | 0.45 s | 625 MiB |
+| 200 MP baseline JPEG, orientation 6 (picture halved first) | 11547 x 17320 | 0.79 s | 625 MiB |
+| 100 MP RGBA PNG, 8 bits | 10000 x 10000 | 0.34 s | 382 MiB |
+| 16-bit RGB PNG at the limit (74.0 MP) | 8600 x 8600 | 0.51 s | 635 MiB |
+| 16-bit RGBA PNG at the limit (54.8 MP) | 7400 x 7400 | 0.73 s | 627 MiB |
+| Progressive 99 MP JPEG, orientation 6 | 9000 x 11000 | 0.96 s | 583 MiB |
+
+Before the halving, a 200 MP JPEG with orientation 6 made a second full copy and was not measured at that size; a progressive JPEG over 100 megapixels is refused, as it peaked at 1.2 GB for 200 MP. The 200 MP orientation 6 row was measured after the halved buffer was shrunk to its size (before that, 742 MiB).
 
 **Fuzz results** (release, seed 0x5EED2026, one run): 100,000 cases each for plain text, DOCX and PPTX, and for pictures; 5,000 PDFs. The worst case took 42 ms for text, 32 ms for PPTX, 19 ms for DOCX and 8 ms for pictures. No case aborted, hung or was slower than 10 s. Of the first 3,000 picture cases, about 28% decoded. PDFs: 3,506 read, 1,494 refused, none crashed or hung; the worst child took 0.16 s.
-
-**Known gap.** A `.gitignore` that is a named pipe blocks the scan, because the ignore rules of the walker open it with a plain open. The test `a_gitignore_that_is_a_named_pipe_does_not_block_the_scan` in `hostile_folders` shows it (it is ignored until the walker is fixed). A `.gitignore` of any size is read whole by the same walker; 2 MB with 200,000 rules scanned in 0.6 s.
 
 ## Messages
 
