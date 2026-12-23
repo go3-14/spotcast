@@ -142,6 +142,10 @@ def cpu_seconds(pid):
     return (int(fields[11]) + int(fields[12])) / CLOCK_TICKS
 
 
+# Every engine this run started, so that an error stops them all rather than leaving them running.
+RUNNING = []
+
+
 class Engine:
     """One `spotcastd` process, with its own data folder and socket."""
 
@@ -176,6 +180,7 @@ class Engine:
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
+        RUNNING.append(self)
         deadline = began + timeout
         while True:
             if self.proc.poll() is not None:
@@ -272,6 +277,8 @@ class Engine:
             self.proc.kill()
             self.proc.wait()
         self.proc = None
+        if self in RUNNING:
+            RUNNING.remove(self)
 
     def wait_for(self, check, what, timeout=1800.0):
         """Polls `status` until `check(status)` is true. Returns the seconds it took."""
@@ -706,7 +713,11 @@ def main():
     args.data_db_dir = lambda: os.path.join(args.work, "data")
 
     started = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    results = run_measurements(args)
+    try:
+        results = run_measurements(args)
+    finally:
+        for engine in list(RUNNING):
+            engine.stop()
     results["started"] = started
 
     existing = {}
