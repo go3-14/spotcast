@@ -79,6 +79,8 @@ export interface FileItem {
   reason: string;
   /** The other ways a picture was found, when it also looks like the query. */
   also: string[];
+  /** How well a picture looks like the query (higher is better); null for a file. */
+  score: number | null;
   sig: string;
 }
 
@@ -109,6 +111,12 @@ export interface State {
   /** The rows on screen. While `pending` they belong to an older query. */
   sections: Sections;
   selectedKey: string | null;
+  /**
+   * The user has moved or clicked the selection since the newest query. Until then the first
+   * row is selected, also after the last reply moves rows; after that the selection stays on
+   * the user's item.
+   */
+  touched: boolean;
   /** The newest query's last reply has come. */
   complete: boolean;
   /** No reply of the newest query has come yet. */
@@ -139,6 +147,7 @@ export const initialState: State = {
   view: "all",
   sections: { apps: [], files: [], photos: [] },
   selectedKey: null,
+  touched: false,
   complete: false,
   pending: true,
   enterPending: false,
@@ -178,6 +187,7 @@ export function fileItem(file: WireFile, kind: "file" | "photo"): FileItem {
     heading: file.heading?.trim() || null,
     reason: file.reason,
     also: file.also ?? [],
+    score: file.score ?? null,
     sig: JSON.stringify(file),
   };
 }
@@ -212,18 +222,32 @@ function unique(items: Item[]): Item[] {
 }
 
 /**
+ * The Photos grid in visual order: highest score first over the results that look like the query
+ * and the photos together. Items without a score go last, in the order they came.
+ */
+export function byScore(items: Item[]): Item[] {
+  const score = (item: Item) => (item.kind === "app" || item.score === null ? -Infinity : item.score);
+  return items
+    .map((item, index) => ({ item, index }))
+    .sort((a, b) => score(b.item) - score(a.item) || a.index - b.index)
+    .map(({ item }) => item);
+}
+
+/**
  * The rows of a reply. The Files list has every result. The Photos grid has the results that
- * look like the query, in their order, then the photos that were not in the results.
+ * look like the query and the photos that were not in the results, in visual order (see byScore).
  */
 function fresh(reply: WireReply): Sections {
   const items = reply.items ?? [];
   return {
     apps: unique((reply.apps ?? []).map(appItem)),
     files: unique(items.map((f) => fileItem(f, "file"))),
-    photos: unique([
-      ...items.filter(looksLike).map((f) => fileItem(f, "photo")),
-      ...(reply.photos ?? []).map((f) => fileItem(f, "photo")),
-    ]),
+    photos: byScore(
+      unique([
+        ...items.filter(looksLike).map((f) => fileItem(f, "photo")),
+        ...(reply.photos ?? []).map((f) => fileItem(f, "photo")),
+      ]),
+    ),
   };
 }
 
@@ -378,6 +402,7 @@ export function reduce(state: State, action: Action): State {
         ...state,
         query: action.query,
         generation: action.generation,
+        touched: false,
         complete: false,
         pending: true,
         enterPending: false,
@@ -405,15 +430,18 @@ export function reduce(state: State, action: Action): State {
       }
       // The last reply can move a picture that the text and the look both found: then the rows
       // take its order. Any other reply keeps the rows where they are.
+      // The grid is in visual order, which the last reply can change, so it takes the last reply's order.
       const last = reply.complete && (reply.items ?? []).some((f) => (f.also ?? []).length > 0);
       const sections: Sections = {
         apps: mergeSection(state.sections.apps, incoming.apps, state.selectedKey, last),
         files: mergeSection(state.sections.files, incoming.files, state.selectedKey, last),
-        photos: mergeSection(state.sections.photos, incoming.photos, state.selectedKey, last),
+        photos: mergeSection(state.sections.photos, incoming.photos, state.selectedKey, reply.complete),
       };
       const next: State = { ...state, sections, complete: reply.complete };
-      // Nothing was selected, so there was nothing to keep: take the first row.
-      if (next.selectedKey === null) next.selectedKey = firstKey(next);
+      // Until the user moves or clicks, the first row is selected: the rows may have moved. After
+      // that the selection stays on its item, and only falls back to the first row if it is gone.
+      const kept = visibleItems(next).some((item) => item.key === next.selectedKey);
+      if (!state.touched || !kept) next.selectedKey = firstKey(next);
       return next;
     }
     case "expire": {
@@ -433,17 +461,17 @@ export function reduce(state: State, action: Action): State {
       return next;
     }
     case "select": {
-      if (state.pending || state.selectedKey === action.key) return state;
+      if (state.pending) return state;
       if (!visibleItems(state).some((item) => item.key === action.key)) return state;
-      return { ...state, selectedKey: action.key };
+      return { ...state, touched: true, selectedKey: action.key };
     }
     case "move": {
       if (state.pending) return state;
       const items = visibleItems(state);
       const current = items.findIndex((item) => item.key === state.selectedKey);
       const index = moveIndex(items, current, action.motion, action.page, action.columns);
-      const key = items[index]?.key ?? null;
-      return key === null || key === state.selectedKey ? state : { ...state, selectedKey: key };
+      const key = items[index]?.key ?? state.selectedKey;
+      return { ...state, touched: true, selectedKey: key };
     }
     case "enter": {
       if (state.pending) return { ...state, enterPending: true };

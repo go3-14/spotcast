@@ -120,6 +120,9 @@ describe("the label of each reason, with and without the look", () => {
     ["contents", ["looks_like"], "Text in picture, looks like it"],
     ["meaning", [], "Similar meaning"],
     ["meaning", ["looks_like"], "Similar meaning, looks like it"],
+    // Found by its text as well: "Similar meaning" is left out, `also` keeps it.
+    ["meaning", ["contents"], "Text in picture"],
+    ["meaning", ["contents", "looks_like"], "Text in picture, looks like it"],
     ["path", [], "Path"],
     ["path", ["looks_like"], "Path, looks like it"],
     ["similar_name", [], "Similar name"],
@@ -147,5 +150,57 @@ describe("the selection on a picture that the last reply moves into the files", 
     s = reduce(s, { type: "move", motion: "up", page: 5, columns: 5 });
     s = reduce(s, { type: "move", motion: "up", page: 5, columns: 5 });
     expect(selectedItem(s)?.key).toBe("file:1");
+  });
+});
+
+describe("the selection while replies arrive", () => {
+  it("is the first row after the last reply, when the user has not moved it", () => {
+    let s = run([query, reply(false, [text(1), text(3)])]);
+    s = reduce(s, reply(true, [blended(9), text(1), text(3)]));
+    expect(keys(s)[0]).toBe("photo:9");
+    expect(selectedItem(s)?.key).toBe("photo:9");
+  });
+
+  it("stays on the row the user chose, when a later reply moves it", () => {
+    let s = run([query, reply(false, [text(1), text(3)])]);
+    s = reduce(s, { type: "select", key: "file:3" });
+    s = reduce(s, reply(true, [blended(9), text(1), text(3)]));
+    expect(selectedItem(s)?.key).toBe("file:3");
+  });
+
+  it("is kept when the user has moved with the arrow keys, not only clicked", () => {
+    let s = run([query, reply(false, [text(1), text(3)])]);
+    s = reduce(s, { type: "move", motion: "down", page: 5, columns: 5 });
+    s = reduce(s, reply(true, [blended(9), text(1), text(3)]));
+    expect(selectedItem(s)?.key).toBe("file:3");
+  });
+
+  it("Enter after the last reply opens the first row, or the row the user chose", () => {
+    let s = run([query, reply(false, [text(1), text(3)])]);
+    s = reduce(s, reply(true, [blended(9), text(1), text(3)]));
+    s = reduce(s, { type: "enter" });
+    expect(s.toActivate?.key).toBe("photo:9");
+
+    let t = run([query, reply(false, [text(1), text(3)])]);
+    t = reduce(t, { type: "select", key: "file:3" });
+    t = reduce(t, reply(true, [blended(9), text(1), text(3)]));
+    t = reduce(t, { type: "enter" });
+    expect(t.toActivate?.key).toBe("file:3");
+  });
+
+  it("is cleared by a new query, so the first row is selected again", () => {
+    let s = run([query, reply(false, [text(1), text(3)])]);
+    s = reduce(s, { type: "select", key: "file:3" });
+    s = reduce(s, { type: "query", query: "next", generation: 2 });
+    s = reduce(s, { type: "reply", reply: { generation: 2, complete: true, items: [text(1), text(3)] } });
+    expect(selectedItem(s)?.key).toBe("file:1");
+  });
+});
+
+describe("the Photos grid is in visual order", () => {
+  it("puts the highest score first over the results that look like the query and the photos", () => {
+    const high = { ...look(8), score: 0.7 } as WireFile;
+    const s = run([query, reply(true, [blended(2)], [look(9), high])]);
+    expect(s.sections.photos.map((i) => i.key)).toEqual(["photo:8", "photo:2", "photo:9"]);
   });
 });

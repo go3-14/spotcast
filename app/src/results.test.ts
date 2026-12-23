@@ -306,13 +306,23 @@ describe("random sequences of replies keep both rules", () => {
             expect(set.has(item.key)).toBe(true);
           }
         }
-        // Rule 1: a reply of the same query never changes the selection, nor the order.
+        // Rule 1: a reply of the same query keeps the rows in their order, except that the last reply
+        // may move the Photos grid into visual order. The selection stays on the user's row; until
+        // the user has moved it, it is the first row.
         if (action.type === "reply" && !before.pending && action.reply.generation === before.generation) {
-          if (before.selectedKey !== null) expect(s.selectedKey).toBe(before.selectedKey);
-          for (const name of ["apps", "files", "photos"] as const) {
+          const finalReply = action.reply.complete;
+          const names = finalReply ? (["apps", "files"] as const) : (["apps", "files", "photos"] as const);
+          for (const name of names) {
             const stay = before.sections[name].map((i) => i.key).filter((k) => s.sections[name].some((i) => i.key === k));
             expect(s.sections[name].map((i) => i.key).slice(0, stay.length)).toEqual(stay);
           }
+          if (before.touched && before.selectedKey !== null && s.sections.photos.concat(s.sections.files).some((i) => i.key === before.selectedKey)) {
+            expect(s.selectedKey).toBe(before.selectedKey);
+          }
+        }
+        // After a reply, until the user has moved or clicked, the first row is selected.
+        if (action.type === "reply" && action.reply.generation === before.generation && !s.pending && !s.touched && s.selectedKey !== null) {
+          expect(s.selectedKey).toBe(visibleItems(s)[0]?.key ?? null);
         }
         // The selection is always a row that is shown (never stale or invisible).
         if (s.selectedKey !== null && !s.pending) {

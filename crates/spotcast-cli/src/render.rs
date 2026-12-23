@@ -86,9 +86,13 @@ pub fn picture_labels(item: &ResultItem) -> Option<String> {
         Reason::Path => Some("Path"),
         _ => None,
     };
+    // Found by its text: "Similar meaning" is left out, to keep the label short. `also` keeps every reason.
+    let by_text = std::iter::once(item.reason)
+        .chain(item.also.iter().copied())
+        .any(|way| way == Reason::Contents);
     let mut words: Vec<&str> = Vec::new();
     for way in std::iter::once(item.reason).chain(item.also.iter().copied()) {
-        if way == Reason::LooksLike {
+        if way == Reason::LooksLike || (by_text && way == Reason::Meaning) {
             continue;
         }
         if let Some(word) = usual(way).filter(|w| !words.contains(w)) {
@@ -492,6 +496,23 @@ mod tests {
         assert_eq!(
             picture_labels(&by_meaning).as_deref(),
             Some("Similar meaning, looks like it")
+        );
+        // Found by its text too: "Similar meaning" is left out, `also` keeps it.
+        let mut text_and_meaning = photo("trip.jpg");
+        text_and_meaning.reason = Reason::Meaning;
+        text_and_meaning.also = vec![Reason::Contents, Reason::LooksLike];
+        assert_eq!(
+            picture_labels(&text_and_meaning).as_deref(),
+            Some("Text in picture, looks like it")
+        );
+        assert_eq!(
+            text_and_meaning.also,
+            vec![Reason::Contents, Reason::LooksLike]
+        );
+        text_and_meaning.also = vec![Reason::Contents];
+        assert_eq!(
+            picture_labels(&text_and_meaning).as_deref(),
+            Some("Text in picture")
         );
         let mut by_name = photo("trip.jpg");
         by_name.reason = Reason::Name;

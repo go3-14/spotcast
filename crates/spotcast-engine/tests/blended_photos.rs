@@ -255,6 +255,8 @@ fn photos_tab_with_and_without_picture_text() {
             })
             .collect();
     let mut scored = 0usize;
+    let mut file_rows_all = 0usize;
+    let mut file_rows_scored = 0usize;
     let (mut p5, mut p10, mut mrr) = ([0.0f64; 2], [0.0f64; 2], [0.0f64; 2]);
     let (mut tab_wrong, mut visual_wrong) = (0usize, 0usize);
     let (mut good, mut bad): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
@@ -279,6 +281,7 @@ fn photos_tab_with_and_without_picture_text() {
                 break (items, photos);
             }
         };
+        file_rows_all += items.len();
         let blended: Vec<&ResultItem> = items
             .iter()
             .filter(|i| i.also.contains(&Reason::LooksLike))
@@ -287,6 +290,7 @@ fn photos_tab_with_and_without_picture_text() {
             continue;
         }
         scored += 1;
+        file_rows_scored += items.len();
         // The Photos tab: the results that look like the query, then the photos. The visual
         // order: the same pictures, by score alone.
         let tab: Vec<&ResultItem> = items
@@ -330,6 +334,21 @@ fn photos_tab_with_and_without_picture_text() {
         }
     }
     let n = scored.max(1) as f64;
+    println!(
+        "Files rows per query: {:.2} over all {} queries, {:.2} over the {scored} scored",
+        file_rows_all as f64 / words.len().max(1) as f64,
+        words.len(),
+        file_rows_scored as f64 / n
+    );
+    let keeps = p5[0] >= p5[1] && p10[0] >= p10[1] && mrr[0] >= mrr[1];
+    println!(
+        "rule (tab order kept only if P@5, P@10 and MRR are each no lower than visual): {}",
+        if keeps {
+            "TAB ORDER KEPT"
+        } else {
+            "TAB ORDER FAILS: launcher uses visual score order"
+        }
+    );
     println!(
         "word and pair queries: {} run, {scored} scored (at least one picture found both ways)",
         words.len()

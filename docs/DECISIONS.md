@@ -178,6 +178,16 @@ The lowest score of a resized or cropped copy was 0.88, so copies are far above 
 
 **Why:** a picture that matched two ways was shown twice. Ranking it by both ways puts it where the user will look first, and no other result moves.
 
-**Measured (2026-12-23, `eval/reports/2026-12-23-blended-pictures.md`):** the text search tables are identical to the base. On 195 word and pair queries with a picture found both ways, the Photos tab precision@5 is 0.30 points below the visual order and precision@10 0.10 points below, both within the 1.0-point mark, so the tab order stays. Its MRR is 4.6 points lower (0.572 against 0.619), and 35 queries put a wrong picture first where the visual order had a right one. The 1,000 caption run did not exercise the blend (no caption matched a picture's text).
+**The Photos tab is ordered by looks alone.** At first it showed the results that look like the query, then the other photos. On short queries that put wrong pictures first more often than it helped, so the rule fixed before the last measurement (keep it only if precision at 5, precision at 10 and mean reciprocal rank are all no lower) failed:
 
-**Costs:** `also` is only filled when the picture also looks like the query. Other two-way pictures (for example a picture found by its name and its text, without the look) carry no `also`.
+| 90 short queries with a picture found both ways | Results first | By looks |
+|---|---|---|
+| Precision at 5 | 0.391 | 0.393 |
+| Precision at 10 | 0.339 | 0.334 |
+| Mean reciprocal rank | 0.558 | 0.589 |
+
+**Text in pictures needs three words for meaning search.** Text such as "A" or "8037 8037" matched any query by meaning. This came with text in pictures (#31, pull request #62) and was found here. Over 943 short queries on 1,000 COCO pictures, files whose text has 0 or 1 words of three or more letters were right 2% of the time, with 2 words 4%, 3 words 6% and 4 words 13%; chance is 1.4%. Such text now gets passages only from three words up, and migration 0008 cuts existing ones again. A search showed 15.0 files on average before and 1.4 after. Keyword search is not changed: "STOP" is found by its word.
+
+The 50 text queries give the same tables as before the blend. See [the report](../eval/reports/2026-12-23-blended-pictures.md).
+
+**Costs:** with three words, a match by meaning is still wrong most of the time. A picture with one or two words is not found by a synonym of them. `also` is only filled when the picture also looks like the query. Other two-way pictures (for example a picture found by its name and its text, without the look) carry no `also`.

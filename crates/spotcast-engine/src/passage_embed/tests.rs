@@ -291,6 +291,43 @@ fn a_stored_file_is_cut_and_embedded_in_one_run() {
 }
 
 #[test]
+fn ocr_text_with_stray_labels_gets_no_passages_and_is_done() {
+    let h = Harness::new();
+    let source = Source::new("fake/v1", 3);
+    let picture = h.file("a.png");
+    h.db.write(|tx| {
+        tx.execute("UPDATE files SET kind = 'image' WHERE id = ?1", [picture])?;
+        Ok(())
+    })
+    .unwrap();
+    h.store(picture, &["A", "8037 8037"], 1);
+    let queue = h.queue(vec![h.handler(&source, SLICE_BUDGET)]);
+    ran(queue.run_once());
+    assert_eq!(h.count("SELECT count(*) FROM passages"), 0);
+    assert_eq!(h.count("SELECT count(*) FROM passage_vectors"), 0);
+    assert_eq!(h.count("SELECT done FROM embedded_files"), 1);
+    assert_eq!(h.count("SELECT count(*) FROM jobs"), 0);
+    assert_eq!(queue.run_once().unwrap(), Step::Idle { next_due: None });
+}
+
+#[test]
+fn ocr_text_with_three_words_is_embedded() {
+    let h = Harness::new();
+    let source = Source::new("fake/v1", 3);
+    let picture = h.file("b.png");
+    h.db.write(|tx| {
+        tx.execute("UPDATE files SET kind = 'image' WHERE id = ?1", [picture])?;
+        Ok(())
+    })
+    .unwrap();
+    h.store(picture, &["STOP ahead here"], 1);
+    let queue = h.queue(vec![h.handler(&source, SLICE_BUDGET)]);
+    ran(queue.run_once());
+    assert_eq!(h.count("SELECT count(*) FROM passages"), 1);
+    assert_eq!(h.count("SELECT count(*) FROM passage_vectors"), 1);
+}
+
+#[test]
 fn many_passages_take_several_runs_and_no_work_is_repeated() {
     let h = Harness::new();
     let source = Source::new("fake/v1", 3);

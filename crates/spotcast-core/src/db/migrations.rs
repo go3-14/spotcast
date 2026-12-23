@@ -11,6 +11,7 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0005_passage_embeddings.sql"),
     include_str!("migrations/0006_image_text.sql"),
     include_str!("migrations/0007_scanned_pdf_ocr.sql"),
+    include_str!("migrations/0008_ocr_meaning.sql"),
 ];
 
 /// Applies every migration after the one the database is at. Each runs in its own
@@ -175,6 +176,37 @@ mod tests {
             .unwrap();
         assert_eq!(on, 0);
         assert!(table_exists(&conn, "image_text"));
+    }
+
+    #[test]
+    fn version_seven_database_gets_its_ocr_text_cut_again_and_no_other_file() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", true).unwrap();
+        migrate(&mut conn, &MIGRATIONS[..7]).unwrap();
+        conn.execute_batch(
+            "INSERT INTO folders (path, added_at) VALUES ('/f', 0); \
+             INSERT INTO files (folder_id, path, name, kind, size, mtime_ns) VALUES \
+               (1, '/f/a.png', 'a.png', 'image', 1, 1), \
+               (1, '/f/b.pdf', 'b.pdf', 'pdf', 1, 1), \
+               (1, '/f/c.txt', 'c.txt', 'text', 1, 1); \
+             INSERT INTO sections (file_id, ord, text, ocr) VALUES \
+               (1, 0, 'A', 1), (2, 0, 'STOP ahead', 1), (3, 0, 'hello world', 0); \
+             INSERT INTO passages (section_id, ord, start_byte, end_byte) VALUES \
+               (1, 0, 0, 1), (2, 0, 0, 4), (3, 0, 0, 5); \
+             INSERT INTO passage_vectors (passage_id, model, scale, vector) VALUES \
+               (1, 'm', 1.0, x'00'), (2, 'm', 1.0, x'00'), (3, 'm', 1.0, x'00'); \
+             INSERT INTO embedded_files (file_id, model, done) VALUES (1, 'm', 1), (2, 'm', 1), (3, 'm', 1);",
+        )
+        .unwrap();
+
+        migrate(&mut conn, MIGRATIONS).unwrap();
+        let count = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+        // The picture and the OCR PDF lose their passages, vectors and state; the text file keeps all three.
+        assert_eq!(count("SELECT count(*) FROM passages"), 1);
+        assert_eq!(count("SELECT count(*) FROM passage_vectors"), 1);
+        assert_eq!(count("SELECT count(*) FROM embedded_files"), 1);
+        assert_eq!(count("SELECT file_id FROM embedded_files"), 3);
+        assert_eq!(count("SELECT count(*) FROM sections"), 3);
     }
 
     #[test]

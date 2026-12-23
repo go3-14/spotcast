@@ -319,3 +319,30 @@ fn pending_ids_uses_indexes_and_scans_no_table() {
     assert!(text.contains("passages"), "{text}");
     assert!(text.contains("passage_vectors"), "{text}");
 }
+
+#[test]
+fn ocr_text_needs_three_words_of_three_letters_at_the_limit() {
+    // Two such words are not enough, three are.
+    assert!(!enough_ocr_words("STOP"));
+    assert!(!enough_ocr_words("STOP ahead"));
+    assert!(enough_ocr_words("STOP ahead here"));
+    assert!(enough_ocr_words("virgin atlantic WHIRLPOOL"));
+}
+
+#[test]
+fn stray_labels_and_numbers_are_not_words() {
+    assert!(!enough_ocr_words("A"));
+    assert!(!enough_ocr_words("8037 8037"));
+    assert!(!enough_ocr_words("W204 A1 ab cd"));
+    assert!(!enough_ocr_words(""));
+    // A word needs three letters; digits split words and do not count.
+    assert!(!enough_ocr_words("abc123def456gh"));
+    assert!(enough_ocr_words("abc123def456ghi"));
+}
+
+#[test]
+fn letters_count_in_any_script() {
+    assert!(enough_ocr_words("Ångström Café naïve"));
+    assert!(enough_ocr_words("東京都 新宿駅 ホテル出口"));
+    assert!(!enough_ocr_words("東京 駅 ホテル 出口"));
+}

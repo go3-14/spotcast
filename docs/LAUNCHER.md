@@ -59,11 +59,14 @@ get 120 seconds. `common_folders` lists the usual folders that exist (`suggest.r
 **The reducer** (`app/src/results.ts`) holds the query, generation, rows, selection, `complete`
 and `pending`, and is where the two rules live:
 
-1. The selected result never changes because new results arrive. The first reply of a query
-   selects the first row. Later replies of the same query keep the selected key, keep rows where
-   they are, add new rows at the end of their section, replace changed content in place and drop a
-   row they no longer have only if it is not selected. (If nothing was selected, because the first
-   reply was empty, the first row of a later reply is selected.)
+1. The selected result never changes because new results arrive, once the user has chosen it. Until
+   the user has moved or clicked the selection since the newest query (`touched`, cleared by a new
+   query), the first row is selected after each reply, so the first row is always the one Enter opens
+   when the last reply has come. After that, a reply keeps the selected key. Later replies of the
+   same query keep rows where they are, add new rows at the end of their section, replace changed
+   content in place and drop a row they no longer have only if it is not selected. The last reply can
+   move rows (see "Pictures found both ways"). If nothing was selected, because the first reply was
+   empty, the first row of a later reply is selected.
 2. Results of an older query are never shown as new. Replies carry a generation and any but the
    newest are ignored, in Rust and again in the page. The rows of the previous query may stay for
    80 ms, so a keystroke does not flash an empty list; while they do, nothing in them can be
@@ -96,7 +99,7 @@ the photo section shows a quiet "Looking through photos…" until it does.
 `SPOTCAST_LAUNCHER_TIMING=1` also prints `results gen=N painted_ms=...`: from the input event
 in the page to the second frame after the first reply of that query was drawn.
 
-**Pictures found both ways.** The Files list has every result, pictures too. The Photos grid has the results that look like the query, in their order, then the other photos. All shows a picture once: under the files, only the photos that are not already among them. A picture found by its text says "Text in picture" where a file says "Contents", and one that also looks like the query adds "looks like it": "Text in picture, looks like it". A picture has the same key in the Files list and in the grid, so the selection stays on it when the view changes. The last reply can move such a picture up; then the rows take its order and the selected row stays selected. The tab counts are what each tab shows, with each picture once in All.
+**Pictures found both ways.** The Files list has every result, pictures too. The Photos grid is in visual order: the highest score first, over the results that look like the query and the other photos together (`byScore`). Visual order was chosen because the tab order (looks-like results first, then photos) was lower on precision@5 and MRR for short queries (see the report `eval/reports/2026-12-23-blended-pictures.md`). The last reply puts the grid in its order; the selection stays on its picture, or on the first row if the user has not chosen one. All shows a picture once: under the files, only the photos that are not already among them. A picture found by its text says "Text in picture", and one that also looks like the query adds "looks like it": "Text in picture, looks like it". A picture found by its text does not also say "Similar meaning", to keep the label short; `also` still lists every reason. A picture has the same key in the Files list and in the grid, so the selection stays on it when the view changes. The last reply can move such a picture up; then the rows take its order and the selected row stays selected. The tab counts are what each tab shows, with each picture once in All.
 
 ## Photos and previews
 
