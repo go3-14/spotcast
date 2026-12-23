@@ -16,6 +16,7 @@ sha2.workspace = true
 thiserror.workspace = true
 zip = { version = "9.10.0", default-features = false, features = ["deflate"] }
 quick-xml = "0.42.0"
+spotcast-platform = { path = "../spotcast-platform" }
 
 [dev-dependencies]
 tempfile.workspace = true

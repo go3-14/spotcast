@@ -446,3 +446,41 @@ fn text_jobs_run_in_batches_of_sixteen() {
         20
     );
 }
+
+/// A text file is replaced by a named pipe after it was scanned and before its job runs.
+/// The job must end without waiting for a writer, the old text must go, and the next
+/// file must still be read. The run happens on another thread, so a blocked job fails the
+/// test rather than hanging it.
+#[cfg(unix)]
+#[test]
+fn a_pipe_that_replaced_a_text_file_ends_its_job_and_the_next_is_read() {
+    let w = world();
+    let (old, path) = w.add("a.txt", b"old words here\n");
+    w.run();
+    assert_eq!(w.text_of(old), "old words here\n");
+
+    fs::remove_file(&path).unwrap();
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    w.requeue(old);
+    let (next, _) = w.add("b.txt", b"new words\n");
+    let (tx, rx) = mpsc::channel();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            w.run();
+            let _ = tx.send(());
+        });
+        rx.recv_timeout(Duration::from_secs(20))
+            .expect("the text job waited for the pipe");
+    });
+    assert_eq!(w.sections(old), []);
+    assert_eq!(w.hash(old), None);
+    assert!(!w.job_exists(old));
+    assert_eq!(w.text_of(next), "new words\n");
+    assert!(!w.job_exists(next));
+}

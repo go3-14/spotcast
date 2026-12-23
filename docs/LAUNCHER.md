@@ -262,7 +262,8 @@ Their styles are in `settings.css`. Tests use `testing/fakeEngine.ts`, a fake ba
 engine that refuses what the real one refuses.
 
 **Status line** (footer, right side). Text from the engine's `status` and `settings`, in this
-order: "Looking through folders…" while scanning; "Paused"; "Paused on battery" when the battery
+order: "Looking through folders…" while scanning; "Paused"; "Index full: new files are found by name
+only" while the index is held at its size limit (no time is given then); "Paused on battery" when the battery
 setting is `pause` and work is left; "Indexing: 1,240 files left, about 4 minutes" (the time only
 when the engine knows it; seconds become "less than a minute", "about N minutes" or "about N
 hours"); "Photos need their model" when photos are on and the model is missing; "12 files could
@@ -290,6 +291,10 @@ input takes it back when it closes. The view has these sections:
 - *Excluded folders*: the list, add and remove. While the change is saved, "Saving…" shows; the
   form stays usable.
 - *On battery*: Slow down, Pause, Carry on (a radio group).
+- *Index size*: the size in use against the limit in megabytes, as "Index size: 512 MB of 2,000 MB" (or
+  "no limit"). A field takes a whole number of megabytes of at least 100, with Set limit, and No limit
+  removes the limit. A number under 100 is refused beside the field. At the limit the problem sentence
+  is listed under Progress, in words.
 - *Progress*: text and photos done and left, time left when known, Pause or Resume, the number of
   unreadable files with Show (up to 50, from `failures`) and Try again (`retry_failed`), and any
   problems the engine reports.

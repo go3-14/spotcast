@@ -11,7 +11,7 @@ import {
 import { EngineError, type CommonFolder, type EngineApi, type Failure, type Folder } from "../engine";
 import { expandPath, folderStateWords } from "../folders";
 import { SettingsStore } from "../settingsStore";
-import { formatCount, formatSeconds, secondsLeft } from "../status";
+import { formatCount, formatSeconds, indexSizeText, MIN_INDEX_MB, parseIndexLimit, secondsLeft } from "../status";
 import type { Live } from "../useLive";
 import "../settings.css";
 
@@ -236,6 +236,20 @@ export function Settings({ api, home, live, onClose }: Props) {
   // Excluded folders. The form only checks that a path is written as a path; the engine decides the rest.
   const [typedExcluded, setTypedExcluded] = useState("");
   const [excludedFormError, setExcludedFormError] = useState<string>();
+
+  // The index size limit. The engine checks the number too; the form says it first.
+  const [typedLimit, setTypedLimit] = useState("");
+  const [limitError, setLimitError] = useState<string>();
+  const setLimit = () => {
+    const mb = parseIndexLimit(typedLimit);
+    if (mb === null) {
+      setLimitError(`Type a whole number of megabytes, at least ${MIN_INDEX_MB}.`);
+      return;
+    }
+    setLimitError(undefined);
+    setTypedLimit("");
+    store.changeIndexLimit(mb);
+  };
   const addExcluded = () => {
     if (typedExcluded.trim() === "") return;
     const expanded = expandPath(typedExcluded, home);
@@ -483,6 +497,38 @@ export function Settings({ api, home, live, onClose }: Props) {
         <FieldError message={view.errors.battery} />
       </fieldset>
       </div>
+
+      <section className="settings-section" aria-labelledby="settings-index">
+        <h3 id="settings-index">Index size</h3>
+        <p className="quiet-text">{indexSizeText(st?.index) || "The size of the index is not known yet."}</p>
+        <p className="quiet-text">
+          Only the index counts: not the models, the log or the write-ahead file. At the limit, new text, pictures and
+          scans are no longer read, and new files are still found by name. Nothing is deleted to make room.
+        </p>
+        <div className="add-row">
+          <label htmlFor="settings-index-limit">Limit in megabytes</label>
+          <input
+            id="settings-index-limit"
+            type="text"
+            inputMode="numeric"
+            value={typedLimit}
+            placeholder="e.g. 2000"
+            spellCheck={false}
+            autoComplete="off"
+            onChange={(e) => setTypedLimit(e.target.value)}
+            onKeyDown={(e) => enterAdds(e, setLimit)}
+          />
+          <button type="button" onClick={setLimit} disabled={!s || typedLimit.trim() === ""}>
+            Set limit
+          </button>
+          {s?.max_index_mb != null && (
+            <button type="button" onClick={() => store.changeIndexLimit(null)} disabled={!s}>
+              No limit
+            </button>
+          )}
+        </div>
+        <FieldError message={limitError ?? view.errors.max_index_mb} />
+      </section>
 
       <section className="settings-section" aria-labelledby="settings-progress">
         <h3 id="settings-progress">Progress</h3>

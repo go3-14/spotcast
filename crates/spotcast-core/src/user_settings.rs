@@ -11,11 +11,14 @@ use std::str::FromStr;
 use rusqlite::{Connection, Transaction};
 
 use crate::error::{Error, Result};
+use crate::queue::MIN_LIMIT_MB;
 use crate::settings;
 
 const CONTENTS_KEY: &str = "contents";
 const PHOTOS_KEY: &str = "photos";
 const BATTERY_KEY: &str = "battery";
+/// The index size limit in megabytes. Missing means no limit.
+const MAX_INDEX_KEY: &str = "max_index_mb";
 /// Each excluded folder is one row. Its key is this prefix followed by the folder's path.
 const EXCLUDED_PREFIX: &str = "excluded:";
 
@@ -63,6 +66,8 @@ pub struct UserSettings {
     pub battery: Battery,
     /// Absolute folder paths below a chosen folder that are not indexed. Sorted.
     pub excluded: Vec<String>,
+    /// The most space the index may use, in megabytes. None for no limit.
+    pub max_index_mb: Option<u64>,
 }
 
 impl Default for UserSettings {
@@ -72,6 +77,7 @@ impl Default for UserSettings {
             photos: true,
             battery: Battery::Slow,
             excluded: Vec::new(),
+            max_index_mb: None,
         }
     }
 }
@@ -84,6 +90,8 @@ pub struct Change {
     pub battery: Option<String>,
     /// The whole new list of excluded folders.
     pub excluded: Option<Vec<String>>,
+    /// The index size limit in megabytes. `Some(None)` removes the limit.
+    pub max_index_mb: Option<Option<u64>>,
 }
 
 /// Reads the settings. A missing key has its default, and a stored value that is not
@@ -108,11 +116,17 @@ pub fn load(conn: &Connection) -> Result<UserSettings> {
             |row| row.get::<_, String>(0),
         )?
         .collect::<rusqlite::Result<Vec<String>>>()?;
+    // A stored limit that is not a number, or is under the smallest, is no limit rather
+    // than a stopped engine.
+    let max_index_mb = settings::get(conn, MAX_INDEX_KEY)?
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|mb| *mb >= MIN_LIMIT_MB);
     Ok(UserSettings {
         contents: flag(CONTENTS_KEY)?.unwrap_or(defaults.contents),
         photos: flag(PHOTOS_KEY)?.unwrap_or(defaults.photos),
         battery,
         excluded,
+        max_index_mb,
     })
 }
 
@@ -130,6 +144,14 @@ impl UserSettings {
         }
         if let Some(battery) = &change.battery {
             next.battery = battery.parse()?;
+        }
+        if let Some(limit) = change.max_index_mb {
+            if limit.is_some_and(|mb| mb < MIN_LIMIT_MB) {
+                return Err(Error::invalid(
+                    "the index limit must be at least 100 MB, or off to have no limit",
+                ));
+            }
+            next.max_index_mb = limit;
         }
         if let Some(excluded) = &change.excluded {
             let mut checked = excluded
@@ -149,6 +171,12 @@ impl UserSettings {
         settings::set(tx, CONTENTS_KEY, flag(self.contents))?;
         settings::set(tx, PHOTOS_KEY, flag(self.photos))?;
         settings::set(tx, BATTERY_KEY, self.battery.as_str())?;
+        match self.max_index_mb {
+            Some(mb) => settings::set(tx, MAX_INDEX_KEY, &mb.to_string())?,
+            None => {
+                tx.execute("DELETE FROM settings WHERE key = ?1", [MAX_INDEX_KEY])?;
+            }
+        }
         tx.execute(
             "DELETE FROM settings WHERE substr(key, 1, ?1) = ?2",
             (
@@ -241,6 +269,7 @@ mod tests {
             photos: false,
             battery: Battery::Pause,
             excluded: vec!["/data/docs/a".to_string(), "/data/docs/b c".to_string()],
+            max_index_mb: Some(2000),
         };
         db.write(|tx| wanted.save(tx)).unwrap();
         assert_eq!(load(&db.reader().unwrap()).unwrap(), wanted);
@@ -251,6 +280,38 @@ mod tests {
         };
         db.write(|tx| fewer.save(tx)).unwrap();
         assert_eq!(load(&db.reader().unwrap()).unwrap(), fewer);
+        drop(db);
+        drop(dir);
+    }
+
+    #[test]
+    fn the_index_limit_is_at_least_a_hundred_megabytes_or_off() {
+        let before = UserSettings::default();
+        assert_eq!(before.max_index_mb, None);
+        let set = |mb| Change {
+            max_index_mb: Some(mb),
+            ..Change::default()
+        };
+        let after = before.with_change(&set(Some(100)), &[]).unwrap();
+        assert_eq!(after.max_index_mb, Some(100));
+        let err = before.with_change(&set(Some(99)), &[]).unwrap_err();
+        assert!(err.to_string().contains("100 MB"), "{err}");
+        let off = after.with_change(&set(None), &[]).unwrap();
+        assert_eq!(off.max_index_mb, None);
+    }
+
+    #[test]
+    fn a_stored_limit_that_is_too_small_or_not_a_number_is_no_limit() {
+        let (dir, db) = temp_db();
+        db.write(|tx| settings::set(tx, MAX_INDEX_KEY, "99"))
+            .unwrap();
+        assert_eq!(load(&db.reader().unwrap()).unwrap().max_index_mb, None);
+        db.write(|tx| settings::set(tx, MAX_INDEX_KEY, "lots"))
+            .unwrap();
+        assert_eq!(load(&db.reader().unwrap()).unwrap().max_index_mb, None);
+        db.write(|tx| settings::set(tx, MAX_INDEX_KEY, "100"))
+            .unwrap();
+        assert_eq!(load(&db.reader().unwrap()).unwrap().max_index_mb, Some(100));
         drop(db);
         drop(dir);
     }

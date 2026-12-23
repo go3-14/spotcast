@@ -12,6 +12,7 @@ use rusqlite::{Connection, ErrorCode, OpenFlags, Row, Transaction};
 
 use crate::db::{self, APPLICATION_ID, Database};
 use crate::error::{Error, Result};
+use crate::queue::MIN_LIMIT_MB;
 use crate::user_settings::{self, Battery};
 use crate::{folders, policy, settings, usage};
 
@@ -401,6 +402,7 @@ fn restore(tx: &Transaction<'_>, kept: &Salvaged) -> Result<()> {
         let good = match key.as_str() {
             "contents" | "photos" | "indexing_paused" => switch,
             "battery" => value.parse::<Battery>().is_ok(),
+            "max_index_mb" => value.parse::<u64>().is_ok_and(|mb| mb >= MIN_LIMIT_MB),
             other => other.strip_prefix("excluded:").is_some_and(|folder| {
                 user_settings::check_exclusion(folder, &chosen).is_ok_and(|c| c == folder)
             }),
@@ -484,6 +486,7 @@ mod tests {
             photos: false,
             battery: Battery::Pause,
             excluded: vec![format!("{chosen}{}out", std::path::MAIN_SEPARATOR)],
+            max_index_mb: Some(500),
         };
         db.write(|tx| settings.save(tx)).unwrap();
         let written = rows(&db);

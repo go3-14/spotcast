@@ -296,7 +296,7 @@ where
     P: Fn(&RgbImage) -> spotcast_models::Result<Vec<f32>>,
 {
     let image = decode_photo(path).map_err(|e| e.to_string())?;
-    preprocess(&image).map_err(|e| e.to_string())
+    preprocess(&image.image).map_err(|e| e.to_string())
 }
 
 /// Prints progress at most once a second.

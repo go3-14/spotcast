@@ -22,7 +22,13 @@ pub(crate) fn info(settings: &UserSettings) -> SettingsInfo {
         photos: settings.photos,
         battery: settings.battery.as_str().to_string(),
         excluded: settings.excluded.clone(),
+        max_index_mb: settings.max_index_mb,
     }
+}
+
+/// The index limit in bytes, for the queue. None for no limit.
+pub(crate) fn index_limit_bytes(settings: &UserSettings) -> Option<u64> {
+    settings.max_index_mb.map(spotcast_core::bytes_for_mb)
 }
 
 /// The kinds of work that the settings switch off.
@@ -67,6 +73,7 @@ pub(crate) fn change(shared: &Shared, change: Change) -> Result<ReplyBody, ApiEr
         let next = current.with_change(&change, &chosen)?;
         shared.db.write(|tx| next.save(tx))?;
         shared.queue.set_gates(disabled_kinds(&next), next.battery);
+        shared.queue.set_index_limit(index_limit_bytes(&next))?;
         let excluded_changed = current.excluded != next.excluded;
         if excluded_changed {
             shared.scanner.set_excluded(excluded_paths(&next));

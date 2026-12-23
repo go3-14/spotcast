@@ -2,6 +2,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::DEFAULT_LIMIT;
 
+/// Reads a field that may be `null`: `null` gives `Some(None)`, a value `Some(Some(_))`, and a
+/// missing field, which uses the default, gives `None`.
+fn present_or_null<'de, D>(deserializer: D) -> Result<Option<Option<u64>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<u64>::deserialize(deserializer).map(Some)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Request {
     pub id: u64,
@@ -99,6 +108,13 @@ pub enum Body {
         battery: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         excluded: Option<Vec<String>>,
+        /// The index size limit in megabytes. `null` removes the limit. Missing leaves it as it is.
+        #[serde(
+            default,
+            deserialize_with = "present_or_null",
+            skip_serializing_if = "Option::is_none"
+        )]
+        max_index_mb: Option<Option<u64>>,
     },
     Pause,
     Resume,
@@ -286,6 +302,7 @@ mod tests {
                 photos: None,
                 battery: None,
                 excluded: None,
+                max_index_mb: None,
             },
         );
         roundtrip(
@@ -295,6 +312,27 @@ mod tests {
                 photos: Some(true),
                 battery: Some("pause".into()),
                 excluded: Some(vec!["/data/docs/a".into()]),
+                max_index_mb: None,
+            },
+        );
+        roundtrip(
+            r#"{"id":7,"type":"change_settings","max_index_mb":2000}"#,
+            Body::ChangeSettings {
+                contents: None,
+                photos: None,
+                battery: None,
+                excluded: None,
+                max_index_mb: Some(Some(2000)),
+            },
+        );
+        roundtrip(
+            r#"{"id":7,"type":"change_settings","max_index_mb":null}"#,
+            Body::ChangeSettings {
+                contents: None,
+                photos: None,
+                battery: None,
+                excluded: None,
+                max_index_mb: Some(None),
             },
         );
         roundtrip(r#"{"id":7,"type":"pause"}"#, Body::Pause);

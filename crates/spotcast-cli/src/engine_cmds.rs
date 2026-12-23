@@ -86,9 +86,9 @@ pub struct SettingsArgs {
 #[derive(Subcommand)]
 pub enum SettingsCommand {
     /// Change one setting: `contents` or `photos` as on or off, `battery` as slow,
-    /// pause or normal.
+    /// pause or normal, and `max-index` as a size in megabytes (at least 100) or off.
     Set {
-        #[arg(value_parser = ["contents", "photos", "battery"])]
+        #[arg(value_parser = ["contents", "photos", "battery", "max-index"])]
         name: String,
         value: String,
     },
@@ -309,6 +309,7 @@ pub fn settings(args: SettingsArgs) -> Result<()> {
                 photos: None,
                 battery: None,
                 excluded: Some(list),
+                max_index_mb: None,
             })?;
             say([format!(
                 "Left out {}. Its files are removed from the index.",
@@ -328,6 +329,7 @@ pub fn settings(args: SettingsArgs) -> Result<()> {
                 photos: None,
                 battery: None,
                 excluded: Some(list),
+                max_index_mb: None,
             })?;
             say([format!(
                 "Indexing {} again. Its files come back in a moment.",
@@ -358,12 +360,21 @@ fn change_for(name: &str, value: &str) -> Result<Body> {
             photos: None,
             battery: None,
             excluded: None,
+            max_index_mb: None,
         },
         "photos" => Body::ChangeSettings {
             contents: None,
             photos: Some(on_off(value)?),
             battery: None,
             excluded: None,
+            max_index_mb: None,
+        },
+        "max-index" => Body::ChangeSettings {
+            contents: None,
+            photos: None,
+            battery: None,
+            excluded: None,
+            max_index_mb: Some(max_index_value(value)?),
         },
         _ => match value {
             "slow" | "pause" | "normal" => Body::ChangeSettings {
@@ -371,10 +382,29 @@ fn change_for(name: &str, value: &str) -> Result<Body> {
                 photos: None,
                 battery: Some(value.to_string()),
                 excluded: None,
+                max_index_mb: None,
             },
             _ => bail!("battery is slow, pause or normal, not {value:?}"),
         },
     })
+}
+
+/// The smallest index limit, in megabytes. The engine refuses less.
+const MIN_INDEX_MB: u64 = 100;
+
+/// The index limit in megabytes, or None for "off". Under 100 is refused here, so that a typo
+/// gets a plain message before anything is sent.
+fn max_index_value(value: &str) -> Result<Option<u64>> {
+    if value == "off" {
+        return Ok(None);
+    }
+    match value.parse::<u64>() {
+        Ok(mb) if mb >= MIN_INDEX_MB => Ok(Some(mb)),
+        _ => bail!(
+            "max-index is a number of megabytes of at least {}, or off, not {value:?}",
+            MIN_INDEX_MB
+        ),
+    }
 }
 
 /// Two paths name the same folder when their components are the same.

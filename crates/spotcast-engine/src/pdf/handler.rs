@@ -233,11 +233,12 @@ fn open_regular(path: &Path) -> Result<Opened, JobError> {
     if !meta.is_file() || meta.len() > MAX_DOCUMENT_BYTES {
         return Ok(Opened::NotRegular);
     }
-    let file = File::open(path).map_err(|e| io_error(&e))?;
-    if !file.metadata().is_ok_and(|m| m.is_file()) {
-        return Ok(Opened::NotRegular);
+    // The open itself cannot block on a pipe that replaced the file since the check above.
+    match spotcast_platform::regular::open_regular(path) {
+        Ok(file) => Ok(Opened::File(file)),
+        Err(e) if e.kind() == io::ErrorKind::InvalidInput => Ok(Opened::NotRegular),
+        Err(e) => Err(io_error(&e)),
     }
-    Ok(Opened::File(file))
 }
 
 /// The SHA-256 of the file, read in pieces so that it is never held whole in memory.
@@ -840,5 +841,63 @@ mod tests {
         assert!(gone(pid_of(child_dir.path(), "pid")));
         assert_eq!(h.job(), Some(("queued".into(), String::new())));
         assert_eq!(h.count("SELECT attempts + not_before FROM jobs"), 0);
+    }
+
+    /// A PDF is replaced by a named pipe after it was read. The job ends without waiting
+    /// for a writer, the old text goes, and the next PDF is read.
+    #[test]
+    fn a_pipe_that_replaced_a_pdf_ends_its_job_and_the_next_is_read() {
+        let h = Harness::new();
+        let child_dir = tempfile::tempdir().unwrap();
+        let exe = script(child_dir.path(), "good.sh", GOOD);
+        let id = h.pdf("a.pdf", b"pdf bytes");
+        h.run(h.handler(true, Some(exe.clone()), Limits::default()));
+        assert!(h.count("SELECT count(*) FROM sections") > 0);
+        let path = h.dir.path().join("a.pdf");
+        fs::remove_file(&path).unwrap();
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        h.requeue(id);
+        let next = h.pdf("b.pdf", b"other pdf bytes");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let db = h.db.clone();
+        let handler = PdfHandler::new(
+            db.clone(),
+            Arc::new(Library(true)),
+            Child {
+                exe: Some(exe),
+                limits: Limits::default(),
+            },
+        );
+        std::thread::spawn(move || {
+            let queue = Queue::new(
+                db,
+                vec![Arc::new(handler) as Arc<dyn JobHandler>],
+                Arc::new(NoBattery),
+                Arc::new(SystemClock),
+            )
+            .unwrap();
+            while let Ok(Step::Ran { .. }) = queue.run_once() {}
+            let _ = tx.send(());
+        });
+        rx.recv_timeout(Duration::from_secs(20))
+            .expect("the job waited for the pipe");
+        assert_eq!(
+            h.count(&format!(
+                "SELECT count(*) FROM sections WHERE file_id = {id}"
+            )),
+            0
+        );
+        assert!(
+            h.count(&format!(
+                "SELECT count(*) FROM sections WHERE file_id = {next}"
+            )) > 0
+        );
+        assert_eq!(h.count("SELECT count(*) FROM jobs WHERE kind = 'pdf'"), 0);
     }
 }

@@ -223,7 +223,7 @@ fn turned_ccw(img: &RgbImage) -> (u32, u32, Vec<u8>) {
 }
 
 fn scan_page(path: &Path, rotated: bool) -> Page {
-    let img = decode_photo(path).unwrap();
+    let img = decode_photo(path).unwrap().image;
     let (width, height, rgb) = if rotated {
         turned_ccw(&img)
     } else {

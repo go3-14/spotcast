@@ -9,8 +9,9 @@ use spotcast_core::scan::{ScanOptions, ScanOutcome};
 use spotcast_core::usage::{self, Kind};
 use spotcast_core::{ChangeSink, Database, Error, FileChange};
 use spotcast_proto::{
-    Body, FailureInfo, FolderInfo, ImageTextStatus, MAX_FAILURES_LIMIT, MAX_SEARCH_LIMIT,
-    MeaningStatus, PROTOCOL, PdfStatus, PhotoStatus, ReplyBody, StatusInfo, error_code,
+    Body, FailureInfo, FolderInfo, ImageTextStatus, IndexStatus, MAX_FAILURES_LIMIT,
+    MAX_SEARCH_LIMIT, MeaningStatus, PROTOCOL, PdfStatus, PhotoStatus, ReplyBody, StatusInfo,
+    error_code,
 };
 
 use crate::photos::MODEL_KEY;
@@ -99,6 +100,7 @@ pub(crate) fn handle(shared: &Shared, body: Body) -> Reply {
             photos,
             battery,
             excluded,
+            max_index_mb,
         } => settings_api::change(
             shared,
             spotcast_core::user_settings::Change {
@@ -106,6 +108,7 @@ pub(crate) fn handle(shared: &Shared, body: Body) -> Reply {
                 photos,
                 battery,
                 excluded,
+                max_index_mb,
             },
         ),
         Body::Rescan { accept_empty } => rescan(shared, accept_empty.as_deref()),
@@ -421,6 +424,9 @@ fn status(shared: &Shared) -> Reply {
     if queue.failed > 0 {
         problems.push(failed_problem(queue.failed));
     }
+    if queue.index.full {
+        problems.push(index_full_problem(queue.index.limit));
+    }
     // A missing reader is a problem only while a kind that needs it is switched on and has work:
     // pictures need photos and contents, scanned pages need the contents.
     let scans_wait = contents_on(shared) && queue.waiting_scanned_pdf > 0;
@@ -457,6 +463,11 @@ fn status(shared: &Shared) -> Reply {
         image_text,
         problems,
         progress: progress::progress(shared)?,
+        index: IndexStatus {
+            bytes: queue.index.bytes,
+            limit: queue.index.limit,
+            full: queue.index.full,
+        },
     }))
 }
 
@@ -466,6 +477,29 @@ const FOLDERS_LOST_PROBLEM: &str = "The index was damaged and not all of your fo
      read from it. Run `spotcast folders list` and add any that are missing. The damaged file \
      is kept as spotcast-damaged.db in the data folder until the next start.";
 const DISK_FULL_PROBLEM: &str = "The disk is full, so indexing is waiting. Free some space.";
+
+/// The problem shown while the index is held at its limit. Names are still found.
+fn index_full_problem(limit: Option<u64>) -> String {
+    let mb = limit.map_or(0, |bytes| bytes / spotcast_core::MEGABYTE);
+    format!(
+        "The index has reached its limit of {} MB, so new files are found by name only. \
+         Raise the limit in the settings, or remove a folder.",
+        group_thousands(mb)
+    )
+}
+
+/// Digits in groups of three, as in "2,000".
+fn group_thousands(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
 
 const IMAGE_TEXT_PROBLEM: &str = "Text in pictures and scans is switched on for a folder, but its \
      reader is not installed, so the pictures and scans are not read yet. Run \

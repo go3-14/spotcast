@@ -114,6 +114,7 @@ A partial scan uses the same walk, limited to the folders that changed, so both 
 - Progress is `done` (jobs that finished a try since start) and `left` (queued or running). The time left is measured: the worker keeps finished jobs per kind, with the wall-clock time they took including any rest on battery, for the last 5 minutes of work or 500 jobs. Idle time is never recorded. There is no estimate until 20 jobs of the kind have finished since start, and none while paused, held by the battery setting, blocked, or with nothing left. Photos add the text time left, when that is known.
 - PDF jobs run one at a time, in their own child process (see Documents). A PDF whose library is missing is blocked like a photo without its model.
 - A handler that holds memory is asked to free it when the queue is idle or paused. Once it has nothing to free, it is not asked again.
+- **Index size limit.** The setting `max_index_mb` is the most space the index may use, in megabytes of 1,048,576 bytes. It is off by default, and the smallest limit is 100. The size is the space in use: (`page_count` - `freelist_count`) * `page_size`, read with three pragmas. The file itself does not shrink when rows are deleted, so its length is not used. Models, the log and the `-wal` file are not counted. Each run checks the size before it claims a batch, so a batch may pass the limit by its own size, but none starts after that. At the limit every kind of job is held: it stays queued, is counted as blocked rather than waiting, is never failed, and gives no time left. Names still go in, so every file is found by name, and searches work as before. Nothing is deleted to get below the limit. Held work goes on when the limit is removed or raised, when the size is under 95 % of the limit, or when a folder is removed and the space comes back. The size is looked at every 10 seconds while work is held, and the worker sleeps otherwise. A changed file whose text job is held keeps its old text, which is then out of date, the same as with `contents` off. The job replaces it when it runs.
 
 ## Documents
 
@@ -277,11 +278,58 @@ So with no keyword hits a mistyped name stays on top, and weak names never push 
 - At most 2,000 rows per kind. When a record makes more, the lowest current scores are dropped.
 - Usage is loaded at start and kept in memory, and each record is written to the database at once.
 
+## Broken and hostile files
+
+Every reader of a file has limits, and a file that breaks one is refused. For a document, its old text is removed and its job fails, as for a damaged file. No reader blocks, and no reader keeps more than the limits allow. The fuzz harnesses (`fuzz_office`, `fuzz_pictures`, `fuzz_pdfs`) and the hand-made files (`hostile_office`, `hostile_pictures`, `hostile_pdfs`, `hostile_folders`) check this, with seeds that repeat (`SPOTCAST_FUZZ_SEED`, `SPOTCAST_FUZZ_CASES`, `SPOTCAST_FUZZ_START`).
+
+| Reader | Limit | Value | When it is reached |
+|---|---|---|---|
+| Plain text | File size read | 2 MiB (`MAX_TEXT_BYTES`) | Not read; old text removed |
+| Plain text | Section | 32 KiB (`SECTION_BYTES`) | Cut at a line end or a space |
+| DOCX, PPTX | Zip entries | 20,000 | Refused as too large |
+| DOCX, PPTX | Decompressed bytes | 32 MiB a part, 128 MiB a document | Refused as too large |
+| DOCX, PPTX | Text read | 32 MiB | Refused as too large |
+| DOCX, PPTX | XML nesting | 256 | Refused as damaged |
+| Pictures and previews | File size read | 256 MiB (`MAX_FILE_BYTES`) | Refused as too large |
+| Pictures and previews | Decoded picture, with its 8-bit copy | 640 MiB (`MAX_ALLOC`), at most 30,000 px a side | Refused before it is allocated, if the picture or its conversion would not fit |
+| Pictures and previews | Quarter turn (EXIF 5 to 8) | a second copy must fit in the 640 MiB | Otherwise the picture is halved (2 x 2 average) first; the size shown is still the original's |
+| Pictures and previews | JPEG work | scans times pixels, at most 8 x 10^9 | Refused: too many scans |
+| Pictures and previews | Progressive JPEG | at most 100 megapixels | Refused: too large |
+| PDF child | Time for one file | 120 s | Child killed; file fails |
+| PDF child | Time for one page render | 30 s | Child killed; page has no text |
+| PDF child | Memory (address space) | 1 GiB, set by the child first thing (Linux) | Allocation fails; child dies, file fails |
+| PDF child | Core dump | none: the child is made not dumpable first (Linux) | A crash leaves no dump of the file's contents |
+| PDF child | Output line | 8 MiB | Child killed |
+| PDF child | Text of one file | 32 MiB | Child killed |
+
+Named pipes, sockets and devices are never read. The files are opened without blocking (`spotcast-platform`, `regular::open_regular`), and the open file must be a regular file. This matters when a file is replaced after the scan. The jobs are tested end to end for this: a text file, a PDF and a picture replaced by a pipe after the scan end their jobs, lose their old text, and the next file is read.
+
+A folder whose `.gitignore`, `.ignore` or `.git/info/exclude` is not a regular file (and not a folder) is not entered by the scan. Its entries, and the entries below it, are kept as they were. A `.gitignore` that is a folder is ignored as before.
+
+**Budget for one picture.** The file bytes and the decoded picture are held together: at most 256 MiB and 640 MiB, so under 1 GiB. The picture is decoded into its own format, then converted to 8-bit RGB, which needs a copy while the original is held; so a 16-bit picture is refused before decoding when its picture and its 8-bit copy would not fit together in 640 MiB (about 74 megapixels for RGB16, 55 for RGBA16). Stored and shown sizes are always the original's, after rotation, and the pixels may be half-size only when a quarter turn would need a second copy that does not fit.
+
+Measured (release, one process per row, so that each peak is its own; "peak rise" is the rise of the process's peak memory over the memory before the decode, including the file bytes; from a run on the development laptop):
+
+| Picture (each in its own process) | Size reported | Time | Peak rise |
+|---|---|---|---|
+| 200 MP baseline JPEG, orientation 1 (25 MB file) | 17320 x 11547 | 0.45 s | 625 MiB |
+| 200 MP baseline JPEG, orientation 6 (picture halved first) | 11547 x 17320 | 0.79 s | 625 MiB |
+| 100 MP RGBA PNG, 8 bits | 10000 x 10000 | 0.34 s | 382 MiB |
+| 16-bit RGB PNG at the limit (74.0 MP) | 8600 x 8600 | 0.51 s | 635 MiB |
+| 16-bit RGBA PNG at the limit (54.8 MP) | 7400 x 7400 | 0.73 s | 627 MiB |
+| Progressive 99 MP JPEG, orientation 6 | 9000 x 11000 | 0.96 s | 583 MiB |
+
+Before the halving, a 200 MP JPEG with orientation 6 made a second full copy and was not measured at that size; a progressive JPEG over 100 megapixels is refused, as it peaked at 1.2 GB for 200 MP. The 200 MP orientation 6 row was measured after the halved buffer was shrunk to its size (before that, 742 MiB).
+
+**Fuzz results** (release, seed 0x5EED2026, one run): 100,000 cases each for plain text, DOCX and PPTX, and for pictures; 5,000 PDFs. The worst case took 42 ms for text, 32 ms for PPTX, 19 ms for DOCX and 8 ms for pictures. No case aborted, hung or was slower than 10 s. Of the first 3,000 picture cases, about 28% decoded. PDFs: 3,506 read, 1,494 refused, none crashed or hung; the worst child took 0.16 s.
+
 ## Messages
 
 One JSON object per line over a local socket that only the current user can open.
 
 - `settings` replies `settings` with the settings. `change_settings` takes any of `contents`, `photos`, `battery` and `excluded` (the whole new list), changes only those, and replies `settings` with the result. A bad battery value, a relative or `..` path, a path outside the chosen folders, or a chosen folder itself replies `invalid`, and nothing changes.
+- `settings` has `max_index_mb` when there is a limit, in megabytes. It is left out when there is none. `change_settings` takes `max_index_mb` as a number of megabytes (at least 100), or `null` for no limit, and a smaller number replies `invalid` and changes nothing.
+- `status` has `index` with `bytes` (the space in use), `limit` in bytes (left out when there is none) and `full` (true while work is held at the limit). When it is full, `problems` has one sentence that gives the limit in megabytes, and the footer says the index is full. Older engines send no `index`, and older clients ignore it.
 - `status` has `progress` with `text` and `photos`, each with `done`, `left` and `seconds_left` (left out when not known). An engine that does not send it still parses.
 - `status` has `pdf` with `waiting` (PDF jobs queued, including blocked ones) and `library` (`ready` or `missing`). An engine that does not send it still parses.
 - `status` has `meaning` with `waiting` (embed jobs queued, including blocked ones), `failed` (embed jobs that failed) and `model` (`ready` or `missing`). `waiting` and `failed` are 0 while `contents` is off. An engine that does not send it still parses.

@@ -50,6 +50,7 @@ target/release/spotcast settings                          # show the settings
 target/release/spotcast settings set contents off         # on or off: read the text of files
 target/release/spotcast settings set photos off           # on or off: index photos
 target/release/spotcast settings set battery pause        # slow (the default), pause or normal, on battery
+target/release/spotcast settings set max-index 2000        # limit the index to 2000 MB (at least 100), or off
 target/release/spotcast settings exclude ~/Documents/private   # leave a folder out, and remove its files
 target/release/spotcast settings include ~/Documents/private   # index it again
 ```

@@ -1,6 +1,16 @@
 import { describe, expect, it } from "vitest";
 import { makeStatus } from "./testing/fakeEngine";
-import { BUSY_MS, IDLE_MS, formatCount, formatSeconds, isBusy, pollDelay, statusText } from "./status";
+import {
+  BUSY_MS,
+  IDLE_MS,
+  formatCount,
+  formatSeconds,
+  indexSizeText,
+  isBusy,
+  parseIndexLimit,
+  pollDelay,
+  statusText,
+} from "./status";
 
 const left = (text: number, seconds?: number, photos = 0, photoSeconds?: number) =>
   makeStatus({
@@ -81,6 +91,34 @@ describe("formatCount", () => {
     expect(formatCount(7)).toBe("7");
     expect(formatCount(1240)).toBe("1,240");
     expect(formatCount(1234567)).toBe("1,234,567");
+  });
+});
+
+describe("the index size", () => {
+  it("shows the size in use against the limit, or says there is no limit", () => {
+    expect(indexSizeText({ bytes: 512 * 1048576, limit: 2000 * 1048576, full: false })).toBe("Index size: 512 MB of 2,000 MB");
+    expect(indexSizeText({ bytes: 3 * 1048576, full: false })).toBe("Index size: 3 MB, no limit");
+  });
+
+  it("says nothing for an engine that sends no index", () => {
+    expect(indexSizeText(undefined)).toBe("");
+  });
+
+  it("takes only whole numbers of megabytes of at least 100", () => {
+    expect(parseIndexLimit("2000")).toBe(2000);
+    expect(parseIndexLimit(" 100 ")).toBe(100);
+    expect(parseIndexLimit("99")).toBeNull();
+    expect(parseIndexLimit("")).toBeNull();
+    expect(parseIndexLimit("2.5")).toBeNull();
+    expect(parseIndexLimit("-200")).toBeNull();
+    expect(parseIndexLimit("lots")).toBeNull();
+  });
+
+  it("says the index is full in the footer, with no time left and no work claimed", () => {
+    const full = makeStatus({ index: { bytes: 1, limit: 100 * 1048576, full: true }, failed: 0 });
+    expect(statusText(full)).toBe("Index full: new files, by name only");
+    const open = makeStatus({ index: { bytes: 1, limit: 100 * 1048576, full: false } });
+    expect(statusText(open)).toBe("");
   });
 });
 
