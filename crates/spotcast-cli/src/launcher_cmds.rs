@@ -165,11 +165,9 @@ mod tests {
 
     #[test]
     fn a_launcher_that_stops_at_once_with_an_error_is_reported() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let failing = dir.path().join("failing-launcher");
-        std::fs::write(&failing, "#!/bin/sh\nexit 3\n").unwrap();
-        std::fs::set_permissions(&failing, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_script::write_program(&failing, "#!/bin/sh\nexit 3\n");
         let err = start_and_check(
             &failing,
             LAUNCHER.as_ref(),
@@ -182,8 +180,7 @@ mod tests {
         assert!(text.contains("`Spotcast.AppImage`"), "{text}");
 
         let running = dir.path().join("running-launcher");
-        std::fs::write(&running, "#!/bin/sh\nsleep 5\n").unwrap();
-        std::fs::set_permissions(&running, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_script::write_program(&running, "#!/bin/sh\nsleep 5\n");
         let started = std::time::Instant::now();
         start_and_check(&running, running.as_os_str(), LAUNCHER, EARLY_EXIT_WAIT).unwrap();
         assert!(started.elapsed() < Duration::from_secs(3));

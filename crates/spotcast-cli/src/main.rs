@@ -7,6 +7,9 @@ mod launcher_cmds;
 mod ocr;
 mod photos;
 mod render;
+#[cfg(all(test, unix))]
+#[path = "../../../test-support/script.rs"]
+mod test_script;
 
 use std::io::ErrorKind;
 use std::process::ExitCode;
