@@ -25,7 +25,6 @@ pub use limit::{IndexState, MEGABYTE, MIN_LIMIT_MB, bytes_for_mb};
 use speed::Meters;
 pub use worker::Worker;
 
-/// How long a job waits for the scanner to see where its file went.
 /// How long a job waits before it tries again to write to a full disk.
 const FULL_DISK_WAIT: i64 = 30;
 const PAUSED_KEY: &str = "indexing_paused";
