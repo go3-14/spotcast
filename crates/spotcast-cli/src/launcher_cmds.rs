@@ -229,6 +229,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("l.sock");
         drop(Listener::bind(&path).unwrap());
+        // A program that another test starts at this moment holds the socket until it has
+        // started, so wait until it is really dead.
+        let start = std::time::Instant::now();
+        while Stream::connect(&path).is_ok() {
+            assert!(start.elapsed() < Duration::from_secs(10), "still alive");
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert!(matches!(
             send(&path, LauncherRequest::Toggle),
             Err(Failure::NotRunning)

@@ -388,10 +388,7 @@ mod tests {
 
     /// A fake program named `name` in `bin`, with this shell body.
     fn script(bin: &Path, name: &str, body: &str) {
-        use std::os::unix::fs::PermissionsExt;
-        let path = bin.join(name);
-        fs::write(&path, format!("#!/bin/sh\n{body}")).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_script::write_program(&bin.join(name), &format!("#!/bin/sh\n{body}"));
     }
 
     /// A fake program that appends its arguments, NUL-separated, to a log file, then exits
@@ -704,7 +701,6 @@ mod tests {
 mod env_tests {
     use std::ffi::OsString;
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
 
     use super::unix;
 
@@ -718,15 +714,13 @@ mod env_tests {
         fs::create_dir_all(&bin).unwrap();
         let log = dir.path().join("probe");
         let script = bin.join("xdg-open");
-        fs::write(
+        crate::test_script::write_program(
             &script,
-            format!(
+            &format!(
                 "#!/bin/sh\nprintf '%s' \"${{SPOTCAST_PROBE-unset}}\" > '{}'\n",
                 log.display()
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let file = dir.path().join("video.mkv");
         fs::write(&file, b"x").unwrap();
         let path_var = bin.as_os_str().to_owned();
@@ -773,8 +767,7 @@ mod position_tests {
     }
 
     fn write_script(path: &Path, body: &str) {
-        fs::write(path, format!("#!/bin/sh\n{body}")).unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_script::write_program(path, &format!("#!/bin/sh\n{body}"));
     }
 
     /// The file that counts the runs of a fake whose arguments go to `log`: one line per run.
