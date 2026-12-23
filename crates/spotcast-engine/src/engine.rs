@@ -209,6 +209,12 @@ impl Engine {
         prepare_socket_dir(&config)?;
         instance::clear_stale_socket(&config.socket_path, "engine", "SPOTCAST_SOCKET")?;
 
+        // Listening before the index is opened: clients that come during the check after an
+        // unclean end wait for their answer instead of finding no engine.
+        let listener = Listener::bind(&config.socket_path)?;
+        let starting = SocketOfAStart(Some(config.socket_path.clone()));
+        let closer = listener.closer()?;
+
         let marker = config.data_dir.join(RUNNING_MARKER);
         let unclean = marker.try_exists()?;
         drop(private_file(&marker)?);
@@ -303,25 +309,8 @@ impl Engine {
         });
         // The list is read in the background, so that starting does not wait for it.
         shared.apps.reload_in_background();
-        let listener = match Listener::bind(&config.socket_path) {
-            Ok(listener) => listener,
-            Err(e) => {
-                let mut engine =
-                    Engine::unbound(shared, &config, worker, lock_file, marker, stop_jobs);
-                engine.stop_inner();
-                return Err(e.into());
-            }
-        };
-        let closer = match listener.closer() {
-            Ok(closer) => closer,
-            Err(e) => {
-                let mut engine =
-                    Engine::unbound(shared, &config, worker, lock_file, marker, stop_jobs);
-                engine.stop_inner();
-                return Err(e.into());
-            }
-        };
         let accept = spawn_accept(shared.clone(), listener)?;
+        starting.done();
         eprintln!("spotcastd: started");
         Ok(Engine {
             marker,
@@ -333,26 +322,6 @@ impl Engine {
             worker: Some(worker),
             lock_file: Some(lock_file),
         })
-    }
-
-    fn unbound(
-        shared: Arc<Shared>,
-        config: &Config,
-        worker: Worker,
-        lock_file: std::fs::File,
-        marker: std::path::PathBuf,
-        stop_jobs: Stopping,
-    ) -> Self {
-        Engine {
-            marker,
-            stop_jobs,
-            shared,
-            socket_path: config.socket_path.clone(),
-            accept: None,
-            closer: None,
-            worker: Some(worker),
-            lock_file: Some(lock_file),
-        }
     }
 
     pub fn shutdown_handle(&self) -> ShutdownHandle {
@@ -401,6 +370,25 @@ impl Engine {
 impl Drop for Engine {
     fn drop(&mut self) {
         self.stop_inner();
+    }
+}
+
+/// The socket file of an engine that is still starting. It is removed if the start fails.
+struct SocketOfAStart(Option<std::path::PathBuf>);
+
+impl SocketOfAStart {
+    fn done(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for SocketOfAStart {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take()
+            && spotcast_platform::ipc::is_socket(&path)
+        {
+            let _ = std::fs::remove_file(path);
+        }
     }
 }
 
